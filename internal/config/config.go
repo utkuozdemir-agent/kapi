@@ -128,6 +128,10 @@ func Load(configFiles []string, flags *pflag.FlagSet) (Config, error) {
 	if err := k.Load(env.Provider(".", env.Opt{
 		Prefix: "KAPI_",
 		TransformFunc: func(k, v string) (string, any) {
+			if isKubeServiceLinkEnv(k) {
+				return "", nil
+			}
+
 			key := strings.TrimPrefix(k, "KAPI_")
 			key = strings.ToLower(key)
 			key = strings.ReplaceAll(key, "__", ".")
@@ -210,6 +214,24 @@ func commaStringToSliceHook() mapstructure.DecodeHookFuncType {
 
 		return parts, nil
 	}
+}
+
+// isKubeServiceLinkEnv matches environment variables Kubernetes auto-injects for Services
+// named kapi or kapi-* (for example KAPI_SERVICE_HOST, KAPI_PORT_8080_TCP_ADDR).
+func isKubeServiceLinkEnv(name string) bool {
+	if !strings.HasPrefix(name, "KAPI_") {
+		return false
+	}
+
+	if strings.Contains(name, "__") {
+		return false
+	}
+
+	return strings.HasSuffix(name, "_SERVICE_HOST") ||
+		strings.HasSuffix(name, "_SERVICE_PORT") ||
+		strings.Contains(name, "_SERVICE_PORT_") ||
+		strings.HasSuffix(name, "_PORT") ||
+		strings.Contains(name, "_PORT_")
 }
 
 // Validate checks all structural, security, and naming invariants of Config.

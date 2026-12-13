@@ -48,6 +48,9 @@ clients:
 
 	t.Setenv("KAPI_CLIENTS__ALICE_CLI__KEY", "sk-alice-env")
 	t.Setenv("KAPI_UPSTREAM__RETRY_ON_STATUS", "507,503")
+	t.Setenv("KAPI_SERVICE_HOST", "10.96.0.1")
+	t.Setenv("KAPI_PORT_8080_TCP_ADDR", "10.96.0.1")
+	t.Setenv("KAPI_ADMIN_SERVICE_PORT", "9090")
 
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	flags.String("proxy-listen", ":8080", "")
