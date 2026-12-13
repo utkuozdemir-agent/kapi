@@ -99,6 +99,10 @@ func FuzzAdminHTTP(f *testing.F) {
 	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=2h")
 	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=off")
 	f.Add(http.MethodPost, "/model/toggle", "model=m1&enabled=true")
+	f.Add(http.MethodPost, "/models/bulk", "enabled=true")
+	f.Add(http.MethodPost, "/model/prune", "model=stale")
+	f.Add(http.MethodPost, "/request/cancel", "id=1")
+	f.Add(http.MethodGet, "/status?activity=denied", "")
 
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"

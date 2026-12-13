@@ -126,6 +126,15 @@ func FuzzSpliceStreamOptions(f *testing.F) {
 	})
 }
 
+func FuzzReplaceModel(f *testing.F) {
+	f.Add([]byte(`{"model":"mac-studio/m1","stream":true}`), "m1")
+	f.Add([]byte(`{}`), `quote"and\slash`)
+	f.Add([]byte(`invalid`), "m1")
+	f.Fuzz(func(_ *testing.T, data []byte, model string) {
+		_ = usage.ReplaceModel(data, model)
+	})
+}
+
 func FuzzStreamObserver(f *testing.F) {
 	f.Add([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"))
 	f.Add([]byte("data: [DONE]\n"))
