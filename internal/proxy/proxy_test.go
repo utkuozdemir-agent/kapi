@@ -245,3 +245,63 @@ func FuzzProxyHTTP(f *testing.F) {
 		h.ServeHTTP(httptest.NewRecorder(), req)
 	})
 }
+
+type panicWriter struct {
+	http.ResponseWriter
+}
+
+func (p *panicWriter) Write(_ []byte) (int, error) {
+	panic("boom mid-stream")
+}
+
+func TestProxyPanicMidStreamReleasesLeaseAndMalformedJSONReturns400(t *testing.T) {
+	up := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(
+			t,
+			"gzip",
+			r.Header.Get("Accept-Encoding"),
+			"Go transport should negotiate gzip transparently, not forward client br",
+		)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"))
+	})
+
+	srv, eng := setupProxy(t, up)
+	h := srv.Handler()
+
+	// Malformed JSON is rejected with 400 before admission.
+	badReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{not-json`),
+	)
+	badReq.Header.Set("Authorization", "Bearer sk-alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, badReq)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Missing model is rejected with 400 before admission.
+	noModelReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"messages":[]}`),
+	)
+	noModelReq.Header.Set("Authorization", "Bearer sk-alice")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, noModelReq)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Panic mid-SSE is recovered and must NOT leak the active request lease.
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1","stream":true}`),
+	)
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	req.Header.Set("Accept-Encoding", "gzip, br")
+	h.ServeHTTP(&panicWriter{ResponseWriter: httptest.NewRecorder()}, req)
+	require.Equal(t, 0, eng.Snapshot().TotalActiveInFlight)
+}

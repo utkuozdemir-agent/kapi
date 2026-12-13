@@ -4,30 +4,37 @@ metadata:
   name: kapi-power-attribution
 spec:
   groups:
-    # Non-overlapping 5m buckets aligned with hardware energy accumulator deltas.
+    # Self-contained non-chained 5m rules aligned with hardware energy accumulator deltas.
+    # Replace home_plug_energy_kwh{device="AI Server"}, 0.00636 (6.36 W idle), and 0.245 (245 W peak)
+    # with your smart plug and server power characteristics.
     - name: kapi-power-attribution
       interval: 5m
       rules:
-        # Replace home_plug_energy_kwh{device="AI Server"} and 0.0063 (6.3 W idle) with your smart plug.
         - record: kapi_server_excess_energy_kwh_5m
           expr: |
-            clamp_min(
-              increase_prometheus(home_plug_energy_kwh{device="AI Server"}[5m]) - (0.0063 * 5 / 60),
-              0
+            sum(
+              clamp_min(
+                increase_pure(home_plug_energy_kwh{device="AI Server"}[5m]) - (0.00636 * 5 / 60),
+                0
+              )
             )
-        - record: kapi_user_active_seconds_5m
-          expr: |
-            sum by (user) (increase_pure(kapi_request_active_seconds_total[5m]))
         - record: kapi_user_energy_kwh_5m
           expr: |
-            kapi_server_excess_energy_kwh_5m
-              * on() group_right(user) (
-                kapi_user_active_seconds_5m
-                / on() group_left() clamp_min(sum(kapi_user_active_seconds_5m), 300)
+            sum by (user) (increase_pure(kapi_request_active_seconds_total[5m]))
+              / scalar(clamp_min(sum(increase_pure(kapi_request_active_seconds_total[5m])), 0.001))
+              * scalar(
+                clamp_max(
+                  sum(clamp_min(increase_pure(home_plug_energy_kwh{device="AI Server"}[5m]) - (0.00636 * 5 / 60), 0)),
+                  0.245 * sum(increase_pure(kapi_request_active_seconds_total[5m])) / 3600
+                )
               )
         - record: kapi_other_energy_kwh_5m
           expr: |
             clamp_min(
-              kapi_server_excess_energy_kwh_5m - (sum(kapi_user_energy_kwh_5m) or vector(0)),
+              sum(clamp_min(increase_pure(home_plug_energy_kwh{device="AI Server"}[5m]) - (0.00636 * 5 / 60), 0))
+              - clamp_max(
+                  sum(clamp_min(increase_pure(home_plug_energy_kwh{device="AI Server"}[5m]) - (0.00636 * 5 / 60), 0)),
+                  0.245 * (sum(increase_pure(kapi_request_active_seconds_total[5m])) or vector(0)) / 3600
+                ),
               0
             )

@@ -26,7 +26,7 @@ type RequestMeta struct {
 }
 
 // ExtractRequestMeta decodes only model, stream, and stream_options presence.
-func ExtractRequestMeta(body []byte) RequestMeta {
+func ExtractRequestMeta(body []byte) (RequestMeta, error) {
 	var raw struct {
 		Model         string          `json:"model"`
 		Stream        bool            `json:"stream"`
@@ -34,7 +34,7 @@ func ExtractRequestMeta(body []byte) RequestMeta {
 	}
 
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return RequestMeta{}
+		return RequestMeta{}, err
 	}
 
 	hasOpts := len(bytes.TrimSpace(raw.StreamOptions)) > 0 && string(bytes.TrimSpace(raw.StreamOptions)) != "null"
@@ -43,7 +43,7 @@ func ExtractRequestMeta(body []byte) RequestMeta {
 		Model:            strings.TrimSpace(raw.Model),
 		Stream:           raw.Stream,
 		HasStreamOptions: hasOpts,
-	}
+	}, nil
 }
 
 // SpliceStreamOptions inserts "stream_options":{"include_usage":true} before the
@@ -122,6 +122,8 @@ func NewStreamObserver(endpoint Endpoint, now func() time.Time) *StreamObserver 
 	}
 }
 
+const maxSSELineBytes = 4 << 20 // 4 MiB
+
 // Feed ingests raw bytes written to the downstream client and processes complete SSE lines.
 func (o *StreamObserver) Feed(chunk []byte) {
 	if len(chunk) == 0 {
@@ -130,15 +132,30 @@ func (o *StreamObserver) Feed(chunk []byte) {
 
 	o.buf = append(o.buf, chunk...)
 
+	start := 0
 	for {
-		idx := bytes.IndexByte(o.buf, '\n')
+		idx := bytes.IndexByte(o.buf[start:], '\n')
 		if idx < 0 {
 			break
 		}
 
-		line := bytes.TrimRight(o.buf[:idx], "\r")
-		o.buf = o.buf[idx+1:]
-		o.processLine(line)
+		line := bytes.TrimRight(o.buf[start:start+idx], "\r")
+		start += idx + 1
+		if len(line) <= maxSSELineBytes {
+			o.processLine(line)
+		}
+	}
+
+	rem := len(o.buf) - start
+	switch {
+	case rem == 0:
+		o.buf = o.buf[:0]
+	case rem > maxSSELineBytes:
+		// Drop oversized unterminated non-usage line to bound memory.
+		o.buf = o.buf[:0]
+	case start > 0:
+		copy(o.buf, o.buf[start:])
+		o.buf = o.buf[:rem]
 	}
 }
 

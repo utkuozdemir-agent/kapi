@@ -39,34 +39,26 @@ const (
 	ReservationManual      ReservationState = 2
 )
 
-// Baseline is a User's standing permission when no override is active.
-type Baseline string
-
-const (
-	BaselineAllowed Baseline = "allowed"
-	BaselineBlocked Baseline = "blocked"
-)
-
 // Reservation is an exclusive claim on the Upstream held by one User.
 // A nil EndAt represents an indefinite Reservation.
 type Reservation struct {
 	UserID  string     `yaml:"user_id"`
 	StartAt time.Time  `yaml:"start_at"`
 	EndAt   *time.Time `yaml:"end_at,omitempty"`
+	Preset  string     `yaml:"preset,omitempty"`
 }
 
-// UserAccess holds a User's standing baseline and optional timed opposite override.
-type UserAccess struct {
-	Baseline      Baseline   `yaml:"baseline"`
-	OverrideUntil *time.Time `yaml:"override_until,omitempty"`
+// UserPause holds a member User's pause state (timed or indefinite when Until is nil).
+type UserPause struct {
+	Until  *time.Time `yaml:"until,omitempty"`
+	Preset string     `yaml:"preset,omitempty"`
 }
 
 // PersistedState is atomically written to state.yaml.
 type PersistedState struct {
 	Reservation            *Reservation          `yaml:"reservation,omitempty"`
-	UserAccess             map[string]UserAccess `yaml:"user_access,omitempty"`
+	UserPauses             map[string]*UserPause `yaml:"user_pauses,omitempty"`
 	ModelMemberEnabled     map[string]bool       `yaml:"model_member_enabled,omitempty"`
-	DefaultMemberAccess    *config.MemberAccess  `yaml:"default_member_access,omitempty"`
 	UserAutoReserveEnabled map[string]bool       `yaml:"user_auto_reserve_enabled,omitempty"`
 }
 
@@ -81,7 +73,7 @@ type activeReq struct {
 	userID      string
 	clientID    string
 	model       string
-	autoReserve bool
+	autoReserve *autoReserveState
 	startedAt   time.Time
 	cancel      context.CancelFunc
 }
@@ -104,10 +96,20 @@ type Decision struct {
 
 // Lease tracks an admitted in-flight request. Call Release when upstream work finishes.
 type Lease struct {
-	engine   *Engine
-	id       uint64
-	released bool
-	mu       sync.Mutex
+	engine       *Engine
+	id           uint64
+	autoReserved bool
+	released     bool
+	mu           sync.Mutex
+}
+
+// AutoReserved reports whether this admission acquired or extended Auto-Reserve.
+func (l *Lease) AutoReserved() bool {
+	if l == nil {
+		return false
+	}
+
+	return l.autoReserved
 }
 
 // Release marks the in-flight request finished, records its elapsed active seconds,
@@ -137,8 +139,8 @@ type UserSnapshot struct {
 	Role               config.Role
 	AccessState        AccessState
 	AvailableAt        int64 // 0 = now, -1 = indefinite, >0 = unix seconds
-	Baseline           Baseline
-	OverrideUntil      *time.Time
+	PausePreset        string
+	PauseUntil         *time.Time
 	HasAutoReserve     bool
 	AutoReserveEnabled bool
 	ActiveModels       []string
@@ -151,8 +153,9 @@ type Snapshot struct {
 	ReservationHolderID string
 	ReservationHolder   string
 	ReservationUntil    int64 // 0 = open, -1 = indefinite, >0 = unix seconds
+	ReservationPreset   string
+	AutoReserveActive   bool
 	AutoReserveCooldown time.Duration
-	DefaultMemberAccess config.MemberAccess
 	Users               []UserSnapshot
 	DiscoveredModels    []string
 	ModelMemberEnabled  map[string]bool
@@ -191,7 +194,7 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		completedSeconds: make(map[ActiveKey]float64),
 		drainCh:          make(chan struct{}),
 		state: PersistedState{
-			UserAccess:             make(map[string]UserAccess),
+			UserPauses:             make(map[string]*UserPause),
 			ModelMemberEnabled:     make(map[string]bool),
 			UserAutoReserveEnabled: make(map[string]bool),
 		},
@@ -209,8 +212,8 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 }
 
 func (e *Engine) ensureDefaults() {
-	if e.state.UserAccess == nil {
-		e.state.UserAccess = make(map[string]UserAccess)
+	if e.state.UserPauses == nil {
+		e.state.UserPauses = make(map[string]*UserPause)
 	}
 
 	if e.state.ModelMemberEnabled == nil {
@@ -222,10 +225,6 @@ func (e *Engine) ensureDefaults() {
 	}
 
 	for id := range e.cfg.Users {
-		if _, ok := e.state.UserAccess[id]; !ok {
-			e.state.UserAccess[id] = UserAccess{Baseline: BaselineAllowed}
-		}
-
 		if _, ok := e.state.UserAutoReserveEnabled[id]; !ok {
 			e.state.UserAutoReserveEnabled[id] = true
 		}
@@ -314,20 +313,11 @@ func (e *Engine) expireLocked(now time.Time) {
 		e.autoReserve = nil
 	}
 
-	for id, ua := range e.state.UserAccess {
-		if ua.OverrideUntil != nil && !now.Before(*ua.OverrideUntil) {
-			ua.OverrideUntil = nil
-			e.state.UserAccess[id] = ua
+	for id, p := range e.state.UserPauses {
+		if p != nil && p.Until != nil && !now.Before(*p.Until) {
+			delete(e.state.UserPauses, id)
 		}
 	}
-}
-
-func (e *Engine) effectiveDefaultMemberAccessLocked() config.MemberAccess {
-	if e.state.DefaultMemberAccess != nil {
-		return *e.state.DefaultMemberAccess
-	}
-
-	return e.cfg.Policy.DefaultMemberAccess
 }
 
 func (e *Engine) isModelEnabledForMemberLocked(model string) bool {
@@ -335,7 +325,7 @@ func (e *Engine) isModelEnabledForMemberLocked(model string) bool {
 		return enabled
 	}
 
-	return e.effectiveDefaultMemberAccessLocked() == config.MemberAccessAllow
+	return e.cfg.Policy.DefaultMemberAccess == config.MemberAccessAllow
 }
 
 func (e *Engine) isUserBlockedLocked(userID string, now time.Time) (bool, *time.Time) {
@@ -344,27 +334,20 @@ func (e *Engine) isUserBlockedLocked(userID string, now time.Time) (bool, *time.
 		return false, nil
 	}
 
-	ua := e.state.UserAccess[userID]
-	if ua.Baseline == "" {
-		ua.Baseline = BaselineAllowed
-	}
-
-	overrideActive := ua.OverrideUntil != nil && now.Before(*ua.OverrideUntil)
-
-	if ua.Baseline == BaselineAllowed {
-		if overrideActive {
-			return true, ua.OverrideUntil
-		}
-
+	p := e.state.UserPauses[userID]
+	if p == nil {
 		return false, nil
 	}
 
-	// BaselineBlocked
-	if overrideActive {
-		return false, nil
+	if p.Until == nil {
+		return true, nil
 	}
 
-	return true, nil
+	if now.Before(*p.Until) {
+		return true, p.Until
+	}
+
+	return false, nil
 }
 
 func (e *Engine) userHasAutoReserveClientLocked(userID string) bool {
@@ -445,7 +428,7 @@ func (e *Engine) Admit(
 	}
 
 	// Step 4: Model member access (admins exempt; members including reservation holders are checked).
-	if user.Role != config.RoleAdmin && model != "" && !e.isModelEnabledForMemberLocked(model) {
+	if user.Role != config.RoleAdmin && !e.isModelEnabledForMemberLocked(model) {
 		return Decision{
 			HTTPStatus: http.StatusForbidden,
 			Reason:     "model_disabled",
@@ -455,6 +438,7 @@ func (e *Engine) Admit(
 
 	// Step 5: Post-admission Auto-Reserve acquisition / extension (only for auto_reserve: true Clients).
 	isAutoClient := client.AutoReserve && e.state.UserAutoReserveEnabled[userID]
+	var acquiredAuto *autoReserveState
 	if !holdsManual && isAutoClient {
 		if e.autoReserve == nil || e.autoReserve.userID != userID {
 			e.autoReserve = &autoReserveState{userID: userID}
@@ -462,6 +446,7 @@ func (e *Engine) Admit(
 
 		e.autoReserve.activeClients++
 		e.autoReserve.until = now.Add(e.cfg.Policy.AutoReserveCooldown)
+		acquiredAuto = e.autoReserve
 	}
 
 	e.nextReqID++
@@ -471,12 +456,16 @@ func (e *Engine) Admit(
 		userID:      userID,
 		clientID:    clientID,
 		model:       e.normalizeModelLocked(model),
-		autoReserve: !holdsManual && isAutoClient,
+		autoReserve: acquiredAuto,
 		startedAt:   now,
 		cancel:      cancel,
 	}
 
-	return Decision{Allowed: true}, &Lease{engine: e, id: reqID}
+	return Decision{Allowed: true}, &Lease{
+		engine:       e,
+		id:           reqID,
+		autoReserved: acquiredAuto != nil,
+	}
 }
 
 func (e *Engine) release(reqID uint64) {
@@ -501,7 +490,7 @@ func (e *Engine) release(reqID uint64) {
 		e.completedSeconds[key] += elapsed
 	}
 
-	if req.autoReserve && e.autoReserve != nil && e.autoReserve.userID == req.userID {
+	if req.autoReserve != nil && e.autoReserve == req.autoReserve {
 		if e.autoReserve.activeClients > 0 {
 			e.autoReserve.activeClients--
 		}
@@ -618,16 +607,36 @@ func (e *Engine) SetReservation(userID string, duration time.Duration) error {
 	}
 
 	now := e.now()
+	preset := "indef"
 	res := &Reservation{UserID: userID, StartAt: now}
 	if duration > 0 {
 		end := now.Add(duration)
 		res.EndAt = &end
+		preset = formatPreset(duration)
 	}
+	res.Preset = preset
 
+	prevRes := e.state.Reservation
+	prevAuto := e.autoReserve
 	e.state.Reservation = res
 	e.autoReserve = nil
 
-	return e.saveStateLocked()
+	if err := e.saveStateLocked(); err != nil {
+		e.state.Reservation = prevRes
+		e.autoReserve = prevAuto
+
+		return err
+	}
+
+	return nil
+}
+
+func formatPreset(d time.Duration) string {
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+
+	return d.String()
 }
 
 // CancelReservation clears whichever of manual Reservation or Auto-Reserve is active.
@@ -635,14 +644,25 @@ func (e *Engine) CancelReservation() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	prevRes := e.state.Reservation
+	prevAuto := e.autoReserve
 	e.state.Reservation = nil
 	e.autoReserve = nil
 
-	return e.saveStateLocked()
+	if err := e.saveStateLocked(); err != nil {
+		e.state.Reservation = prevRes
+		e.autoReserve = prevAuto
+
+		return err
+	}
+
+	return nil
 }
 
-// SetUserAccess updates a member's baseline or applies a timed opposite override.
-func (e *Engine) SetUserAccess(userID string, baseline Baseline, overrideDuration time.Duration) error {
+// SetUserPause sets or clears a member's pause state.
+// Pass preset == "off" to resume immediately, duration > 0 for a timed pause,
+// or duration <= 0 for an indefinite pause (block).
+func (e *Engine) SetUserPause(userID string, duration time.Duration, preset string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -652,22 +672,35 @@ func (e *Engine) SetUserAccess(userID string, baseline Baseline, overrideDuratio
 	}
 
 	if u.Role == config.RoleAdmin {
-		return errors.New("admin users cannot be blocked")
+		return errors.New("admin users cannot be paused")
 	}
 
-	if baseline != BaselineAllowed && baseline != BaselineBlocked {
-		return fmt.Errorf("invalid baseline %q", baseline)
+	prev, existed := e.state.UserPauses[userID]
+	switch {
+	case preset == "off":
+		delete(e.state.UserPauses, userID)
+	case duration > 0:
+		until := e.now().Add(duration)
+		p := preset
+		if p == "" {
+			p = formatPreset(duration)
+		}
+		e.state.UserPauses[userID] = &UserPause{Until: &until, Preset: p}
+	default:
+		e.state.UserPauses[userID] = &UserPause{Preset: "indef"}
 	}
 
-	ua := UserAccess{Baseline: baseline}
-	if overrideDuration > 0 {
-		until := e.now().Add(overrideDuration)
-		ua.OverrideUntil = &until
+	if err := e.saveStateLocked(); err != nil {
+		if existed {
+			e.state.UserPauses[userID] = prev
+		} else {
+			delete(e.state.UserPauses, userID)
+		}
+
+		return err
 	}
 
-	e.state.UserAccess[userID] = ua
-
-	return e.saveStateLocked()
+	return nil
 }
 
 // SetUserAutoReserve toggles Auto-Reserve for a User, clearing any active Auto-Reserve if turned off.
@@ -679,12 +712,27 @@ func (e *Engine) SetUserAutoReserve(userID string, enabled bool) error {
 		return fmt.Errorf("unknown user %q", userID)
 	}
 
+	prevEnabled, existed := e.state.UserAutoReserveEnabled[userID]
+	prevAuto := e.autoReserve
+
 	e.state.UserAutoReserveEnabled[userID] = enabled
 	if !enabled && e.autoReserve != nil && e.autoReserve.userID == userID {
 		e.autoReserve = nil
 	}
 
-	return e.saveStateLocked()
+	if err := e.saveStateLocked(); err != nil {
+		if existed {
+			e.state.UserAutoReserveEnabled[userID] = prevEnabled
+		} else {
+			delete(e.state.UserAutoReserveEnabled, userID)
+		}
+
+		e.autoReserve = prevAuto
+
+		return err
+	}
+
+	return nil
 }
 
 // SetModelMemberEnabled toggles member access for one Model.
@@ -696,24 +744,20 @@ func (e *Engine) SetModelMemberEnabled(model string, enabled bool) error {
 		return errors.New("model must not be empty")
 	}
 
+	prev, existed := e.state.ModelMemberEnabled[model]
 	e.state.ModelMemberEnabled[model] = enabled
 
-	return e.saveStateLocked()
-}
+	if err := e.saveStateLocked(); err != nil {
+		if existed {
+			e.state.ModelMemberEnabled[model] = prev
+		} else {
+			delete(e.state.ModelMemberEnabled, model)
+		}
 
-// SetDefaultMemberAccess persists the runtime default_member_access override.
-func (e *Engine) SetDefaultMemberAccess(access config.MemberAccess) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if access != config.MemberAccessAllow && access != config.MemberAccessDeny {
-		return fmt.Errorf("invalid default_member_access %q", access)
+		return err
 	}
 
-	val := access
-	e.state.DefaultMemberAccess = &val
-
-	return e.saveStateLocked()
+	return nil
 }
 
 // UpdateDiscoveredModels replaces the upstream-present model list and stamps the current
@@ -747,7 +791,7 @@ func (e *Engine) UpdateDiscoveredModels(models []string) {
 		e.state.ModelMemberEnabled = make(map[string]bool)
 	}
 
-	defaultAllow := e.effectiveDefaultMemberAccessLocked() == config.MemberAccessAllow
+	defaultAllow := e.cfg.Policy.DefaultMemberAccess == config.MemberAccessAllow
 	changed := false
 
 	for _, m := range out {
@@ -826,7 +870,6 @@ func (e *Engine) Snapshot() Snapshot {
 	snap := Snapshot{
 		Now:                 now,
 		AutoReserveCooldown: e.cfg.Policy.AutoReserveCooldown,
-		DefaultMemberAccess: e.effectiveDefaultMemberAccessLocked(),
 		DiscoveredModels:    slices.Clone(e.discoveredModels),
 		ModelMemberEnabled:  make(map[string]bool, len(e.discoveredModels)),
 		ActiveRequests:      make(map[ActiveKey]int),
@@ -861,6 +904,7 @@ func (e *Engine) Snapshot() Snapshot {
 		snap.ReservationState = ReservationManual
 		snap.ReservationHolderID = res.UserID
 		snap.ReservationHolder = e.cfg.Users[res.UserID].Name
+		snap.ReservationPreset = res.Preset
 
 		if res.EndAt == nil {
 			snap.ReservationUntil = -1
@@ -871,6 +915,7 @@ func (e *Engine) Snapshot() Snapshot {
 		snap.ReservationState = ReservationAutoReserve
 		snap.ReservationHolderID = e.autoReserve.userID
 		snap.ReservationHolder = e.cfg.Users[e.autoReserve.userID].Name
+		snap.AutoReserveActive = e.autoReserve.activeClients > 0
 
 		est := e.autoReserve.until
 		if e.autoReserve.activeClients > 0 {
@@ -882,10 +927,7 @@ func (e *Engine) Snapshot() Snapshot {
 
 	for _, uid := range e.cfg.SortedUserIDs() {
 		u := e.cfg.Users[uid]
-		ua := e.state.UserAccess[uid]
-		if ua.Baseline == "" {
-			ua.Baseline = BaselineAllowed
-		}
+		p := e.state.UserPauses[uid]
 
 		state := AccessAllowed
 		switch {
@@ -910,14 +952,21 @@ func (e *Engine) Snapshot() Snapshot {
 
 		slices.Sort(models)
 
+		var pausePreset string
+		var pauseUntil *time.Time
+		if p != nil {
+			pausePreset = p.Preset
+			pauseUntil = p.Until
+		}
+
 		snap.Users = append(snap.Users, UserSnapshot{
 			ID:                 uid,
 			Name:               u.Name,
 			Role:               u.Role,
 			AccessState:        state,
 			AvailableAt:        e.earliestAvailableLocked(uid, now),
-			Baseline:           ua.Baseline,
-			OverrideUntil:      ua.OverrideUntil,
+			PausePreset:        pausePreset,
+			PauseUntil:         pauseUntil,
 			HasAutoReserve:     e.userHasAutoReserveClientLocked(uid),
 			AutoReserveEnabled: e.state.UserAutoReserveEnabled[uid],
 			ActiveModels:       models,

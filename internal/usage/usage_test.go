@@ -12,7 +12,8 @@ import (
 
 func TestExtractRequestMetaAndSplice(t *testing.T) {
 	raw := []byte(`{"messages":[{"role":"user","content":"hi"}],"model":"Qwen4-35B","stream":true}`)
-	meta := usage.ExtractRequestMeta(raw)
+	meta, err := usage.ExtractRequestMeta(raw)
+	require.NoError(t, err)
 	require.Equal(t, "Qwen4-35B", meta.Model)
 	require.True(t, meta.Stream)
 	require.False(t, meta.HasStreamOptions)
@@ -20,7 +21,12 @@ func TestExtractRequestMetaAndSplice(t *testing.T) {
 	spliced := usage.SpliceStreamOptions(raw)
 	require.True(t, json.Valid(spliced))
 	require.Contains(t, string(spliced), `"messages":[{"role":"user","content":"hi"}]`)
-	require.True(t, usage.ExtractRequestMeta(spliced).HasStreamOptions)
+	splicedMeta, err := usage.ExtractRequestMeta(spliced)
+	require.NoError(t, err)
+	require.True(t, splicedMeta.HasStreamOptions)
+
+	_, err = usage.ExtractRequestMeta([]byte(`{invalid`))
+	require.Error(t, err)
 }
 
 func TestStreamObserverOpenAI(t *testing.T) {
@@ -107,7 +113,7 @@ func FuzzExtractRequestMeta(f *testing.F) {
 	f.Add([]byte(`{"model":"a","stream":true}`))
 	f.Add([]byte(`{`))
 	f.Fuzz(func(_ *testing.T, data []byte) {
-		_ = usage.ExtractRequestMeta(data)
+		_, _ = usage.ExtractRequestMeta(data)
 	})
 }
 

@@ -403,7 +403,19 @@ func (s *Server) handleInference(
 		return
 	}
 
-	meta := usage.ExtractRequestMeta(body)
+	meta, metaErr := usage.ExtractRequestMeta(body)
+	if metaErr != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body", false)
+
+		return
+	}
+
+	if meta.Model == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "missing_model", "model field is required", false)
+
+		return
+	}
+
 	forwardBody := body
 
 	if s.cfg.Upstream.InjectStreamUsage &&
@@ -415,96 +427,172 @@ func (s *Server) handleInference(
 
 	deadline := time.Now().Add(s.cfg.Policy.DrainRetryTimeout)
 
-	for {
-		reqCtx, cancel := context.WithCancel(r.Context())
-		dec, lease := s.engine.Admit(cl.userID, cl.id, meta.Model, cancel)
-		if !dec.Allowed {
-			cancel()
-			s.metrics.RecordDenied(cl.userName, cl.id, meta.Model, dec.Reason)
-			s.logger.Info("request denied",
-				"user", cl.userName,
-				"client", cl.id,
-				"model", meta.Model,
-				"endpoint", string(endpoint),
-				"status", dec.HTTPStatus,
-				"reason", dec.Reason,
-			)
-			writeOpenAIError(
-				w,
-				dec.HTTPStatus,
-				dec.Reason,
-				dec.Message,
-				dec.HTTPStatus == http.StatusServiceUnavailable,
-			)
-
+	for attempt := range 2 {
+		retry := s.runInferenceAttempt(w, r, cl, endpoint, meta.Model, forwardBody, startedAt, deadline, attempt == 0)
+		if !retry {
 			return
 		}
-
-		resp, upErr := s.doUpstream(reqCtx, r, endpoint, forwardBody)
-		if upErr != nil {
-			lease.Release()
-			cancel()
-
-			status := http.StatusBadGateway
-			if errors.Is(upErr, context.Canceled) {
-				status = 499
-			}
-
-			s.metrics.RecordRequest(
-				cl.userName,
-				cl.id,
-				meta.Model,
-				string(endpoint),
-				status,
-				time.Since(startedAt).Seconds(),
-				0,
-				false,
-				usage.Summary{},
-			)
-			if !errors.Is(upErr, context.Canceled) {
-				writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream request failed", false)
-			}
-
-			return
-		}
-
-		// Retry configured memory-pressure status (e.g. 507) for auto_reserve clients while other users drain.
-		if cl.autoReserve &&
-			slices.Contains(s.cfg.Upstream.RetryOnStatus, resp.StatusCode) &&
-			s.engine.HasOtherActiveRequests(cl.userID) &&
-			time.Now().Before(deadline) {
-			_ = resp.Body.Close()
-			lease.Release()
-			cancel()
-
-			remaining := time.Until(deadline)
-			if !s.engine.WaitForDrain(r.Context(), cl.userID, remaining) {
-				writeOpenAIError(
-					w,
-					http.StatusInsufficientStorage,
-					"upstream_capacity",
-					"upstream capacity busy",
-					false,
-				)
-
-				return
-			}
-
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(retryBackoff):
-			}
-
-			continue
-		}
-
-		s.relayResponse(w, r, resp, cl, endpoint, meta.Model, startedAt)
-		lease.Release()
-		cancel()
-
-		return
 	}
+}
+
+func (s *Server) runInferenceAttempt(
+	w http.ResponseWriter,
+	r *http.Request,
+	cl clientEntry,
+	endpoint usage.Endpoint,
+	model string,
+	forwardBody []byte,
+	startedAt time.Time,
+	deadline time.Time,
+	canRetry bool,
+) bool {
+	reqCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	dec, lease := s.engine.Admit(cl.userID, cl.id, model, cancel)
+	if !dec.Allowed {
+		s.metrics.RecordDenied(cl.userName, cl.id, model, dec.Reason)
+		s.logger.Info("request denied",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"endpoint", string(endpoint),
+			"status", dec.HTTPStatus,
+			"reason", dec.Reason,
+		)
+		writeOpenAIError(
+			w,
+			dec.HTTPStatus,
+			dec.Reason,
+			dec.Message,
+			dec.HTTPStatus == http.StatusServiceUnavailable,
+		)
+
+		return false
+	}
+	defer lease.Release()
+
+	resp, upErr := s.doUpstream(reqCtx, r, endpoint, forwardBody)
+	if upErr != nil {
+		s.handleUpstreamError(w, r, cl, endpoint, model, startedAt, upErr)
+
+		return false
+	}
+
+	// Retry configured memory-pressure status (e.g. 507) once for active Auto-Reserve admissions while other users drain.
+	if canRetry &&
+		lease.AutoReserved() &&
+		slices.Contains(s.cfg.Upstream.RetryOnStatus, resp.StatusCode) &&
+		s.engine.HasOtherActiveRequests(cl.userID) &&
+		time.Now().Before(deadline) {
+		_ = resp.Body.Close()
+		lease.Release()
+
+		return s.waitForDrainRetry(w, r, cl, endpoint, model, startedAt, deadline)
+	}
+
+	s.relayResponse(w, r, resp, cl, endpoint, model, startedAt)
+
+	return false
+}
+
+func (s *Server) handleUpstreamError(
+	w http.ResponseWriter,
+	r *http.Request,
+	cl clientEntry,
+	endpoint usage.Endpoint,
+	model string,
+	startedAt time.Time,
+	upErr error,
+) {
+	status := http.StatusBadGateway
+	code := "upstream_error"
+	msg := "upstream request failed"
+	writeResp := true
+
+	if errors.Is(upErr, context.Canceled) && r.Context().Err() != nil {
+		status = 499
+		writeResp = false
+	} else if errors.Is(upErr, context.Canceled) {
+		status = http.StatusServiceUnavailable
+		code = "request_aborted"
+		msg = "request aborted by admin"
+	}
+
+	s.metrics.RecordRequest(
+		cl.userName,
+		cl.id,
+		model,
+		string(endpoint),
+		status,
+		time.Since(startedAt).Seconds(),
+		0,
+		false,
+		usage.Summary{},
+	)
+	if writeResp {
+		writeOpenAIError(w, status, code, msg, false)
+	}
+}
+
+func (s *Server) waitForDrainRetry(
+	w http.ResponseWriter,
+	r *http.Request,
+	cl clientEntry,
+	endpoint usage.Endpoint,
+	model string,
+	startedAt time.Time,
+	deadline time.Time,
+) bool {
+	if !s.engine.WaitForDrain(r.Context(), cl.userID, time.Until(deadline)) {
+		status := http.StatusInsufficientStorage
+		if r.Context().Err() != nil {
+			status = 499
+		}
+
+		s.metrics.RecordRequest(
+			cl.userName,
+			cl.id,
+			model,
+			string(endpoint),
+			status,
+			time.Since(startedAt).Seconds(),
+			0,
+			false,
+			usage.Summary{},
+		)
+		s.logger.Warn("507 drain wait ended without retry",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"status", status,
+		)
+		if status == http.StatusInsufficientStorage {
+			writeOpenAIError(w, http.StatusInsufficientStorage, "upstream_capacity", "upstream capacity busy", false)
+		}
+
+		return false
+	}
+
+	select {
+	case <-r.Context().Done():
+		s.metrics.RecordRequest(
+			cl.userName,
+			cl.id,
+			model,
+			string(endpoint),
+			499,
+			time.Since(startedAt).Seconds(),
+			0,
+			false,
+			usage.Summary{},
+		)
+
+		return false
+	case <-time.After(retryBackoff):
+	}
+
+	return true
 }
 
 func (s *Server) doUpstream(
@@ -528,6 +616,7 @@ func (s *Server) doUpstream(
 	req.Header.Del("Authorization")
 	req.Header.Del("X-Api-Key")
 	req.Header.Del("Content-Length")
+	req.Header.Del("Accept-Encoding")
 
 	if s.cfg.Upstream.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+s.cfg.Upstream.APIKey)
@@ -552,18 +641,69 @@ func (s *Server) relayResponse(
 ) {
 	defer func() { _ = resp.Body.Close() }()
 
-	copyHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	isSSE := strings.Contains(ct, "text/event-stream")
 
 	if isSSE {
+		copyHeaders(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
 		s.relaySSE(w, resp, cl, endpoint, model, startedAt)
+
 		return
 	}
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, s.cfg.Upstream.MaxBodyBytes))
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, s.cfg.Upstream.MaxBodyBytes+1))
+	if readErr != nil {
+		s.logger.Error("failed reading upstream response body",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"endpoint", string(endpoint),
+			"error", readErr,
+		)
+		s.metrics.RecordRequest(
+			cl.userName,
+			cl.id,
+			model,
+			string(endpoint),
+			http.StatusBadGateway,
+			time.Since(startedAt).Seconds(),
+			0,
+			false,
+			usage.Summary{},
+		)
+		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "failed reading upstream response", false)
+
+		return
+	}
+
+	if int64(len(respBody)) > s.cfg.Upstream.MaxBodyBytes {
+		s.logger.Error("upstream response body exceeded max_body_bytes",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"endpoint", string(endpoint),
+			"limit", s.cfg.Upstream.MaxBodyBytes,
+		)
+		s.metrics.RecordRequest(
+			cl.userName,
+			cl.id,
+			model,
+			string(endpoint),
+			http.StatusBadGateway,
+			time.Since(startedAt).Seconds(),
+			0,
+			false,
+			usage.Summary{},
+		)
+		writeOpenAIError(w, http.StatusBadGateway, "upstream_response_too_large", "upstream response too large", false)
+
+		return
+	}
+
+	copyHeaders(w.Header(), resp.Header)
+	w.Header().Del("Content-Length")
+	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(respBody)
 
 	sum := usage.ParseJSONUsage(endpoint, respBody)
@@ -644,11 +784,24 @@ func writeOpenAIError(w http.ResponseWriter, status int, code, msg string, noRet
 		} `json:"error"`
 	}{}
 	payload.Error.Message = msg
-	payload.Error.Type = "access_denied"
+	payload.Error.Type = errorTypeForStatus(status)
 	payload.Error.Code = code
 
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
 		return
+	}
+}
+
+func errorTypeForStatus(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "authentication_error"
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge:
+		return "invalid_request_error"
+	case http.StatusForbidden, http.StatusServiceUnavailable:
+		return "access_denied"
+	default:
+		return "server_error"
 	}
 }
 
@@ -664,6 +817,7 @@ func (s *Server) relaySSE(
 	obs := usage.NewStreamObserver(endpoint, time.Now)
 	buf := make([]byte, streamBufSize)
 
+	var upstreamErr error
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
@@ -679,6 +833,10 @@ func (s *Server) relaySSE(
 		}
 
 		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				upstreamErr = readErr
+			}
+
 			break
 		}
 	}
@@ -689,18 +847,33 @@ func (s *Server) relaySSE(
 		ttftSec = sum.FirstTokenAt.Sub(startedAt).Seconds()
 	}
 
+	status := resp.StatusCode
+	if upstreamErr != nil {
+		status = http.StatusBadGateway
+	}
+
 	durSec := time.Since(startedAt).Seconds()
 	s.metrics.RecordRequest(
 		cl.userName,
 		cl.id,
 		model,
 		string(endpoint),
-		resp.StatusCode,
+		status,
 		durSec,
 		ttftSec,
 		true,
 		sum,
 	)
+	if upstreamErr != nil {
+		s.logger.Error("upstream SSE stream interrupted",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"endpoint", string(endpoint),
+			"error", upstreamErr,
+		)
+		panic(http.ErrAbortHandler)
+	}
 	if resp.StatusCode == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
 		s.logger.Warn("completed inference response reported zero tokens",
 			"user", cl.userName,

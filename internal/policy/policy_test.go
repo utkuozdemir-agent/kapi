@@ -41,7 +41,7 @@ func TestPolicyPrecedenceAndAutoReserve(t *testing.T) {
 	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
 
 	// Blocked member with auto_reserve: true must NOT arm Auto-Reserve on a denied request.
-	require.NoError(t, eng.SetUserAccess("bob", policy.BaselineBlocked, 0))
+	require.NoError(t, eng.SetUserPause("bob", 0, "indef"))
 	dec, lease := eng.Admit("bob", "bob_cli", "m1", nil)
 	require.False(t, dec.Allowed)
 	require.Equal(t, http.StatusServiceUnavailable, dec.HTTPStatus)
@@ -124,7 +124,7 @@ func FuzzPolicyActions(f *testing.F) {
 		case 1:
 			_ = eng.CancelReservation()
 		case 2:
-			_ = eng.SetUserAccess("bob", policy.BaselineBlocked, dur)
+			_ = eng.SetUserPause("bob", dur, "2h")
 		case 3:
 			_ = eng.SetModelMemberEnabled("m1", secs%2 == 0)
 		case 4:
@@ -138,29 +138,31 @@ func FuzzPolicyActions(f *testing.F) {
 	})
 }
 
-func TestDefaultMemberAccessOnlyAffectsNewlyDiscoveredModels(t *testing.T) {
-	cfg := config.Default()
-	cfg.Upstream.URL = "http://127.0.0.1:8000"
-	cfg.Policy.DefaultMemberAccess = config.MemberAccessDeny
-	cfg.Users = map[string]config.UserConfig{
-		"alice": {Name: "Alice", Role: config.RoleAdmin},
-		"bob":   {Name: "Bob", Role: config.RoleMember},
-	}
-	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli": {User: "alice", Key: "sk-a"},
-		"bob_cli":   {User: "bob", Key: "sk-b"},
-	}
-
-	eng, err := policy.New(cfg, "", time.Now)
+func TestAutoReservePointerIsolationAndEmptyModelDeniedForMember(t *testing.T) {
+	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	eng, err := policy.New(testConfig(), "", func() time.Time { return now })
 	require.NoError(t, err)
-
 	eng.UpdateDiscoveredModels([]string{"m1"})
-	require.False(t, eng.IsModelAllowedForUser("bob", "m1"))
 
-	require.NoError(t, eng.SetDefaultMemberAccess(config.MemberAccessAllow))
-	require.False(t, eng.IsModelAllowedForUser("bob", "m1"), "existing model m1 must keep its stamped deny state")
+	// Empty model is denied for members.
+	dec, _ := eng.Admit("bob", "bob_cli", "", nil)
+	require.False(t, dec.Allowed)
+	require.Equal(t, http.StatusForbidden, dec.HTTPStatus)
 
-	eng.UpdateDiscoveredModels([]string{"m1", "m2"})
-	require.False(t, eng.IsModelAllowedForUser("bob", "m1"))
-	require.True(t, eng.IsModelAllowedForUser("bob", "m2"), "newly discovered model m2 should inherit allow default")
+	// Old request A finishing after cancel + new request B must not clear B's Auto-Reserve active count.
+	dec, leaseA := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, leaseA.AutoReserved())
+	require.NoError(t, eng.CancelReservation())
+
+	dec, leaseB := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	leaseA.Release()
+	require.True(
+		t,
+		eng.Snapshot().AutoReserveActive,
+		"releasing old leaseA must not decrement new leaseB's Auto-Reserve",
+	)
+	leaseB.Release()
+	require.False(t, eng.Snapshot().AutoReserveActive)
 }

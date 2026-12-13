@@ -11,17 +11,19 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
 //go:embed page.html static/htmx.min.js
 var assets embed.FS
+
+const lazyRefreshCooldown = 30 * time.Second
 
 // ModelRefresher refreshes the discovered model catalog from the upstream server.
 type ModelRefresher interface {
@@ -30,11 +32,13 @@ type ModelRefresher interface {
 
 // Server serves the loginless control UI, Prometheus /metrics, and /healthz on --admin-listen.
 type Server struct {
-	engine    *policy.Engine
-	refresher ModelRefresher
-	gatherer  prometheus.Gatherer
-	logger    *slog.Logger
-	tmpl      *template.Template
+	engine      *policy.Engine
+	refresher   ModelRefresher
+	gatherer    prometheus.Gatherer
+	logger      *slog.Logger
+	tmpl        *template.Template
+	refreshMu   sync.Mutex
+	lastRefresh time.Time
 }
 
 // New constructs an admin Server.
@@ -99,10 +103,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /reserve", s.handleReserve)
 	mux.HandleFunc("POST /reservation/cancel", s.handleCancelReservation)
 	mux.HandleFunc("POST /streams/abort", s.handleAbortStreams)
-	mux.HandleFunc("POST /user/access", s.handleUserAccess)
+	mux.HandleFunc("POST /user/pause", s.handleUserPause)
 	mux.HandleFunc("POST /user/auto-reserve", s.handleUserAutoReserve)
 	mux.HandleFunc("POST /model/toggle", s.handleModelToggle)
-	mux.HandleFunc("POST /models/default", s.handleDefaultMemberAccess)
 	mux.HandleFunc("POST /models/refresh", s.handleRefreshModels)
 	mux.Handle("GET /static/", http.FileServerFS(assets))
 
@@ -146,8 +149,8 @@ type userView struct {
 	BadgeText          string
 	UntilText          string
 	ActiveText         string
-	Baseline           string
-	HasOverride        bool
+	ReservePreset      string
+	PausePreset        string
 	HasAutoReserve     bool
 	AutoReserveEnabled bool
 }
@@ -164,7 +167,6 @@ type viewData struct {
 	BannerDetail        string
 	AutoReserveCooldown string
 	TotalActiveInFlight int
-	DefaultMemberAccess string
 	Users               []userView
 	Models              []modelView
 }
@@ -183,24 +185,32 @@ func formatCooldown(d time.Duration) string {
 
 func (s *Server) buildView(f flash) viewData {
 	snap := s.engine.Snapshot()
+	cooldownStr := formatCooldown(snap.AutoReserveCooldown)
 	data := viewData{
 		Flash:               f,
 		ReservationState:    int(snap.ReservationState),
 		ReservationHolder:   snap.ReservationHolder,
-		AutoReserveCooldown: formatCooldown(snap.AutoReserveCooldown),
+		AutoReserveCooldown: cooldownStr,
 		TotalActiveInFlight: snap.TotalActiveInFlight,
-		DefaultMemberAccess: string(snap.DefaultMemberAccess),
 	}
 
 	switch snap.ReservationState {
 	case policy.ReservationOpen:
 		data.BannerDetail = "All allowed users can run inference."
 	case policy.ReservationAutoReserve:
-		data.BannerDetail = fmt.Sprintf(
-			"Auto-reserved for %s until %s.",
-			snap.ReservationHolder,
-			formatUnix(snap.ReservationUntil, snap.Now),
-		)
+		if snap.AutoReserveActive {
+			data.BannerDetail = fmt.Sprintf(
+				"In use by %s, releases %s after last request.",
+				snap.ReservationHolder,
+				cooldownStr,
+			)
+		} else {
+			data.BannerDetail = fmt.Sprintf(
+				"Auto-reserved for %s until %s.",
+				snap.ReservationHolder,
+				formatUnix(snap.ReservationUntil, snap.Now),
+			)
+		}
 	case policy.ReservationManual:
 		data.BannerDetail = fmt.Sprintf(
 			"Exclusively reserved for %s (%s).",
@@ -210,12 +220,25 @@ func (s *Server) buildView(f flash) viewData {
 	}
 
 	for _, u := range snap.Users {
+		reservePreset := "off"
+		if snap.ReservationState == policy.ReservationManual && snap.ReservationHolderID == u.ID {
+			reservePreset = snap.ReservationPreset
+			if reservePreset == "" {
+				reservePreset = "indef"
+			}
+		}
+
+		pausePreset := "off"
+		if u.PausePreset != "" {
+			pausePreset = u.PausePreset
+		}
+
 		uv := userView{
 			ID:                 u.ID,
 			Name:               u.Name,
 			Role:               string(u.Role),
-			Baseline:           string(u.Baseline),
-			HasOverride:        u.OverrideUntil != nil,
+			ReservePreset:      reservePreset,
+			PausePreset:        pausePreset,
 			HasAutoReserve:     u.HasAutoReserve,
 			AutoReserveEnabled: u.AutoReserveEnabled,
 		}
@@ -224,15 +247,13 @@ func (s *Server) buildView(f flash) viewData {
 		case policy.AccessAllowed:
 			uv.BadgeTone, uv.BadgeText = "ok", "ALLOWED"
 		case policy.AccessHoldingReservation:
-			uv.BadgeTone, uv.BadgeText = "info", "HOLDING RESERVATION"
+			uv.BadgeTone, uv.BadgeText = "info", "RESERVED"
 		case policy.AccessHoldingAutoReserve:
-			uv.BadgeTone, uv.BadgeText = "warn", "AUTO-RESERVED"
-		case policy.AccessDeniedReservation:
-			uv.BadgeTone, uv.BadgeText = "muted", "DENIED (RESERVED)"
-		case policy.AccessDeniedAutoReserve:
-			uv.BadgeTone, uv.BadgeText = "warn", "DENIED (AUTO-RESERVED)"
+			uv.BadgeTone, uv.BadgeText = "info", "AUTO-RESERVED"
+		case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
+			uv.BadgeTone, uv.BadgeText = "muted", "WAITING · "+snap.ReservationHolder
 		case policy.AccessDeniedBlocked:
-			if u.OverrideUntil != nil {
+			if u.PauseUntil != nil {
 				uv.BadgeTone, uv.BadgeText = "warn", "PAUSED"
 			} else {
 				uv.BadgeTone, uv.BadgeText = "muted", "BLOCKED"
@@ -284,6 +305,29 @@ func formatUnix(ts int64, now time.Time) string {
 	return fmt.Sprintf("in %s (%s)", rem.Round(time.Minute), t.Local().Format("15:04"))
 }
 
+func (s *Server) maybeLazyRefresh(ctx context.Context) {
+	if s.refresher == nil || len(s.engine.Snapshot().DiscoveredModels) > 0 {
+		return
+	}
+
+	s.refreshMu.Lock()
+	if time.Since(s.lastRefresh) < lazyRefreshCooldown {
+		s.refreshMu.Unlock()
+
+		return
+	}
+
+	s.lastRefresh = time.Now()
+	s.refreshMu.Unlock()
+
+	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if _, err := s.refresher.RefreshModels(refreshCtx); err != nil {
+		s.logger.Warn("lazy model refresh failed", "error", err)
+	}
+}
+
 func (s *Server) render(w http.ResponseWriter, name string, f flash) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -293,7 +337,8 @@ func (s *Server) render(w http.ResponseWriter, name string, f flash) {
 	}
 }
 
-func (s *Server) handlePage(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
+	s.maybeLazyRefresh(r.Context())
 	s.render(w, "page", flash{})
 }
 
@@ -304,6 +349,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	userID := r.FormValue("user")
 	durStr := r.FormValue("duration")
+
+	if durStr == "off" {
+		if err := s.engine.CancelReservation(); err != nil {
+			s.logger.Warn("admin action failed", "action", "reserve_off", "error", err)
+			s.render(w, "main", flash{Text: err.Error(), Err: true})
+
+			return
+		}
+
+		s.render(w, "main", flash{Text: "Reservation cleared"})
+
+		return
+	}
 
 	var dur time.Duration
 	if durStr != "indef" {
@@ -328,6 +386,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCancelReservation(w http.ResponseWriter, _ *http.Request) {
 	if err := s.engine.CancelReservation(); err != nil {
+		s.logger.Warn("admin action failed", "action", "cancel_reservation", "error", err)
 		s.render(w, "main", flash{Text: err.Error(), Err: true})
 
 		return
@@ -337,59 +396,43 @@ func (s *Server) handleCancelReservation(w http.ResponseWriter, _ *http.Request)
 }
 
 func (s *Server) handleAbortStreams(w http.ResponseWriter, _ *http.Request) {
-	n := s.engine.AbortActiveStreams("")
-	s.render(w, "main", flash{Text: fmt.Sprintf("Aborted %d active stream(s)", n)})
-}
-
-func (s *Server) handleUserAccess(w http.ResponseWriter, r *http.Request) {
-	userID := r.FormValue("user")
-	action := r.FormValue("action")
-
 	snap := s.engine.Snapshot()
-	curBaseline := policy.BaselineAllowed
-	for _, u := range snap.Users {
-		if u.ID == userID {
-			curBaseline = u.Baseline
-
-			break
-		}
+	exclude := ""
+	if snap.ReservationState != policy.ReservationOpen {
+		exclude = snap.ReservationHolderID
 	}
 
+	n := s.engine.AbortActiveStreams(exclude)
+	s.render(w, "main", flash{Text: fmt.Sprintf("Aborted %d active request(s)", n)})
+}
+
+func (s *Server) handleUserPause(w http.ResponseWriter, r *http.Request) {
+	userID := r.FormValue("user")
+	durStr := r.FormValue("duration")
+
 	var (
-		err error
+		dur time.Duration
 		msg string
 	)
-	switch action {
-	case "baseline_allowed":
-		err = s.engine.SetUserAccess(userID, policy.BaselineAllowed, 0)
-		msg = "Access set to Allowed"
-	case "baseline_blocked":
-		err = s.engine.SetUserAccess(userID, policy.BaselineBlocked, 0)
-		msg = "Access set to Blocked"
+	switch durStr {
+	case "off":
+		msg = "Access resumed"
+	case "indef":
+		msg = "User blocked indefinitely"
 	default:
-		if after, ok := strings.CutPrefix(action, "override_"); ok {
-			dur, parseErr := time.ParseDuration(after)
-			if parseErr != nil || dur <= 0 {
-				s.render(w, "main", flash{Text: "Invalid override duration", Err: true})
-
-				return
-			}
-
-			err = s.engine.SetUserAccess(userID, curBaseline, dur)
-			if curBaseline == policy.BaselineAllowed {
-				msg = "Paused for " + after
-			} else {
-				msg = "Allowed for " + after
-			}
-		} else {
-			s.render(w, "main", flash{Text: "Unknown access action", Err: true})
+		var err error
+		dur, err = time.ParseDuration(durStr)
+		if err != nil || dur <= 0 {
+			s.render(w, "main", flash{Text: "Invalid pause duration", Err: true})
 
 			return
 		}
+
+		msg = "Paused for " + durStr
 	}
 
-	if err != nil {
-		s.logger.Warn("admin action failed", "action", "user_access", "user", userID, "error", err)
+	if err := s.engine.SetUserPause(userID, dur, durStr); err != nil {
+		s.logger.Warn("admin action failed", "action", "user_pause", "user", userID, "error", err)
 		s.render(w, "main", flash{Text: err.Error(), Err: true})
 
 		return
@@ -408,6 +451,7 @@ func (s *Server) handleUserAutoReserve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.engine.SetUserAutoReserve(userID, enabled); err != nil {
+		s.logger.Warn("admin action failed", "action", "user_auto_reserve", "user", userID, "error", err)
 		s.render(w, "main", flash{Text: err.Error(), Err: true})
 
 		return
@@ -433,17 +477,6 @@ func (s *Server) handleModelToggle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, "main", flash{Text: "Model access updated"})
-}
-
-func (s *Server) handleDefaultMemberAccess(w http.ResponseWriter, r *http.Request) {
-	access := config.MemberAccess(r.FormValue("access"))
-	if err := s.engine.SetDefaultMemberAccess(access); err != nil {
-		s.render(w, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, "main", flash{Text: "Default member access set to " + string(access)})
 }
 
 func (s *Server) handleRefreshModels(w http.ResponseWriter, r *http.Request) {

@@ -65,6 +65,7 @@ func TestAdminUIAndMetricsEndpoints(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "How access works")
 	require.Contains(t, rec.Body.String(), "Admin only")
 	require.Contains(t, rec.Body.String(), "Members")
+	require.NotContains(t, rec.Body.String(), "New models default")
 
 	// Reserve for Alice.
 	form := url.Values{"user": {"alice"}, "duration": {"2h"}}
@@ -94,9 +95,10 @@ func FuzzAdminHTTP(f *testing.F) {
 	f.Add(http.MethodGet, "/", "")
 	f.Add(http.MethodGet, "/status", "")
 	f.Add(http.MethodPost, "/reserve", "user=alice&duration=2h")
-	f.Add(http.MethodPost, "/user/access", "user=bob&action=override_2h")
+	f.Add(http.MethodPost, "/reserve", "user=alice&duration=off")
+	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=2h")
+	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=off")
 	f.Add(http.MethodPost, "/model/toggle", "model=m1&enabled=true")
-	f.Add(http.MethodPost, "/models/default", "access=allow")
 
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"

@@ -5,7 +5,7 @@ metadata:
 spec:
   groups:
     - name: kapi-reference-pricing
-      interval: 5m
+      interval: 1m
       rules:
         # Static USD-per-token reference prices (keep retired models listed so historical queries remain intact).
         # Replace model names and prices to match your upstream models.

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/pflag"
@@ -24,7 +25,7 @@ import (
 
 const (
 	startupRefreshTimeout = 10 * time.Second
-	shutdownTimeout       = 15 * time.Second
+	shutdownTimeout       = 45 * time.Second
 	readHeaderTimeout     = 30 * time.Second
 )
 

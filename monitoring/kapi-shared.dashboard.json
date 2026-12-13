@@ -55,18 +55,36 @@
         "w": 6,
         "h": 4
       },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeFromNow",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Now"
+                },
+                "-1": {
+                  "text": "Indefinite"
+                }
+              }
+            }
+          ]
+        }
+      },
       "targets": [
         {
           "refId": "A",
           "instant": true,
-          "expr": "kapi_reservation_until_timestamp_seconds * 1000"
+          "expr": "((kapi_reservation_until_timestamp_seconds > 0) * 1000) or (kapi_reservation_until_timestamp_seconds <= 0)"
         }
       ]
     },
     {
       "id": 3,
       "type": "stat",
-      "title": "Active Now (last 2m)",
+      "title": "Active Now",
       "gridPos": {
         "x": 12,
         "y": 1,
@@ -82,7 +100,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "sum by (user, model) (increase_pure(kapi_request_active_seconds_total[2m])) > 0"
+          "expr": "sum by (user, model) (kapi_active_requests) > 0"
         }
       ]
     },
