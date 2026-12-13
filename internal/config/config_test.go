@@ -53,10 +53,11 @@ clients:
 	t.Setenv("KAPI_ADMIN_SERVICE_PORT", "9090")
 
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	flags.StringArray("config", nil, "")
 	flags.String("proxy-listen", ":8080", "")
 	flags.String("admin-listen", ":9090", "")
 	flags.String("state-file", "state.yaml", "")
-	require.NoError(t, flags.Parse([]string{"--admin-listen", ":9999"}))
+	require.NoError(t, flags.Parse([]string{"--config", basePath, "--admin-listen", ":9999"}))
 
 	cfg, err := config.Load([]string{basePath, secretPath}, flags)
 	require.NoError(t, err)

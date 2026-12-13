@@ -144,6 +144,10 @@ func Load(configFiles []string, flags *pflag.FlagSet) (Config, error) {
 
 	if flags != nil {
 		cb := func(key string, val string) (string, any) {
+			if key == "config" {
+				return "", nil
+			}
+
 			return strings.ReplaceAll(key, "-", "_"), val
 		}
 
