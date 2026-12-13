@@ -8,22 +8,29 @@
 <style>
 :root {
   --bg: #0d1117; --card: #161b22; --text: #e6edf3; --muted: #8b949e; --line: #30363d;
-  --ok: #3fb950; --warn: #d29922; --fail: #f85149; --info: #58a6ff;
-  --on: #1f6feb; --on-text: #ffffff; --sel: #262c36; --tip-bg: #1c2128;
+  --ok: #3fb950; --warn: #d29922; --fail: #f85149; --info: #58a6ff; --purple: #bc8cff;
+  --ok-bg: rgba(63, 185, 80, .14); --warn-bg: rgba(210, 153, 34, .16); --fail-bg: rgba(248, 81, 73, .16);
+  --info-bg: rgba(88, 166, 255, .14); --purple-bg: rgba(188, 140, 255, .15); --muted-bg: rgba(139, 148, 158, .12);
+  --on: #1f6feb; --on-text: #ffffff; --sel: #262c36; --tip-bg: #1c2128; --warn-text: #0d1117;
 }
 @media (prefers-color-scheme: light) {
   :root {
     --bg: #f6f7f9; --card: #ffffff; --text: #1c2128; --muted: #636c76; --line: #d8dee4;
-    --ok: #1a7f37; --warn: #9a6700; --fail: #cf222e; --info: #0969da;
-    --on: #0969da; --on-text: #ffffff; --sel: #e6eaef; --tip-bg: #1c2128;
+    --ok: #1a7f37; --warn: #9a6700; --fail: #cf222e; --info: #0969da; --purple: #8250df;
+    --ok-bg: rgba(26, 127, 55, .10); --warn-bg: rgba(154, 103, 0, .12); --fail-bg: rgba(207, 34, 46, .10);
+    --info-bg: rgba(9, 105, 218, .10); --purple-bg: rgba(130, 80, 223, .10); --muted-bg: rgba(99, 108, 118, .10);
+    --on: #0969da; --on-text: #ffffff; --sel: #e6eaef; --tip-bg: #1c2128; --warn-text: #ffffff;
   }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 1180px; margin: 0 auto; padding: 14px 16px 32px; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0 12px; flex-wrap: wrap; }
-h1 { font-size: 20px; margin: 0; display: flex; align-items: center; gap: 8px; }
-h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+h1 { font-size: 20px; margin: 0; display: flex; align-items: center; gap: 9px; }
+.brand-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--info), var(--purple)); display: inline-block; flex: none; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; box-shadow: 0 0 0 0 rgba(63, 185, 80, .55); animation: pulse 1.8s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(63, 185, 80, .55); } 70% { box-shadow: 0 0 0 6px rgba(63, 185, 80, 0); } 100% { box-shadow: 0 0 0 0 rgba(63, 185, 80, 0); } }
+h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; display: inline-flex; align-items: center; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; min-height: 28px; flex-wrap: wrap; }
 .section-head form { margin: 0; display: inline-flex; gap: 6px; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -36,7 +43,16 @@ h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase;
 .cols { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 13px 14px; margin-bottom: 10px; }
+.card-ok { border-left: 3px solid var(--ok); }
+.card-info { border-left: 3px solid var(--info); }
+.card-warn { border-left: 3px solid var(--warn); }
+.card-fail { border-left: 3px solid var(--fail); }
+.card-purple { border-left: 3px solid var(--purple); }
+.card-muted { border-left: 3px solid var(--line); }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.banner-open { border-left: 3px solid var(--ok); background: linear-gradient(90deg, var(--ok-bg), var(--card) 42%); }
+.banner-auto { border-left: 3px solid var(--info); background: linear-gradient(90deg, var(--info-bg), var(--card) 42%); }
+.banner-manual { border-left: 3px solid var(--purple); background: linear-gradient(90deg, var(--purple-bg), var(--card) 42%); }
 .banner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .banner-actions form { margin: 0; }
 .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -44,24 +60,38 @@ h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase;
 .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
 .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; font-size: 12px; color: var(--muted); }
 .chip { font-size: 11px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--sel); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.chip.auto { border-color: var(--info); color: var(--info); }
+.chip.auto { border-color: var(--info); background: var(--info-bg); color: var(--info); }
 .badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
-.ok { color: var(--ok); } .warn { color: var(--warn); } .fail { color: var(--fail); } .info { color: var(--info); } .muted { color: var(--muted); }
+.badge.ok { background: var(--ok-bg); }
+.badge.info { background: var(--info-bg); }
+.badge.warn { background: var(--warn-bg); }
+.badge.fail { background: var(--fail-bg); }
+.badge.purple { background: var(--purple-bg); }
+.badge.muted { background: var(--muted-bg); border-color: var(--line); }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .fail { color: var(--fail); } .info { color: var(--info); } .purple { color: var(--purple); } .muted { color: var(--muted); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 10px; }
 .actions form { margin: 0; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .group-label { font-size: 12px; color: var(--muted); user-select: none; }
 button, a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font: inherit; font-size: 13px; min-height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
 button:hover:not(:disabled), a.btn:hover { border-color: var(--muted); }
+a.btn-grafana:hover { border-color: var(--warn); color: var(--warn); }
 button:disabled { opacity: .45; cursor: not-allowed; }
 button.sm { min-height: 26px; padding: 0 8px; font-size: 12px; border-radius: 6px; }
 button[aria-pressed="true"] { background: var(--on); border-color: var(--on); color: var(--on-text); }
+button.auto-btn[aria-pressed="true"] { background: var(--info-bg); border-color: var(--info); color: var(--info); font-weight: 600; }
 button.danger { border-color: var(--fail); color: var(--fail); }
+button.danger:hover:not(:disabled) { background: var(--fail-bg); border-color: var(--fail); }
 button.danger[aria-pressed="true"] { background: var(--fail); border-color: var(--fail); color: #fff; }
 .htmx-request button { opacity: .6; }
 .seg { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 8px; }
 .seg button { min-height: 28px; min-width: 34px; padding: 0 9px; border: 0; border-radius: 6px; font-size: 12px; color: var(--muted); }
 .seg button:hover:not(:disabled) { color: var(--text); }
 .seg button[aria-pressed="true"] { background: var(--on); color: var(--on-text); font-weight: 600; }
+.seg button.seg-neutral[aria-pressed="true"] { background: var(--sel); color: var(--text); }
+.seg button.seg-warn[aria-pressed="true"] { background: var(--warn); color: var(--warn-text); }
+.seg button.seg-fail[aria-pressed="true"] { background: var(--fail); color: #fff; }
+.seg button.seg-ok[aria-pressed="true"] { background: var(--ok); color: var(--warn-text); }
+.seg button.seg-purple[aria-pressed="true"] { background: var(--purple); color: var(--warn-text); }
 .seg button:disabled[aria-pressed="true"] { opacity: 1; cursor: default; }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -75,27 +105,20 @@ td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size
 @keyframes gone { to { opacity: 0; visibility: hidden; } }
 .empty { color: var(--muted); font-size: 13px; padding: 14px 0; text-align: center; }
 footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: center; }
-[data-tip] { position: relative; }
-[data-tip]:hover::after, [data-tip]:focus-visible::after {
-  content: attr(data-tip);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 7px);
-  transform: translateX(-50%);
+#tip {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
   background: var(--tip-bg);
   color: #e6edf3;
   border: 1px solid var(--line);
   border-radius: 6px;
-  padding: 5px 8px;
+  padding: 5px 9px;
   font-size: 12px;
   font-weight: 400;
   line-height: 1.35;
-  white-space: normal;
-  width: max-content;
-  max-width: 260px;
-  z-index: 40;
-  pointer-events: none;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .35);
+  max-width: 280px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4);
 }
 </style>
 <script src="/static/htmx.min.js"></script>
@@ -104,6 +127,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 <main id="main" hx-target="#main" hx-swap="innerHTML">
 {{template "main" .}}
 </main>
+<div id="tip" role="tooltip" hidden></div>
 <script>
 (function() {
   function fmtAge(secs) {
@@ -132,6 +156,46 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     });
   }
   setInterval(tick, 1000);
+
+  var tip = document.getElementById("tip");
+  var activeTipEl = null;
+  function hideTip() {
+    activeTipEl = null;
+    tip.hidden = true;
+  }
+  function showTip(el) {
+    var text = el.getAttribute("data-tip");
+    if (!text) return hideTip();
+    activeTipEl = el;
+    tip.textContent = text;
+    tip.hidden = false;
+    var r = el.getBoundingClientRect();
+    var tw = tip.offsetWidth;
+    var th = tip.offsetHeight;
+    var left = r.left + r.width / 2 - tw / 2;
+    if (left < 8) left = 8;
+    if (left + tw > window.innerWidth - 8) left = window.innerWidth - tw - 8;
+    var top = r.top - th - 8;
+    if (top < 8) top = r.bottom + 8;
+    tip.style.left = Math.round(left) + "px";
+    tip.style.top = Math.round(top) + "px";
+  }
+  document.addEventListener("mouseover", function(e) {
+    var el = e.target.closest("[data-tip]");
+    if (el) showTip(el);
+  });
+  document.addEventListener("mouseout", function(e) {
+    if (!activeTipEl) return;
+    var rel = e.relatedTarget;
+    if (!rel || !activeTipEl.contains(rel)) hideTip();
+  });
+  document.addEventListener("focusin", function(e) {
+    var el = e.target.closest("[data-tip]");
+    if (el) showTip(el);
+  });
+  document.addEventListener("focusout", hideTip);
+  document.addEventListener("scroll", hideTip, true);
+  document.addEventListener("htmx:beforeSwap", hideTip);
 
   document.addEventListener("click", function(e) {
     var btn = e.target.closest("[data-copy]");
@@ -168,6 +232,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 {{define "main"}}
 <header>
   <h1>
+    <span class="brand-dot" aria-hidden="true"></span>
     kapi
     {{if .UpstreamChecked}}
       {{if .UpstreamHealthy}}
@@ -184,7 +249,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       <button type="button" data-copy="{{.ProxyURL}}" data-tip="Copy proxy base URL ({{.ProxyURL}}) to clipboard.">Copy proxy URL</button>
     {{end}}
     {{if .DashboardURL}}
-      <a class="btn" href="{{.DashboardURL}}" target="_blank" rel="noopener noreferrer" data-tip="Open the Grafana usage dashboard in a new tab.">Grafana</a>
+      <a class="btn btn-grafana" href="{{.DashboardURL}}" target="_blank" rel="noopener noreferrer" data-tip="Open the Grafana usage dashboard in a new tab.">Grafana</a>
     {{end}}
     <form hx-post="/models/refresh">
       <input type="hidden" name="activity" value="{{.ActivityFilter}}">
@@ -207,13 +272,13 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 
 {{define "status"}}
 <div id="status" hx-get="/status?activity={{.ActivityFilter}}" hx-trigger="every 5s [!document.querySelector('#status :hover')]" hx-target="this" hx-swap="outerHTML">
-  <article class="card banner">
+  <article class="card banner {{if eq .ReservationState 0}}banner-open{{else if eq .ReservationState 1}}banner-auto{{else}}banner-manual{{end}}">
     <div>
       <div class="title">
         Status
         {{if eq .ReservationState 0}}<span class="badge ok" data-tip="No active reservation. All allowed users can run inference.">OPEN</span>{{end}}
         {{if eq .ReservationState 1}}<span class="badge info" data-tip="Server is auto-reserved because an auto-reserve client was recently active.">AUTO-RESERVED · {{.ReservationHolder}}</span>{{end}}
-        {{if eq .ReservationState 2}}<span class="badge info" data-tip="Server is manually reserved for one user.">RESERVED · {{.ReservationHolder}}</span>{{end}}
+        {{if eq .ReservationState 2}}<span class="badge purple" data-tip="Server is manually reserved for one user.">RESERVED · {{.ReservationHolder}}</span>{{end}}
       </div>
       <div class="sub">{{.BannerDetail}}</div>
     </div>
@@ -236,9 +301,9 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
   {{if .ActiveRequests}}
   <section class="panel">
     <div class="section-head">
-      <h2>Live Requests ({{len .ActiveRequests}})</h2>
+      <h2><span class="live-dot" aria-hidden="true"></span>Live Requests ({{len .ActiveRequests}})</h2>
     </div>
-    <article class="card table-wrap">
+    <article class="card card-ok table-wrap">
       <table>
         <thead>
           <tr>
@@ -277,11 +342,11 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         <h2>Users</h2>
       </div>
       {{range .Users}}
-      <article class="card">
+      <article class="card card-{{.BadgeTone}}">
         <div class="top">
           <div class="title">
             {{.Name}}
-            {{if eq .Role "admin"}}<span class="badge muted" data-tip="Admin users can always access every model and cannot be paused.">ADMIN</span>{{end}}
+            {{if eq .Role "admin"}}<span class="badge purple" data-tip="Admin users can always access every model and cannot be paused.">ADMIN</span>{{end}}
             <span class="badge {{.BadgeTone}}" data-tip="Current effective access state for {{.Name}}.">{{.BadgeText}}</span>
           </div>
           {{if .ActiveText}}<span class="sub info">{{.ActiveText}}</span>{{end}}
@@ -304,7 +369,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             <input type="hidden" name="activity" value="{{$.ActivityFilter}}">
             <span class="group-label">Reserve:</span>
             <span class="seg">
-              <button name="duration" value="off" aria-pressed="{{eq .ReservePreset "off"}}" {{if not .IsReservationHolder}}disabled{{end}} data-tip="{{if .IsReservationHolder}}Clear {{.Name}}'s active reservation.{{else}}{{.Name}} does not hold the active reservation.{{end}}">Off</button>
+              <button class="seg-neutral" name="duration" value="off" aria-pressed="{{eq .ReservePreset "off"}}" {{if not .IsReservationHolder}}disabled{{end}} data-tip="{{if .IsReservationHolder}}Clear {{.Name}}'s active reservation.{{else}}{{.Name}} does not hold the active reservation.{{end}}">Off</button>
               <button name="duration" value="2h" aria-pressed="{{eq .ReservePreset "2h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 2 hours.">2h</button>
               <button name="duration" value="4h" aria-pressed="{{eq .ReservePreset "4h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 4 hours.">4h</button>
               <button name="duration" value="8h" aria-pressed="{{eq .ReservePreset "8h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 8 hours.">8h</button>
@@ -318,7 +383,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             <input type="hidden" name="user" value="{{.ID}}">
             <input type="hidden" name="enabled" value="{{not .AutoReserveEnabled}}">
             <input type="hidden" name="activity" value="{{$.ActivityFilter}}">
-            <button aria-pressed="{{.AutoReserveEnabled}}" data-tip="When on, requests from {{.Name}}'s auto-reserve clients automatically pause other users for {{$.AutoReserveCooldown}} after the last request finishes.">Auto-Reserve ({{$.AutoReserveCooldown}}): {{if .AutoReserveEnabled}}on{{else}}off{{end}}</button>
+            <button class="auto-btn" aria-pressed="{{.AutoReserveEnabled}}" data-tip="When on, requests from {{.Name}}'s auto-reserve clients automatically pause other users for {{$.AutoReserveCooldown}} after the last request finishes.">Auto-Reserve ({{$.AutoReserveCooldown}}): {{if .AutoReserveEnabled}}on{{else}}off{{end}}</button>
           </form>
           {{end}}
 
@@ -328,12 +393,12 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             <input type="hidden" name="activity" value="{{$.ActivityFilter}}">
             <span class="group-label">Pause:</span>
             <span class="seg">
-              <button name="duration" value="off" aria-pressed="{{eq .PausePreset "off"}}" data-tip="Allow {{.Name}} to use enabled models whenever no reservation is active.">Off</button>
-              <button name="duration" value="2h" aria-pressed="{{eq .PausePreset "2h"}}" data-tip="Pause {{.Name}} for 2 hours.">2h</button>
-              <button name="duration" value="4h" aria-pressed="{{eq .PausePreset "4h"}}" data-tip="Pause {{.Name}} for 4 hours.">4h</button>
-              <button name="duration" value="8h" aria-pressed="{{eq .PausePreset "8h"}}" data-tip="Pause {{.Name}} for 8 hours.">8h</button>
-              <button name="duration" value="24h" aria-pressed="{{eq .PausePreset "24h"}}" data-tip="Pause {{.Name}} for 24 hours.">24h</button>
-              <button name="duration" value="indef" aria-pressed="{{eq .PausePreset "indef"}}" data-tip="Block {{.Name}} indefinitely until set back to Off.">&infin;</button>
+              <button class="seg-neutral" name="duration" value="off" aria-pressed="{{eq .PausePreset "off"}}" data-tip="Allow {{.Name}} to use enabled models whenever no reservation is active.">Off</button>
+              <button class="seg-warn" name="duration" value="2h" aria-pressed="{{eq .PausePreset "2h"}}" data-tip="Pause {{.Name}} for 2 hours.">2h</button>
+              <button class="seg-warn" name="duration" value="4h" aria-pressed="{{eq .PausePreset "4h"}}" data-tip="Pause {{.Name}} for 4 hours.">4h</button>
+              <button class="seg-warn" name="duration" value="8h" aria-pressed="{{eq .PausePreset "8h"}}" data-tip="Pause {{.Name}} for 8 hours.">8h</button>
+              <button class="seg-warn" name="duration" value="24h" aria-pressed="{{eq .PausePreset "24h"}}" data-tip="Pause {{.Name}} for 24 hours.">24h</button>
+              <button class="seg-fail" name="duration" value="indef" aria-pressed="{{eq .PausePreset "indef"}}" data-tip="Block {{.Name}} indefinitely until set back to Off.">&infin;</button>
             </span>
           </form>
           {{end}}
@@ -354,7 +419,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         {{end}}
       </div>
       {{range .Models}}
-      <article class="card">
+      <article class="card {{if .Enabled}}card-ok{{else}}card-purple{{end}}">
         <div class="top">
           <div>
             <div class="title">{{.ID}}</div>
@@ -366,8 +431,8 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             <input type="hidden" name="model" value="{{.ID}}">
             <input type="hidden" name="activity" value="{{$.ActivityFilter}}">
             <span class="seg">
-              <button name="enabled" value="false" aria-pressed="{{not .Enabled}}" data-tip="Only Admin users can see and call {{.ID}}.">Admin only</button>
-              <button name="enabled" value="true" aria-pressed="{{.Enabled}}" data-tip="Both Admin and Member users can see and call {{.ID}}.">Members</button>
+              <button class="seg-purple" name="enabled" value="false" aria-pressed="{{not .Enabled}}" data-tip="Only Admin users can see and call {{.ID}}.">Admin only</button>
+              <button class="seg-ok" name="enabled" value="true" aria-pressed="{{.Enabled}}" data-tip="Both Admin and Member users can see and call {{.ID}}.">Members</button>
             </span>
           </form>
         </div>
@@ -381,7 +446,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         <h2>Stale Models</h2>
       </div>
       {{range .StaleModels}}
-      <article class="card">
+      <article class="card card-warn">
         <div class="top">
           <div class="title">
             {{.}}
@@ -404,7 +469,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       <h2>Recent Activity ({{.TotalActivityCount}})</h2>
       <span class="seg">
         <button hx-get="/status?activity=all" hx-target="#status" hx-swap="outerHTML" aria-pressed="{{eq .ActivityFilter "all"}}" data-tip="Show all recent requests and denials.">All ({{.TotalActivityCount}})</button>
-        <button hx-get="/status?activity=denied" hx-target="#status" hx-swap="outerHTML" aria-pressed="{{eq .ActivityFilter "denied"}}" data-tip="Show only denied requests.">Denials ({{.DeniedActivityCount}})</button>
+        <button class="seg-warn" hx-get="/status?activity=denied" hx-target="#status" hx-swap="outerHTML" aria-pressed="{{eq .ActivityFilter "denied"}}" data-tip="Show only denied requests.">Denials ({{.DeniedActivityCount}})</button>
       </span>
     </div>
     <article class="card table-wrap">
