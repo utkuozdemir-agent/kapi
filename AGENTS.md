@@ -1,0 +1,24 @@
+# kapi agent guide
+
+This is the timeless knowledge base for humans and agents working in `kapi`. Keep it current: prefer pointers over copies and invariants over inventories. Domain vocabulary lives in `GLOSSARY.md`, and architectural rationale lives in `docs/adr/`.
+
+## What this repo is
+
+`kapi` (*kapı*, Turkish for door) is a single-binary Go reverse proxy, access control panel, and Prometheus telemetry exporter for sharing a personal or homelab OpenAI-compatible AI server (`oMLX`, `Ollama`, `vLLM`, `llama.cpp`, `LM Studio`, `SGLang`) with a small group of trusted people.
+
+## Core invariants
+
+- **Direct proxy, single source of truth (ADR 0001):** `kapi` proxies directly to one OpenAI-compatible **Upstream** and parses SSE/JSON usage, cached prompt tokens, TTFT, and decode seconds itself. It never logs prompts, responses, or API keys.
+- **Split listeners (ADR 0002):** `--proxy-listen :8080` serves inference routes (`/v1/*`, `/openai/v1/*`, `/healthz`) only. `--admin-listen :9090` serves the loginless control UI (`/`), Prometheus `/metrics`, and `/healthz`. Never mount admin routes on the proxy listener.
+- **Atomic 4-step policy admission (ADR 0003, ADR 0004):** Evaluate manual **Reservation**, **Auto-Reserve**, **User Access** (`admin` exempt), and **Model** member access (`admin` exempt) under one lock. Acquire or extend **Auto-Reserve** only *after* admission passes for an `auto_reserve: true` **Client** when no manual **Reservation** is active.
+- **Proxy reliability:** Strict route allowlist (`GET /v1/models`, `POST /v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, `/v1/messages`, plus optional `/openai` prefix strip), `32 MiB` default body cap, non-mutating `stream_options` splicing (never re-marshal request JSON), zero-buffering SSE `http.Flusher`, `http.Client.Timeout: 0`, per-chunk write deadlines, and immediate upstream context cancellation on client disconnect.
+- **Denial semantics:** Return `403` for disabled models and `503` with `x-should-retry: false` (no multi-hour `Retry-After`) for reservations and user blocks. Keep `GET /v1/models` open during reservations/blocks while filtering disabled models for `member` users.
+- **Normalized token accounting:** `kapi_input_tokens_total` always records total prompt tokens (cached + uncached). For Anthropic `/v1/messages`, merge `message_start` and `message_delta` and sum `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`.
+- **Layered config & atomic state (ADR 0006):** Pure `koanf/v2` layering (`defaults -> repeatable --config -> KAPI_* env -> CLI flags`) with lowercase underscore-safe IDs (`^[a-z0-9]+(_[a-z0-9]+)*$`). Runtime UI switches persist atomically to `state.yaml`, while **Auto-Reserve** stays ephemeral in memory.
+- **Monitoring templates outside binary (ADR 0005):** Reference pricing and smart-plug power attribution live in `monitoring/` as generic Prometheus/VictoriaMetrics rules and Grafana dashboards. `monitoring/generate-shared.sh` strips `adminOnly` panels/rows recursively and fails closed on leaked variables or cost fields.
+
+## Tooling and conventions
+
+- Use `Taskfile.yml` (`task fmt`, `task lint`, `task test`, `task test-race`, `task test:fuzz`, `task build`, `task shared-dashboard`).
+- Personal repo conventions: MIT license, unsigned DCO commits (`git commit -s`), linear history on `main`, zero AI attribution.
+- Keep `kapi` completely generic: no personal names, private IPs, or homelab-specific details in git.

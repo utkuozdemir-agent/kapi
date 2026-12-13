@@ -1,0 +1,59 @@
+# kapi
+
+`kapi` (*kapı*, Turkish for door) is a lightweight, single-binary Go reverse proxy, access control panel, and Prometheus telemetry exporter for sharing a personal or homelab OpenAI-compatible AI server (`oMLX`, `Ollama`, `vLLM`, `llama.cpp`, `LM Studio`, `SGLang`) with friends or a small team.
+
+## Features
+
+- **Reliable zero-buffering proxy:** Proxies `/v1/models`, `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, and `/v1/messages` (with optional `/openai` prefix strip), preserving request JSON verbatim and cancelling upstream work immediately on client disconnect.
+- **Exclusive Reservations & Auto-Reserve:** Reserve the server for any **User** (`2h`, `4h`, `8h`, `24h`, or indefinite) with one click, or let eligible **Clients** automatically claim an ephemeral reservation while actively sending inference requests (with graceful drain and retry on upstream memory-pressure `507` responses).
+- **Per-User & Per-Model Controls:** Persistent `allowed` / `blocked` baselines with timed opposite overrides, plus dynamic `/v1/models` discovery with per-model `member` toggles.
+- **Clean Control UI:** Embedded Go `html/template` + HTMX dark-theme interface served on a dedicated `--admin-listen` port (`:9090`), isolated from `--proxy-listen` (`:8080`).
+- **Prometheus Telemetry & Grafana Dashboards:** Normalized token, prompt-cache, TTFT, streaming decode speed, active-seconds, and fixed-label access-state metrics, plus generic Admin and Shared Grafana dashboards and VictoriaMetrics recording-rule templates in `monitoring/`.
+
+## Quickstart
+
+```yaml
+# config.yaml
+upstream:
+  url: http://127.0.0.1:8000
+  inject_stream_usage: true
+  retry_on_status: [507]
+
+policy:
+  default_member_access: deny
+  auto_reserve_cooldown: 10m
+
+users:
+  alice:
+    name: Alice
+    role: admin
+  bob:
+    name: Bob
+    role: member
+
+clients:
+  alice_cli:
+    user: alice
+    auto_reserve: true
+  bob_default:
+    user: bob
+```
+
+Supply secrets via environment variables or a second `--config` file:
+
+```sh
+export KAPI_UPSTREAM__API_KEY="upstream-secret"
+export KAPI_CLIENTS__ALICE_CLI__KEY="client-secret-alice"
+export KAPI_CLIENTS__BOB_DEFAULT__KEY="client-secret-bob"
+kapi --config config.yaml --state-file state.yaml
+```
+
+## Documentation
+
+- [GLOSSARY.md](GLOSSARY.md): Canonical domain vocabulary.
+- [docs/architecture.md](docs/architecture.md): Full v1 design specification.
+- [docs/adr/](docs/adr/): Architecture decision records.
+
+## License
+
+MIT License. Copyright (c) 2026 Utku Özdemir.

@@ -1,0 +1,9 @@
+/kapi
+/dist/
+*.out
+*.cover
+coverage.html
+state.yaml
+*.local.yaml
+AGENTS.local.md
+.DS_Store

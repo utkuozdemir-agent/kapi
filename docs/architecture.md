@@ -1,0 +1,59 @@
+# kapi Architecture Specification
+
+`kapi` is a standalone, single-binary Go reverse proxy, access control panel, and Prometheus telemetry exporter for sharing a personal or homelab OpenAI-compatible AI server (`oMLX`, `Ollama`, `vLLM`, `llama.cpp`, `LM Studio`, `SGLang`) with a small group of people.
+
+Domain terms (**User**, **Client**, **Upstream**, **Model**, **Reservation**, **Auto-Reserve**, **User Access**) are defined in [GLOSSARY.md](../GLOSSARY.md). Rationale for major decisions lives in [docs/adr/](adr/).
+
+## 1. Listeners
+
+- `--proxy-listen :8080`: Inference routes (`/v1/*`, `/openai/v1/*`) and `/healthz` only.
+- `--admin-listen :9090`: Loginless control UI (`/`), Prometheus `/metrics`, and `/healthz`.
+
+Admin routes are never mounted on the proxy listener.
+
+## 2. Configuration & State
+
+Declarative configuration uses pure `koanf/v2` layering:
+1. Built-in struct defaults.
+2. Repeatable `--config` YAML files (for example a non-secret ConfigMap plus a mounted secrets YAML).
+3. Standard `koanf/providers/env/v2` (`KAPI_` prefix, `TransformFunc` stripping `KAPI_`, lowercasing, and replacing `__` with `.`), plus `mapstructure.StringToSliceHookFunc(",")` and `ErrorUnused: true`.
+4. CLI flags (`--proxy-listen`, `--admin-listen`, `--state-file`).
+
+`users` and `clients` are maps keyed by lowercase underscore-safe IDs (`^[a-z0-9]+(_[a-z0-9]+)*$`). `Validate()` fails fast if `upstream.url` is missing, if any `user.name` is empty or duplicated, if any client key is empty or duplicated, or if any client references an unknown user. `upstream.api_key` is optional so keyless local servers (`Ollama`, `llama.cpp`) work out of the box.
+
+Runtime UI state persists atomically (temp file + rename) to `--state-file` (`state.yaml`): manual **Reservation** `(user_id, start_at, end_at)` (absent `end_at` means indefinite), per-**User** **User Access** `(baseline, override_until)`, per-**Model** `member_enabled` map, optional `default_member_access` override (seeded from `config.yaml` when absent), and per-**User** UI switch to toggle **Auto-Reserve** on/off. Active **Auto-Reserve** timers stay ephemeral in memory.
+
+## 3. Proxy & Protocol Handling
+
+- **Client auth**: Constant-time lookup on `Authorization: Bearer <key>` or `x-api-key: <key>`. Upstream requests receive `Authorization: Bearer <upstream.api_key>` when `upstream.api_key` is set.
+- **Strict route allowlist**: `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/completions`, `POST /v1/embeddings`, `POST /v1/messages`, with optional `/openai` prefix strip (`/openai/v1/*` -> `/v1/*`). All other paths return `404`.
+- **Body handling**: Buffer inference POSTs up to `max_body_bytes` (`32 MiB` default) to decode `{model, stream, stream_options}`. Forward the original bytes untouched except when `inject_stream_usage: true`, `"stream": true`, endpoint is `/v1/chat/completions` or `/v1/completions`, and `stream_options` is absent, in which case splice `,"stream_options":{"include_usage":true}` before the closing `}` without re-marshaling JSON.
+- **Streaming**: Zero-buffering SSE pass-through with `http.Flusher` per chunk, `http.Client.Timeout: 0`, `ResponseHeaderTimeout` (`5m`), per-chunk `SetWriteDeadline` (`15m`), and immediate upstream context cancellation on client disconnect.
+- **Usage normalization**: `kapi_input_tokens_total` records total prompt tokens (cached + uncached) across all protocols. For `/v1/messages`, merge non-nil fields across `message_start` and `message_delta` and compute `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`. For `/v1/responses`, handle both `response.completed` and `response.incomplete`. Record TTFT, decode seconds, and `kapi_stream_output_tokens_total` on streaming responses only (first to last content, reasoning, or tool-call delta).
+- **Logging**: Structured JSON metadata logs via `slog` (never logging prompts, answers, or API keys).
+
+## 4. Policy Engine
+
+Evaluated atomically under one lock against `time.Now()`:
+1. Active manual **Reservation** (exclusive to holder, even when an `admin` reserves for a `member`; overrides **Auto-Reserve** and the holder's own block). Non-holders get `503`.
+2. Active **Auto-Reserve**. Non-holders get `503`.
+3. **User Access** (`admin` exempt; persistent baseline `allowed`/`blocked` + timed opposite override). Denied users get `503`.
+4. **Model** member access (`admin` exempt; `member` users including reservation holders require model enabled). Denied requests get `403`.
+5. Post-admission **Auto-Reserve**: only after Steps 1 to 4 pass for an `auto_reserve: true` **Client** (when no manual **Reservation** is active and the user's UI toggle is on) does it acquire or extend **Auto-Reserve** for `auto_reserve_cooldown` after that client's last active request finishes.
+
+Policy-generated `503` denials include `x-should-retry: false` and omit multi-hour `Retry-After` headers. On configured `retry_on_status` (default `[507]`) before response bytes are forwarded while other users have active requests, an `auto_reserve` client waits up to `drain_retry_timeout` (aborting on client disconnect) for conflicting requests to finish, rechecks admission, and retries with brief 250ms backoff.
+
+## 5. Prometheus Metrics & Monitoring Templates
+
+A custom Prometheus collector emits fresh snapshots on every scrape (zero stale label churn):
+- `kapi_reservation_state` (`0=open`, `1=auto_reserve`, `2=reservation`)
+- `kapi_reservation_until_timestamp_seconds` (`0=open`, `-1=indefinite`, `>0=unix seconds`)
+- `kapi_user_access_state{user}` (`0=allowed`, `1=holding_reservation`, `2=holding_auto_reserve`, `3=denied_reservation`, `4=denied_auto_reserve`, `5=denied_blocked`)
+- `kapi_user_available_at_timestamp_seconds{user}` (`0=now`, `-1=indefinite`, `>0=unix seconds`)
+- `kapi_model_member_enabled{model}` (`0`/`1`)
+- `kapi_active_requests{user, client, model}`
+- `kapi_request_active_seconds_total{user, client, model}` (completed + elapsed in-flight)
+
+Inference counters and histograms (`kapi_requests_total`, `kapi_input_tokens_total`, `kapi_cache_read_input_tokens_total`, `kapi_output_tokens_total`, `kapi_stream_output_tokens_total`, `kapi_decode_seconds_total`, `kapi_ttft_seconds`, `kapi_request_duration_seconds`, `kapi_denied_requests_total`) normalize unrecognized models to `model="unknown"`.
+
+Generic Grafana Admin and Shared dashboards, `monitoring/generate-shared.sh` (recursive fail-closed stripper), `monitoring/pricing.vmrule.yaml`, and `monitoring/power.vmrule.yaml` ship alongside the binary.

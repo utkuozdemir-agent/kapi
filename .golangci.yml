@@ -1,0 +1,52 @@
+version: "2"
+linters:
+  default: all
+  disable:
+    - depguard # breaking things: https://github.com/atc0005/go-ci/issues/1024
+    - err113 # sentinel errors are used selectively, not for every error
+    - exhaustruct # pointless
+    - gochecknoglobals # package-level regexes and metrics descriptors are fine
+    - wsl # deprecated
+    - noinlineerr # inline errors are preferred
+    - wrapcheck # wrapping every third-party error adds noise
+    - mnd # magic numbers are fine when self-evident
+    - nonamedreturns # named returns are useful for deferred error handling
+    - gomodguard # deprecated
+    - varnamelen # short idiomatic names in small scopes read fine
+    - cyclop # HTTP/SSE switch handlers are naturally branchy
+    - funlen # cohesive handler and parser functions can be long
+    - funcorder # group functions by feature, not exported-before-unexported
+    - tagliatelle # JSON/YAML tags mirror wire formats (snake_case)
+    - paralleltest # deterministic unit tests
+    - lll # line length is handled by golines
+  settings:
+    goconst:
+      min-occurrences: 5
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - std-error-handling
+      - common-false-positives
+      - legacy
+    rules:
+      - linters:
+          - goconst
+          - forcetypeassert
+          - bodyclose
+        path: (.+)_test\.go
+formatters:
+  enable:
+    - gci
+    - gofmt
+    - gofumpt
+    - goimports
+    - golines
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule
+    golines:
+      max-len: 120

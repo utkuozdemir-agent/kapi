@@ -1,0 +1,13 @@
+# Direct Upstream Proxy Over Gateway Chaining
+
+`kapi` proxies directly to an OpenAI-compatible **Upstream** and parses SSE and JSON usage, prompt-cache tokens, time-to-first-token, and decode seconds itself, rather than wrapping another gateway's admin API or sitting in front of a second proxy. This keeps a single source of truth for keys, models, and metrics, avoids fighting another gateway's declarative config reconciliation, and makes `kapi` a self-contained generic tool for any OpenAI-compatible server (`oMLX`, `Ollama`, `vLLM`, `llama.cpp`, `LM Studio`, `SGLang`).
+
+## Considered Options
+
+- **Off-path controller mutating an existing gateway's API**: rejected because it cannot observe in-flight requests per **User**, cannot return timed denial messages, fights declarative config on restart, and couples `kapi` to one vendor API.
+- **Thin proxy in front of another gateway**: rejected because it duplicates user/key configuration, splits metrics across two schemas, and keeps a second stateful gateway running for a single local upstream.
+
+## Consequences
+
+- `kapi` owns SSE/JSON usage parsing across `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, and `/v1/messages`, backed by golden stream fixtures and Go fuzz tests.
+- Structured JSON metadata logs (`slog`, never logging prompts or answers) replace an embedded SQLite request-log database.
