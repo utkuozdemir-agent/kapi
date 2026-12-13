@@ -1,0 +1,194 @@
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>kapi</title>
+<style>
+:root {
+  --bg: #0d1117; --card: #161b22; --text: #e6edf3; --muted: #8b949e; --line: #30363d;
+  --ok: #3fb950; --warn: #d29922; --fail: #f85149; --info: #58a6ff;
+  --on: #1f6feb; --on-text: #ffffff; --sel: #262c36;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1c2128; --muted: #636c76; --line: #d8dee4;
+    --ok: #1a7f37; --warn: #9a6700; --fail: #cf222e; --info: #0969da;
+    --on: #0969da; --on-text: #ffffff; --sel: #e6eaef;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 14px 16px 32px; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0 14px; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; display: flex; align-items: center; gap: 8px; }
+h2 { font-size: 12px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.head-actions form { margin: 0; }
+.cols { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 13px 14px; margin-bottom: 10px; }
+.banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+.badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .fail { color: var(--fail); } .info { color: var(--info); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.actions form { margin: 0; }
+button { font: inherit; font-size: 13px; min-height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
+button[aria-pressed="true"] { background: var(--on); border-color: var(--on); color: var(--on-text); }
+button.danger { border-color: var(--fail); color: var(--fail); }
+button.danger[aria-pressed="true"] { background: var(--fail); border-color: var(--fail); color: #fff; }
+.bar { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.bar .lab { font-size: 12px; color: var(--muted); padding: 0 9px; border-right: 1px solid var(--line); min-height: 36px; display: inline-flex; align-items: center; }
+.seg { display: inline-flex; padding: 2px; gap: 2px; }
+.seg button { min-height: 30px; min-width: 34px; padding: 0 9px; border: 0; border-radius: 6px; font-size: 12px; color: var(--muted); }
+.seg button[aria-pressed="true"] { background: var(--sel); color: var(--text); font-weight: 600; }
+.flash { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 20; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--info); padding: 10px 14px; border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .35); pointer-events: none; animation: gone .4s 4s forwards; }
+.flash.err { border-left-color: var(--fail); }
+@keyframes gone { to { opacity: 0; visibility: hidden; } }
+.empty { color: var(--muted); font-size: 13px; padding: 14px 0; text-align: center; }
+footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: center; }
+</style>
+<script src="/static/htmx.min.js"></script>
+</head>
+<body>
+<main id="main" hx-target="#main" hx-swap="innerHTML">
+{{template "main" .}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "main"}}
+<header>
+  <h1>kapi</h1>
+  <div class="head-actions">
+    {{if gt .TotalActiveInFlight 0}}
+    <form hx-post="/streams/abort">
+      <button class="danger">Abort active streams ({{.TotalActiveInFlight}})</button>
+    </form>
+    {{end}}
+    <form hx-post="/models/refresh"><button>Refresh models</button></form>
+  </div>
+</header>
+{{if .Flash.Text}}<div class="flash{{if .Flash.Err}} err{{end}}" role="status">{{.Flash.Text}}</div>{{end}}
+{{template "status" .}}
+{{end}}
+
+{{define "status"}}
+<div id="status" hx-get="/status" hx-trigger="every 5s" hx-target="this" hx-swap="outerHTML">
+  <article class="card banner">
+    <div>
+      <div class="title">
+        Status
+        {{if eq .ReservationState 0}}<span class="badge ok">OPEN</span>{{end}}
+        {{if eq .ReservationState 1}}<span class="badge warn">AUTO-RESERVED · {{.ReservationHolder}}</span>{{end}}
+        {{if eq .ReservationState 2}}<span class="badge fail">RESERVED · {{.ReservationHolder}}</span>{{end}}
+      </div>
+      <div class="sub">{{.BannerDetail}}</div>
+    </div>
+    {{if ne .ReservationState 0}}
+    <form hx-post="/reservation/cancel" hx-target="#main" hx-swap="innerHTML">
+      <button>Cancel reservation</button>
+    </form>
+    {{end}}
+  </article>
+
+  <div class="cols">
+    <section>
+      <h2>Users</h2>
+      {{range .Users}}
+      <article class="card">
+        <div class="top">
+          <div class="title">
+            {{.Name}}
+            {{if eq .Role "admin"}}<span class="badge info">ADMIN</span>{{end}}
+            <span class="badge {{.BadgeTone}}">{{.BadgeText}}</span>
+          </div>
+          {{if .ActiveText}}<span class="sub info">{{.ActiveText}}</span>{{end}}
+        </div>
+        {{if .UntilText}}<div class="sub">{{.UntilText}}</div>{{end}}
+        <div class="actions">
+          <form hx-post="/reserve" hx-target="#main" hx-swap="innerHTML">
+            <input type="hidden" name="user" value="{{.ID}}">
+            <div class="bar">
+              <span class="lab">Reserve</span>
+              <span class="seg">
+                <button name="duration" value="2h">2h</button>
+                <button name="duration" value="4h">4h</button>
+                <button name="duration" value="8h">8h</button>
+                <button name="duration" value="24h">24h</button>
+                <button name="duration" value="indef">&infin;</button>
+              </span>
+            </div>
+          </form>
+
+          {{if .HasAutoReserve}}
+          <form hx-post="/user/auto-reserve" hx-target="#main" hx-swap="innerHTML">
+            <input type="hidden" name="user" value="{{.ID}}">
+            <input type="hidden" name="enabled" value="{{not .AutoReserveEnabled}}">
+            <button aria-pressed="{{.AutoReserveEnabled}}">Auto-Reserve {{if .AutoReserveEnabled}}on{{else}}off{{end}}</button>
+          </form>
+          {{end}}
+
+          {{if eq .Role "member"}}
+          <form hx-post="/user/access" hx-target="#main" hx-swap="innerHTML">
+            <input type="hidden" name="user" value="{{.ID}}">
+            <div class="bar">
+              <span class="lab">{{if eq .Baseline "allowed"}}Pause{{else}}Allow{{end}}</span>
+              <span class="seg">
+                <button name="action" value="baseline_allowed" aria-pressed="{{and (eq .Baseline "allowed") (not .HasOverride)}}">Allow</button>
+                <button name="action" value="override_2h">2h</button>
+                <button name="action" value="override_4h">4h</button>
+                <button name="action" value="override_8h">8h</button>
+                <button name="action" value="override_24h">24h</button>
+                <button name="action" value="baseline_blocked" aria-pressed="{{and (eq .Baseline "blocked") (not .HasOverride)}}">Block</button>
+              </span>
+            </div>
+          </form>
+          {{end}}
+        </div>
+      </article>
+      {{end}}
+    </section>
+
+    <section>
+      <h2>Models (Member Access)</h2>
+      <article class="card">
+        <div class="top">
+          <div>
+            <div class="title">New models default</div>
+            <div class="sub">Applied to newly discovered upstream models for member users.</div>
+          </div>
+          <form hx-post="/models/default" hx-target="#main" hx-swap="innerHTML">
+            <input type="hidden" name="access" value="{{if eq .DefaultMemberAccess "allow"}}deny{{else}}allow{{end}}">
+            <button aria-pressed="{{eq .DefaultMemberAccess "allow"}}">{{if eq .DefaultMemberAccess "allow"}}Allow{{else}}Deny{{end}}</button>
+          </form>
+        </div>
+      </article>
+
+      {{range .Models}}
+      <article class="card">
+        <div class="top">
+          <div>
+            <div class="title">{{.ID}}</div>
+            <div class="sub">{{if .Enabled}}Members allowed{{else}}Admin only{{end}}</div>
+          </div>
+          <form hx-post="/model/toggle" hx-target="#main" hx-swap="innerHTML">
+            <input type="hidden" name="model" value="{{.ID}}">
+            <input type="hidden" name="enabled" value="{{not .Enabled}}">
+            <button aria-pressed="{{.Enabled}}">{{if .Enabled}}On{{else}}Off{{end}}</button>
+          </form>
+        </div>
+      </article>
+      {{else}}
+      <div class="empty">No models discovered yet. Press Refresh models.</div>
+      {{end}}
+    </section>
+  </div>
+  <footer>kapi admin</footer>
+</div>
+{{end}}

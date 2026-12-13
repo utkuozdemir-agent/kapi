@@ -1,0 +1,59 @@
+package metrics_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
+
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/metrics"
+	"github.com/utkuozdemir/kapi/internal/policy"
+	"github.com/utkuozdemir/kapi/internal/usage"
+)
+
+func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "k1", AutoReserve: true},
+		"bob_cli":   {User: "bob", Key: "k2"},
+	}
+
+	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	reg := prometheus.NewRegistry()
+	col := metrics.New(eng, reg)
+
+	require.NoError(t, eng.SetReservation("alice", 2*time.Hour))
+	col.RecordRequest("Alice", "alice_cli", "m1", "/v1/chat/completions", 200, 1.5, 0.1, true, usage.Summary{
+		HasUsage:        true,
+		InputTokens:     100,
+		CacheReadTokens: 80,
+		OutputTokens:    20,
+		FirstTokenAt:    now,
+		LastTokenAt:     now.Add(500 * time.Millisecond),
+	})
+
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+
+	names := make(map[string]int)
+	for _, mf := range mfs {
+		names[mf.GetName()] = len(mf.GetMetric())
+	}
+
+	require.Equal(t, 1, names["kapi_reservation_state"])
+	require.Equal(t, 2, names["kapi_user_access_state"])
+	require.Equal(t, 1, names["kapi_input_tokens_total"])
+	require.Equal(t, 1, names["kapi_stream_output_tokens_total"])
+	require.Equal(t, 1, names["kapi_decode_seconds_total"])
+}

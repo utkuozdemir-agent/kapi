@@ -1,0 +1,400 @@
+package usage
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// Endpoint identifies a supported inference route.
+type Endpoint string
+
+const (
+	EndpointChatCompletions Endpoint = "/v1/chat/completions"
+	EndpointResponses       Endpoint = "/v1/responses"
+	EndpointCompletions     Endpoint = "/v1/completions"
+	EndpointEmbeddings      Endpoint = "/v1/embeddings"
+	EndpointMessages        Endpoint = "/v1/messages"
+)
+
+// RequestMeta holds the minimal fields extracted from an inference POST body.
+type RequestMeta struct {
+	Model            string
+	Stream           bool
+	HasStreamOptions bool
+}
+
+// ExtractRequestMeta decodes only model, stream, and stream_options presence.
+func ExtractRequestMeta(body []byte) RequestMeta {
+	var raw struct {
+		Model         string          `json:"model"`
+		Stream        bool            `json:"stream"`
+		StreamOptions json.RawMessage `json:"stream_options"`
+	}
+
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return RequestMeta{}
+	}
+
+	hasOpts := len(bytes.TrimSpace(raw.StreamOptions)) > 0 && string(bytes.TrimSpace(raw.StreamOptions)) != "null"
+
+	return RequestMeta{
+		Model:            strings.TrimSpace(raw.Model),
+		Stream:           raw.Stream,
+		HasStreamOptions: hasOpts,
+	}
+}
+
+// SpliceStreamOptions inserts "stream_options":{"include_usage":true} before the
+// top-level closing brace without re-marshaling JSON keys (preserving KV prompt cache order).
+func SpliceStreamOptions(body []byte) []byte {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return body
+	}
+
+	if !json.Valid(trimmed) {
+		return body
+	}
+
+	inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
+
+	const snippet = `"stream_options":{"include_usage":true}`
+
+	var out bytes.Buffer
+	out.Grow(len(trimmed) + len(snippet) + 2)
+	out.Write(trimmed[:len(trimmed)-1])
+
+	if len(inner) > 0 {
+		out.WriteByte(',')
+	}
+
+	out.WriteString(snippet)
+	out.WriteByte('}')
+
+	return out.Bytes()
+}
+
+// Summary is the normalized token and timing record for one inference request.
+// InputTokens is always total prompt tokens (cached plus uncached) across all protocols.
+type Summary struct {
+	InputTokens     int64
+	CacheReadTokens int64
+	OutputTokens    int64
+	HasUsage        bool
+	FirstTokenAt    time.Time
+	LastTokenAt     time.Time
+}
+
+// DecodeSeconds returns the elapsed decode interval between first and last content deltas.
+func (s Summary) DecodeSeconds() float64 {
+	if s.FirstTokenAt.IsZero() || s.LastTokenAt.IsZero() || !s.LastTokenAt.After(s.FirstTokenAt) {
+		return 0
+	}
+
+	return s.LastTokenAt.Sub(s.FirstTokenAt).Seconds()
+}
+
+// StreamObserver incrementally parses SSE chunks for one streaming response.
+type StreamObserver struct {
+	endpoint Endpoint
+	now      func() time.Time
+	buf      []byte
+	summary  Summary
+
+	// Anthropic Messages splits usage across message_start and message_delta.
+	anthropicInput         int64
+	anthropicCacheCreation int64
+	anthropicCacheRead     int64
+	anthropicOutput        int64
+}
+
+// NewStreamObserver creates a streaming SSE parser for the given endpoint.
+func NewStreamObserver(endpoint Endpoint, now func() time.Time) *StreamObserver {
+	if now == nil {
+		now = time.Now
+	}
+
+	return &StreamObserver{
+		endpoint: endpoint,
+		now:      now,
+	}
+}
+
+// Feed ingests raw bytes written to the downstream client and processes complete SSE lines.
+func (o *StreamObserver) Feed(chunk []byte) {
+	if len(chunk) == 0 {
+		return
+	}
+
+	o.buf = append(o.buf, chunk...)
+
+	for {
+		idx := bytes.IndexByte(o.buf, '\n')
+		if idx < 0 {
+			break
+		}
+
+		line := bytes.TrimRight(o.buf[:idx], "\r")
+		o.buf = o.buf[idx+1:]
+		o.processLine(line)
+	}
+}
+
+// Finish flushes any trailing line without a newline and returns the final Summary.
+func (o *StreamObserver) Finish() Summary {
+	if len(o.buf) > 0 {
+		o.processLine(bytes.TrimRight(o.buf, "\r"))
+		o.buf = nil
+	}
+
+	if o.endpoint == EndpointMessages && o.summary.HasUsage {
+		o.summary.InputTokens = o.anthropicInput + o.anthropicCacheCreation + o.anthropicCacheRead
+		o.summary.CacheReadTokens = o.anthropicCacheRead
+		o.summary.OutputTokens = o.anthropicOutput
+	}
+
+	return o.summary
+}
+
+func (o *StreamObserver) markToken() {
+	t := o.now()
+	if o.summary.FirstTokenAt.IsZero() {
+		o.summary.FirstTokenAt = t
+	}
+
+	o.summary.LastTokenAt = t
+}
+
+func (o *StreamObserver) processLine(line []byte) {
+	trimmed := bytes.TrimSpace(line)
+	if !bytes.HasPrefix(trimmed, []byte("data:")) {
+		return
+	}
+
+	payload := bytes.TrimSpace(trimmed[len("data:"):])
+	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+		return
+	}
+
+	switch o.endpoint {
+	case EndpointChatCompletions, EndpointCompletions:
+		o.parseOpenAIStreamEvent(payload)
+	case EndpointResponses:
+		o.parseResponsesStreamEvent(payload)
+	case EndpointMessages:
+		o.parseAnthropicStreamEvent(payload)
+	case EndpointEmbeddings:
+	}
+}
+
+type openAIUsage struct {
+	PromptTokens        int64 `json:"prompt_tokens"`
+	CompletionTokens    int64 `json:"completion_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+func (o *StreamObserver) parseOpenAIStreamEvent(payload []byte) {
+	var ev struct {
+		Choices []struct {
+			Text  string `json:"text"`
+			Delta *struct {
+				Content          string            `json:"content"`
+				Reasoning        string            `json:"reasoning"`
+				ReasoningContent string            `json:"reasoning_content"`
+				ToolCalls        []json.RawMessage `json:"tool_calls"`
+			} `json:"delta"`
+		} `json:"choices"`
+		Usage *openAIUsage `json:"usage"`
+	}
+
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return
+	}
+
+	for _, ch := range ev.Choices {
+		if ch.Text != "" {
+			o.markToken()
+		}
+
+		if ch.Delta != nil && (ch.Delta.Content != "" || ch.Delta.Reasoning != "" ||
+			ch.Delta.ReasoningContent != "" || len(ch.Delta.ToolCalls) > 0) {
+			o.markToken()
+		}
+	}
+
+	if ev.Usage != nil {
+		o.summary.HasUsage = true
+		o.summary.InputTokens = ev.Usage.PromptTokens
+		o.summary.OutputTokens = ev.Usage.CompletionTokens
+
+		if ev.Usage.PromptTokensDetails != nil {
+			o.summary.CacheReadTokens = ev.Usage.PromptTokensDetails.CachedTokens
+		}
+	}
+}
+
+type responsesUsage struct {
+	InputTokens        int64 `json:"input_tokens"`
+	OutputTokens       int64 `json:"output_tokens"`
+	InputTokensDetails *struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
+}
+
+func (o *StreamObserver) parseResponsesStreamEvent(payload []byte) {
+	var ev struct {
+		Type     string `json:"type"`
+		Delta    string `json:"delta"`
+		Response *struct {
+			Usage *responsesUsage `json:"usage"`
+		} `json:"response"`
+	}
+
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return
+	}
+
+	if strings.HasSuffix(ev.Type, ".delta") && ev.Delta != "" {
+		o.markToken()
+	}
+
+	if (ev.Type == "response.completed" || ev.Type == "response.incomplete") &&
+		ev.Response != nil && ev.Response.Usage != nil {
+		u := ev.Response.Usage
+		o.summary.HasUsage = true
+		o.summary.InputTokens = u.InputTokens
+		o.summary.OutputTokens = u.OutputTokens
+
+		if u.InputTokensDetails != nil {
+			o.summary.CacheReadTokens = u.InputTokensDetails.CachedTokens
+		}
+	}
+}
+
+type anthropicUsage struct {
+	InputTokens              *int64 `json:"input_tokens"`
+	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+	OutputTokens             *int64 `json:"output_tokens"`
+}
+
+func (o *StreamObserver) mergeAnthropicUsage(u *anthropicUsage) {
+	if u == nil {
+		return
+	}
+
+	o.summary.HasUsage = true
+
+	if u.InputTokens != nil {
+		o.anthropicInput = *u.InputTokens
+	}
+
+	if u.CacheCreationInputTokens != nil {
+		o.anthropicCacheCreation = *u.CacheCreationInputTokens
+	}
+
+	if u.CacheReadInputTokens != nil {
+		o.anthropicCacheRead = *u.CacheReadInputTokens
+	}
+
+	if u.OutputTokens != nil {
+		o.anthropicOutput = *u.OutputTokens
+	}
+}
+
+func (o *StreamObserver) parseAnthropicStreamEvent(payload []byte) {
+	var ev struct {
+		Type    string `json:"type"`
+		Message *struct {
+			Usage *anthropicUsage `json:"usage"`
+		} `json:"message"`
+		Usage *anthropicUsage `json:"usage"`
+		Delta *struct {
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			PartialJSON string `json:"partial_json"`
+		} `json:"delta"`
+	}
+
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return
+	}
+
+	switch ev.Type {
+	case "message_start":
+		if ev.Message != nil {
+			o.mergeAnthropicUsage(ev.Message.Usage)
+		}
+	case "content_block_delta":
+		if ev.Delta != nil && (ev.Delta.Text != "" || ev.Delta.Thinking != "" || ev.Delta.PartialJSON != "") {
+			o.markToken()
+		}
+	case "message_delta":
+		o.mergeAnthropicUsage(ev.Usage)
+	}
+}
+
+// ParseJSONUsage extracts normalized usage from a non-streaming JSON response body.
+func ParseJSONUsage(endpoint Endpoint, body []byte) Summary {
+	switch endpoint {
+	case EndpointChatCompletions, EndpointCompletions, EndpointEmbeddings:
+		var resp struct {
+			Usage *openAIUsage `json:"usage"`
+		}
+
+		if err := json.Unmarshal(body, &resp); err != nil || resp.Usage == nil {
+			return Summary{}
+		}
+
+		s := Summary{
+			HasUsage:     true,
+			InputTokens:  resp.Usage.PromptTokens,
+			OutputTokens: resp.Usage.CompletionTokens,
+		}
+		if resp.Usage.PromptTokensDetails != nil {
+			s.CacheReadTokens = resp.Usage.PromptTokensDetails.CachedTokens
+		}
+
+		return s
+
+	case EndpointResponses:
+		var resp struct {
+			Usage *responsesUsage `json:"usage"`
+		}
+
+		if err := json.Unmarshal(body, &resp); err != nil || resp.Usage == nil {
+			return Summary{}
+		}
+
+		s := Summary{
+			HasUsage:     true,
+			InputTokens:  resp.Usage.InputTokens,
+			OutputTokens: resp.Usage.OutputTokens,
+		}
+		if resp.Usage.InputTokensDetails != nil {
+			s.CacheReadTokens = resp.Usage.InputTokensDetails.CachedTokens
+		}
+
+		return s
+
+	case EndpointMessages:
+		var resp struct {
+			Usage *anthropicUsage `json:"usage"`
+		}
+
+		if err := json.Unmarshal(body, &resp); err != nil || resp.Usage == nil {
+			return Summary{}
+		}
+
+		obs := NewStreamObserver(EndpointMessages, nil)
+		obs.mergeAnthropicUsage(resp.Usage)
+
+		return obs.Finish()
+	}
+
+	return Summary{}
+}

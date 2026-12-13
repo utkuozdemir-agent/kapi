@@ -1,0 +1,151 @@
+package usage_test
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/utkuozdemir/kapi/internal/usage"
+)
+
+func TestExtractRequestMetaAndSplice(t *testing.T) {
+	raw := []byte(`{"messages":[{"role":"user","content":"hi"}],"model":"Qwen4-35B","stream":true}`)
+	meta := usage.ExtractRequestMeta(raw)
+	require.Equal(t, "Qwen4-35B", meta.Model)
+	require.True(t, meta.Stream)
+	require.False(t, meta.HasStreamOptions)
+
+	spliced := usage.SpliceStreamOptions(raw)
+	require.True(t, json.Valid(spliced))
+	require.Contains(t, string(spliced), `"messages":[{"role":"user","content":"hi"}]`)
+	require.True(t, usage.ExtractRequestMeta(spliced).HasStreamOptions)
+}
+
+func TestStreamObserverOpenAI(t *testing.T) {
+	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	step := 0
+	clock := func() time.Time {
+		step++
+		return now.Add(time.Duration(step) * 500 * time.Millisecond)
+	}
+
+	obs := usage.NewStreamObserver(usage.EndpointChatCompletions, clock)
+	obs.Feed([]byte("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"))
+	obs.Feed([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n"))
+	obs.Feed([]byte("data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n"))
+	obs.Feed(
+		[]byte(
+			"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":900}}}\n\n",
+		),
+	)
+	obs.Feed([]byte("data: [DONE]\n\n"))
+
+	sum := obs.Finish()
+	require.True(t, sum.HasUsage)
+	require.Equal(t, int64(1000), sum.InputTokens)
+	require.Equal(t, int64(900), sum.CacheReadTokens)
+	require.Equal(t, int64(20), sum.OutputTokens)
+	require.InDelta(t, 0.5, sum.DecodeSeconds(), 0.001)
+}
+
+func TestStreamObserverResponsesIncomplete(t *testing.T) {
+	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	obs := usage.NewStreamObserver(usage.EndpointResponses, func() time.Time { return now })
+	obs.Feed([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"))
+	obs.Feed(
+		[]byte(
+			"data: {\"type\":\"response.incomplete\",\"response\":{\"usage\":{\"input_tokens\":500,\"output_tokens\":50,\"input_tokens_details\":{\"cached_tokens\":400}}}}\n\n",
+		),
+	)
+
+	sum := obs.Finish()
+	require.True(t, sum.HasUsage)
+	require.Equal(t, int64(500), sum.InputTokens)
+	require.Equal(t, int64(400), sum.CacheReadTokens)
+	require.Equal(t, int64(50), sum.OutputTokens)
+}
+
+func TestStreamObserverAnthropicCacheControlNormalization(t *testing.T) {
+	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	obs := usage.NewStreamObserver(usage.EndpointMessages, func() time.Time { return now })
+
+	// oMLX v0.8.5 emits input_tokens=0 in message_start when cache_control is active,
+	// then supplies cache_creation_input_tokens, cache_read_input_tokens, and output_tokens in message_delta.
+	obs.Feed(
+		[]byte(
+			"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n",
+		),
+	)
+	obs.Feed([]byte("data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"ok\"}}\n\n"))
+	obs.Feed(
+		[]byte(
+			"data: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":0,\"cache_creation_input_tokens\":10000,\"cache_read_input_tokens\":90000,\"output_tokens\":120}}\n\n",
+		),
+	)
+
+	sum := obs.Finish()
+	require.True(t, sum.HasUsage)
+	require.Equal(t, int64(100000), sum.InputTokens)
+	require.Equal(t, int64(90000), sum.CacheReadTokens)
+	require.Equal(t, int64(120), sum.OutputTokens)
+}
+
+func TestParseJSONUsage(t *testing.T) {
+	msgBody := []byte(
+		`{"usage":{"input_tokens":50,"cache_creation_input_tokens":100,"cache_read_input_tokens":850,"output_tokens":40}}`,
+	)
+	sum := usage.ParseJSONUsage(usage.EndpointMessages, msgBody)
+	require.True(t, sum.HasUsage)
+	require.Equal(t, int64(1000), sum.InputTokens)
+	require.Equal(t, int64(850), sum.CacheReadTokens)
+	require.Equal(t, int64(40), sum.OutputTokens)
+}
+
+func FuzzExtractRequestMeta(f *testing.F) {
+	f.Add([]byte(`{"model":"a","stream":true}`))
+	f.Add([]byte(`{`))
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		_ = usage.ExtractRequestMeta(data)
+	})
+}
+
+func FuzzSpliceStreamOptions(f *testing.F) {
+	f.Add([]byte(`{"model":"a","stream":true}`))
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`invalid`))
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		_ = usage.SpliceStreamOptions(data)
+	})
+}
+
+func FuzzStreamObserver(f *testing.F) {
+	f.Add([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"))
+	f.Add([]byte("data: [DONE]\n"))
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		for _, ep := range []usage.Endpoint{
+			usage.EndpointChatCompletions,
+			usage.EndpointResponses,
+			usage.EndpointMessages,
+		} {
+			obs := usage.NewStreamObserver(ep, time.Now)
+			obs.Feed(data)
+			_ = obs.Finish()
+		}
+	})
+}
+
+func FuzzParseJSONUsage(f *testing.F) {
+	f.Add([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		for _, ep := range []usage.Endpoint{
+			usage.EndpointChatCompletions,
+			usage.EndpointResponses,
+			usage.EndpointMessages,
+			usage.EndpointEmbeddings,
+		} {
+			_ = usage.ParseJSONUsage(ep, data)
+		}
+	})
+}

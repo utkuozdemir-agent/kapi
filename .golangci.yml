@@ -5,8 +5,13 @@ linters:
     - depguard # breaking things: https://github.com/atc0005/go-ci/issues/1024
     - err113 # sentinel errors are used selectively, not for every error
     - exhaustruct # pointless
+    - exhaustruct_v5 # pointless
     - gochecknoglobals # package-level regexes and metrics descriptors are fine
     - wsl # deprecated
+    - wsl_v5 # overly opinionated whitespace
+    - nlreturn # overly opinionated whitespace
+    - gosmopolitan # no i18n
+    - contextcheck # background/detached contexts are intentional in drain/shutdown
     - noinlineerr # inline errors are preferred
     - wrapcheck # wrapping every third-party error adds noise
     - mnd # magic numbers are fine when self-evident
@@ -19,6 +24,7 @@ linters:
     - tagliatelle # JSON/YAML tags mirror wire formats (snake_case)
     - paralleltest # deterministic unit tests
     - lll # line length is handled by golines
+    - goconst # Prometheus label names and short literals read clearer inline
   settings:
     goconst:
       min-occurrences: 5

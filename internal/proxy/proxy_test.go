@@ -1,0 +1,247 @@
+package proxy_test
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/metrics"
+	"github.com/utkuozdemir/kapi/internal/policy"
+	"github.com/utkuozdemir/kapi/internal/proxy"
+)
+
+func setupProxy(t *testing.T, upstream http.Handler) (*proxy.Server, *policy.Engine) {
+	t.Helper()
+
+	upSrv := httptest.NewServer(upstream)
+	t.Cleanup(upSrv.Close)
+
+	cfg := config.Default()
+	cfg.Upstream.URL = upSrv.URL
+	cfg.Upstream.APIKey = "upstream-secret"
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice", AutoReserve: true},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+
+	return srv, eng
+}
+
+func TestProxyAllowlistAuthModelsAndStreaming(t *testing.T) {
+	up := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer upstream-secret", r.Header.Get("Authorization"))
+
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1"},{"id":"m2"}]}`))
+		case "/v1/chat/completions":
+			body, _ := io.ReadAll(r.Body)
+			assert.Contains(t, string(body), `"stream_options":{"include_usage":true}`)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"))
+			_, _ = w.Write(
+				[]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5}}\n\n"),
+			)
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	srv, eng := setupProxy(t, up)
+	h := srv.Handler()
+
+	// Disallowed route returns 404.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/models/m1/unload", nil))
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// Missing auth returns 401.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil))
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	// Refresh models + enable m1 only for members.
+	ids, err := srv.RefreshModels(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []string{"m1", "m2"}, ids)
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	// Member sees only m1 on GET /v1/models.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/openai/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-bob")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"m1"`)
+	require.NotContains(t, rec.Body.String(), `"m2"`)
+
+	// Member denied 403 on disabled m2.
+	req = httptest.NewRequestWithContext(t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m2","stream":true}`),
+	)
+	req.Header.Set("Authorization", "Bearer sk-bob")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Admin streams m2 successfully and arms Auto-Reserve.
+	req = httptest.NewRequestWithContext(t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m2","stream":true}`),
+	)
+	req.Header.Set("X-Api-Key", "sk-alice")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Member now gets 503 with x-should-retry: false due to Auto-Reserve.
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req.Header.Set("Authorization", "Bearer sk-bob")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
+}
+
+func TestProxy507DrainAndRetry(t *testing.T) {
+	var attempts atomic.Int32
+	bobStarted := make(chan struct{})
+	releaseBob := make(chan struct{})
+
+	up := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte(`"m1"`)) {
+			close(bobStarted)
+			<-releaseBob
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":2}}`))
+
+			return
+		}
+
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusInsufficientStorage)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usage":{"prompt_tokens":20,"completion_tokens":5}}`))
+	})
+
+	srv, eng := setupProxy(t, up)
+	eng.UpdateDiscoveredModels([]string{"m1", "m2"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+	h := srv.Handler()
+
+	// Start Bob's active request.
+	bobDone := make(chan struct{})
+	go func() {
+		defer close(bobDone)
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/v1/chat/completions",
+			strings.NewReader(`{"model":"m1"}`),
+		)
+		req.Header.Set("Authorization", "Bearer sk-bob")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+
+	<-bobStarted
+
+	// Release Bob shortly after Alice hits 507.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(releaseBob)
+	}()
+
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m2"}`),
+	)
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	<-bobDone
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, int32(2), attempts.Load())
+}
+
+func FuzzProxyHTTP(f *testing.F) {
+	f.Add("POST", "/v1/chat/completions", `{"model":"m1","stream":true}`)
+	f.Add("GET", "/v1/models", "")
+	f.Add("POST", "/v1/admin/hack", "{}")
+
+	up := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+	})
+
+	upSrv := httptest.NewServer(up)
+	defer upSrv.Close()
+
+	cfg := config.Default()
+	cfg.Upstream.URL = upSrv.URL
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "sk-alice"}}
+	eng, _ := policy.New(cfg, "", time.Now)
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, _ := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	h := srv.Handler()
+
+	f.Fuzz(func(_ *testing.T, method, path, body string) {
+		if method == "" || !strings.HasPrefix(path, "/") {
+			return
+		}
+
+		req, err := http.NewRequestWithContext(
+			context.Background(),
+			method,
+			"http://example.com"+path,
+			strings.NewReader(body),
+		)
+		if err != nil {
+			return
+		}
+
+		req.Header.Set("Authorization", "Bearer sk-alice")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	})
+}

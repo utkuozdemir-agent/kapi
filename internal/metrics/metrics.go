@@ -1,0 +1,256 @@
+package metrics
+
+import (
+	"strconv"
+	"sync"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/utkuozdemir/kapi/internal/policy"
+	"github.com/utkuozdemir/kapi/internal/usage"
+)
+
+// Collector owns all kapi Prometheus metrics, emitting policy and active-request
+// snapshots fresh on every scrape to eliminate stale label churn.
+type Collector struct {
+	engine *policy.Engine
+
+	mu        sync.Mutex
+	initedTok map[policy.ActiveKey]struct{}
+
+	requestsTotal       *prometheus.CounterVec
+	inputTokensTotal    *prometheus.CounterVec
+	cacheReadTokens     *prometheus.CounterVec
+	outputTokensTotal   *prometheus.CounterVec
+	streamOutputTokens  *prometheus.CounterVec
+	decodeSecondsTotal  *prometheus.CounterVec
+	ttftSeconds         *prometheus.HistogramVec
+	requestDurationSecs *prometheus.HistogramVec
+	deniedRequestsTotal *prometheus.CounterVec
+
+	reservationStateDesc   *prometheus.Desc
+	reservationUntilDesc   *prometheus.Desc
+	userAccessStateDesc    *prometheus.Desc
+	userAvailableAtDesc    *prometheus.Desc
+	modelMemberEnabledDesc *prometheus.Desc
+	activeRequestsDesc     *prometheus.Desc
+	activeSecondsTotalDesc *prometheus.Desc
+}
+
+// New constructs a Collector and registers it with reg.
+func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
+	c := &Collector{
+		engine:    engine,
+		initedTok: make(map[policy.ActiveKey]struct{}),
+		requestsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_requests_total",
+			Help: "Total inference requests handled by kapi.",
+		}, []string{"user", "client", "model", "endpoint", "status"}),
+		inputTokensTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_input_tokens_total",
+			Help: "Total prompt input tokens (cached plus uncached) across all protocols.",
+		}, []string{"user", "client", "model"}),
+		cacheReadTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_cache_read_input_tokens_total",
+			Help: "Total prompt-cache read input tokens.",
+		}, []string{"user", "client", "model"}),
+		outputTokensTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_output_tokens_total",
+			Help: "Total output tokens across all requests.",
+		}, []string{"user", "client", "model"}),
+		streamOutputTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_stream_output_tokens_total",
+			Help: "Total output tokens from streaming requests with a measurable decode interval.",
+		}, []string{"user", "client", "model"}),
+		decodeSecondsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_decode_seconds_total",
+			Help: "Total streaming decode seconds from first to last content delta.",
+		}, []string{"user", "client", "model"}),
+		ttftSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "kapi_ttft_seconds",
+			Help:    "Time to first generated token delta for streaming requests, in seconds.",
+			Buckets: []float64{0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 15, 60},
+		}, []string{"user", "client", "model"}),
+		requestDurationSecs: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "kapi_request_duration_seconds",
+			Help:    "End-to-end upstream inference request duration, in seconds.",
+			Buckets: []float64{0.1, 0.5, 1, 2, 5, 15, 30, 60, 180, 600},
+		}, []string{"user", "client", "model"}),
+		deniedRequestsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_denied_requests_total",
+			Help: "Total inference requests denied by kapi policy.",
+		}, []string{"user", "client", "model", "reason"}),
+		reservationStateDesc: prometheus.NewDesc(
+			"kapi_reservation_state",
+			"Global reservation state: 0=open, 1=auto_reserve, 2=reservation.",
+			nil, nil,
+		),
+		reservationUntilDesc: prometheus.NewDesc(
+			"kapi_reservation_until_timestamp_seconds",
+			"Unix timestamp when global reservation ends (0=open, -1=indefinite).",
+			nil, nil,
+		),
+		userAccessStateDesc: prometheus.NewDesc(
+			"kapi_user_access_state",
+			"Per-user access state: 0=allowed, 1=holding_reservation, 2=holding_auto_reserve, 3=denied_reservation, 4=denied_auto_reserve, 5=denied_blocked.",
+			[]string{"user"},
+			nil,
+		),
+		userAvailableAtDesc: prometheus.NewDesc(
+			"kapi_user_available_at_timestamp_seconds",
+			"Earliest Unix timestamp when the user can run inference (0=now, -1=indefinite).",
+			[]string{"user"}, nil,
+		),
+		modelMemberEnabledDesc: prometheus.NewDesc(
+			"kapi_model_member_enabled",
+			"Whether a model is enabled for member users (1=enabled, 0=disabled).",
+			[]string{"model"}, nil,
+		),
+		activeRequestsDesc: prometheus.NewDesc(
+			"kapi_active_requests",
+			"Number of inference requests currently in flight.",
+			[]string{"user", "client", "model"}, nil,
+		),
+		activeSecondsTotalDesc: prometheus.NewDesc(
+			"kapi_request_active_seconds_total",
+			"Cumulative active inference seconds (completed plus elapsed in-flight).",
+			[]string{"user", "client", "model"}, nil,
+		),
+	}
+
+	if reg != nil {
+		reg.MustRegister(
+			c,
+			c.requestsTotal,
+			c.inputTokensTotal,
+			c.cacheReadTokens,
+			c.outputTokensTotal,
+			c.streamOutputTokens,
+			c.decodeSecondsTotal,
+			c.ttftSeconds,
+			c.requestDurationSecs,
+			c.deniedRequestsTotal,
+		)
+	}
+
+	return c
+}
+
+// Describe implements prometheus.Collector.
+func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.reservationStateDesc
+	ch <- c.reservationUntilDesc
+	ch <- c.userAccessStateDesc
+	ch <- c.userAvailableAtDesc
+	ch <- c.modelMemberEnabledDesc
+	ch <- c.activeRequestsDesc
+	ch <- c.activeSecondsTotalDesc
+}
+
+// Collect emits fresh policy and active-request metrics on every Prometheus scrape.
+func (c *Collector) Collect(ch chan<- prometheus.Metric) {
+	snap := c.engine.Snapshot()
+
+	ch <- prometheus.MustNewConstMetric(
+		c.reservationStateDesc, prometheus.GaugeValue, float64(snap.ReservationState),
+	)
+	ch <- prometheus.MustNewConstMetric(
+		c.reservationUntilDesc, prometheus.GaugeValue, float64(snap.ReservationUntil),
+	)
+
+	for _, u := range snap.Users {
+		ch <- prometheus.MustNewConstMetric(
+			c.userAccessStateDesc, prometheus.GaugeValue, float64(u.AccessState), u.Name,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.userAvailableAtDesc, prometheus.GaugeValue, float64(u.AvailableAt), u.Name,
+		)
+	}
+
+	for _, m := range snap.DiscoveredModels {
+		v := 0.0
+		if snap.ModelMemberEnabled[m] {
+			v = 1.0
+		}
+
+		ch <- prometheus.MustNewConstMetric(
+			c.modelMemberEnabledDesc, prometheus.GaugeValue, v, m,
+		)
+	}
+
+	for k, count := range snap.ActiveRequests {
+		ch <- prometheus.MustNewConstMetric(
+			c.activeRequestsDesc, prometheus.GaugeValue, float64(count), k.User, k.Client, k.Model,
+		)
+	}
+
+	for k, secs := range snap.ActiveSecondsTotal {
+		ch <- prometheus.MustNewConstMetric(
+			c.activeSecondsTotalDesc, prometheus.CounterValue, secs, k.User, k.Client, k.Model,
+		)
+	}
+}
+
+func (c *Collector) ensureTokenSeries(user, client, model string) {
+	key := policy.ActiveKey{User: user, Client: client, Model: model}
+
+	c.mu.Lock()
+	_, ok := c.initedTok[key]
+	if !ok {
+		c.initedTok[key] = struct{}{}
+	}
+	c.mu.Unlock()
+
+	if !ok {
+		c.inputTokensTotal.WithLabelValues(user, client, model).Add(0)
+		c.cacheReadTokens.WithLabelValues(user, client, model).Add(0)
+		c.outputTokensTotal.WithLabelValues(user, client, model).Add(0)
+	}
+}
+
+// RecordDenied increments kapi_denied_requests_total.
+func (c *Collector) RecordDenied(user, client, model, reason string) {
+	normModel := c.engine.NormalizeModel(model)
+	c.deniedRequestsTotal.WithLabelValues(user, client, normModel, reason).Inc()
+}
+
+// RecordRequest records completed request counts, tokens, TTFT, and decode timing.
+func (c *Collector) RecordRequest(
+	user, client, model, endpoint string,
+	status int,
+	durationSec float64,
+	ttftSec float64,
+	streaming bool,
+	sum usage.Summary,
+) {
+	normModel := c.engine.NormalizeModel(model)
+	c.requestsTotal.WithLabelValues(user, client, normModel, endpoint, strconv.Itoa(status)).Inc()
+	c.requestDurationSecs.WithLabelValues(user, client, normModel).Observe(durationSec)
+
+	if sum.HasUsage {
+		c.ensureTokenSeries(user, client, normModel)
+
+		if sum.InputTokens > 0 {
+			c.inputTokensTotal.WithLabelValues(user, client, normModel).Add(float64(sum.InputTokens))
+		}
+
+		if sum.CacheReadTokens > 0 {
+			c.cacheReadTokens.WithLabelValues(user, client, normModel).Add(float64(sum.CacheReadTokens))
+		}
+
+		if sum.OutputTokens > 0 {
+			c.outputTokensTotal.WithLabelValues(user, client, normModel).Add(float64(sum.OutputTokens))
+		}
+	}
+
+	if streaming {
+		if ttftSec > 0 {
+			c.ttftSeconds.WithLabelValues(user, client, normModel).Observe(ttftSec)
+		}
+
+		if decSec := sum.DecodeSeconds(); decSec > 0 && sum.OutputTokens > 0 {
+			c.decodeSecondsTotal.WithLabelValues(user, client, normModel).Add(decSec)
+			c.streamOutputTokens.WithLabelValues(user, client, normModel).Add(float64(sum.OutputTokens))
+		}
+	}
+}

@@ -1,0 +1,369 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/env/v2"
+	"github.com/knadh/koanf/providers/file"
+	"github.com/knadh/koanf/providers/posflag"
+	"github.com/knadh/koanf/providers/rawbytes"
+	"github.com/knadh/koanf/providers/structs"
+	"github.com/knadh/koanf/v2"
+	"github.com/spf13/pflag"
+)
+
+const (
+	defaultMaxBodyBytes       = 32 << 20 // 32 MiB
+	defaultHeaderTimeout      = 5 * time.Minute
+	defaultStreamWriteTimeout = 15 * time.Minute
+	defaultAutoReserveCool    = 10 * time.Minute
+	defaultDrainRetryTimeout  = 60 * time.Second
+)
+
+// Role defines a User's permission level.
+type Role string
+
+const (
+	RoleAdmin  Role = "admin"
+	RoleMember Role = "member"
+)
+
+// MemberAccess defines whether a Model is allowed or denied for member Users by default.
+type MemberAccess string
+
+const (
+	MemberAccessAllow MemberAccess = "allow"
+	MemberAccessDeny  MemberAccess = "deny"
+)
+
+var idPattern = regexp.MustCompile(`^[a-z0-9]+(_[a-z0-9]+)*$`)
+
+// Config holds the full declarative configuration for kapi.
+type Config struct {
+	ProxyListen string                  `koanf:"proxy_listen"`
+	AdminListen string                  `koanf:"admin_listen"`
+	StateFile   string                  `koanf:"state_file"`
+	Upstream    UpstreamConfig          `koanf:"upstream"`
+	Policy      PolicyConfig            `koanf:"policy"`
+	Users       map[string]UserConfig   `koanf:"users"`
+	Clients     map[string]ClientConfig `koanf:"clients"`
+}
+
+// UpstreamConfig describes the OpenAI-compatible inference server behind kapi.
+type UpstreamConfig struct {
+	URL                string        `koanf:"url"`
+	APIKey             string        `koanf:"api_key"`
+	InjectStreamUsage  bool          `koanf:"inject_stream_usage"`
+	RetryOnStatus      []int         `koanf:"retry_on_status"`
+	HeaderTimeout      time.Duration `koanf:"header_timeout"`
+	StreamWriteTimeout time.Duration `koanf:"stream_write_timeout"`
+	MaxBodyBytes       int64         `koanf:"max_body_bytes"`
+}
+
+// PolicyConfig holds default policy timings and member model access behavior.
+type PolicyConfig struct {
+	DefaultMemberAccess MemberAccess  `koanf:"default_member_access"`
+	AutoReserveCooldown time.Duration `koanf:"auto_reserve_cooldown"`
+	DrainRetryTimeout   time.Duration `koanf:"drain_retry_timeout"`
+}
+
+// UserConfig declares one User.
+type UserConfig struct {
+	Name string `koanf:"name"`
+	Role Role   `koanf:"role"`
+}
+
+// ClientConfig declares one API credential belonging to a User.
+type ClientConfig struct {
+	User        string `koanf:"user"`
+	Key         string `koanf:"key"`
+	AutoReserve bool   `koanf:"auto_reserve"`
+}
+
+// Default returns a Config populated with production-safe defaults.
+func Default() Config {
+	return Config{
+		ProxyListen: ":8080",
+		AdminListen: ":9090",
+		StateFile:   "state.yaml",
+		Upstream: UpstreamConfig{
+			InjectStreamUsage:  true,
+			RetryOnStatus:      []int{507},
+			HeaderTimeout:      defaultHeaderTimeout,
+			StreamWriteTimeout: defaultStreamWriteTimeout,
+			MaxBodyBytes:       defaultMaxBodyBytes,
+		},
+		Policy: PolicyConfig{
+			DefaultMemberAccess: MemberAccessDeny,
+			AutoReserveCooldown: defaultAutoReserveCool,
+			DrainRetryTimeout:   defaultDrainRetryTimeout,
+		},
+	}
+}
+
+// Load merges defaults, repeatable YAML config files, KAPI_* environment variables,
+// and explicitly set CLI flags via koanf/v2, then validates the result.
+func Load(configFiles []string, flags *pflag.FlagSet) (Config, error) {
+	k := koanf.New(".")
+
+	if err := k.Load(structs.Provider(Default(), "koanf"), nil); err != nil {
+		return Config{}, fmt.Errorf("load defaults: %w", err)
+	}
+
+	for _, path := range configFiles {
+		if err := k.Load(file.Provider(path), yaml.Parser()); err != nil {
+			return Config{}, fmt.Errorf("load config file %q: %w", path, err)
+		}
+	}
+
+	if err := k.Load(env.Provider(".", env.Opt{
+		Prefix: "KAPI_",
+		TransformFunc: func(k, v string) (string, any) {
+			key := strings.TrimPrefix(k, "KAPI_")
+			key = strings.ToLower(key)
+			key = strings.ReplaceAll(key, "__", ".")
+
+			return key, v
+		},
+	}), nil); err != nil {
+		return Config{}, fmt.Errorf("load environment: %w", err)
+	}
+
+	if flags != nil {
+		cb := func(key string, val string) (string, any) {
+			return strings.ReplaceAll(key, "-", "_"), val
+		}
+
+		if err := k.Load(posflag.ProviderWithValue(flags, ".", k, cb), nil); err != nil {
+			return Config{}, fmt.Errorf("load flags: %w", err)
+		}
+	}
+
+	return unmarshalAndValidate(k)
+}
+
+// LoadBytes parses raw YAML bytes on top of defaults for testing and fuzzing.
+func LoadBytes(raw []byte) (Config, error) {
+	k := koanf.New(".")
+
+	if err := k.Load(structs.Provider(Default(), "koanf"), nil); err != nil {
+		return Config{}, fmt.Errorf("load defaults: %w", err)
+	}
+
+	if err := k.Load(rawbytes.Provider(raw), yaml.Parser()); err != nil {
+		return Config{}, fmt.Errorf("parse yaml: %w", err)
+	}
+
+	return unmarshalAndValidate(k)
+}
+
+func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
+	var cfg Config
+
+	err := k.UnmarshalWithConf("", &cfg, koanf.UnmarshalConf{
+		Tag: "koanf",
+		DecoderConfig: &mapstructure.DecoderConfig{
+			Result:           &cfg,
+			ErrorUnused:      true,
+			WeaklyTypedInput: true,
+			DecodeHook: mapstructure.ComposeDecodeHookFunc(
+				mapstructure.StringToTimeDurationHookFunc(),
+				commaStringToSliceHook(),
+			),
+		},
+	})
+	if err != nil {
+		return Config{}, fmt.Errorf("unmarshal config: %w", err)
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+
+	return cfg, nil
+}
+
+func commaStringToSliceHook() mapstructure.DecodeHookFuncType {
+	return func(from, to reflect.Type, data any) (any, error) {
+		if from.Kind() != reflect.String || to.Kind() != reflect.Slice {
+			return data, nil
+		}
+
+		raw, ok := data.(string)
+		if !ok || strings.TrimSpace(raw) == "" {
+			return []string{}, nil
+		}
+
+		parts := strings.Split(raw, ",")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+
+		return parts, nil
+	}
+}
+
+// Validate checks all structural, security, and naming invariants of Config.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.ProxyListen) == "" {
+		return errors.New("proxy_listen must not be empty")
+	}
+
+	if strings.TrimSpace(c.AdminListen) == "" {
+		return errors.New("admin_listen must not be empty")
+	}
+
+	if c.ProxyListen == c.AdminListen {
+		return errors.New("proxy_listen and admin_listen must be distinct")
+	}
+
+	if err := c.validateUpstream(); err != nil {
+		return err
+	}
+
+	if err := c.validatePolicy(); err != nil {
+		return err
+	}
+
+	if err := c.validateUsersAndClients(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (c Config) validateUpstream() error {
+	if strings.TrimSpace(c.Upstream.URL) == "" {
+		return errors.New("upstream.url is required")
+	}
+
+	parsed, err := url.Parse(c.Upstream.URL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("upstream.url %q must be a valid http or https URL", c.Upstream.URL)
+	}
+
+	if c.Upstream.HeaderTimeout <= 0 {
+		return errors.New("upstream.header_timeout must be positive")
+	}
+
+	if c.Upstream.StreamWriteTimeout <= 0 {
+		return errors.New("upstream.stream_write_timeout must be positive")
+	}
+
+	if c.Upstream.MaxBodyBytes <= 0 {
+		return errors.New("upstream.max_body_bytes must be positive")
+	}
+
+	for _, status := range c.Upstream.RetryOnStatus {
+		if status < 400 || status > 599 {
+			return fmt.Errorf("upstream.retry_on_status contains invalid HTTP status %d", status)
+		}
+	}
+
+	return nil
+}
+
+func (c Config) validatePolicy() error {
+	if c.Policy.DefaultMemberAccess != MemberAccessAllow && c.Policy.DefaultMemberAccess != MemberAccessDeny {
+		return fmt.Errorf("policy.default_member_access must be %q or %q", MemberAccessAllow, MemberAccessDeny)
+	}
+
+	if c.Policy.AutoReserveCooldown <= 0 {
+		return errors.New("policy.auto_reserve_cooldown must be positive")
+	}
+
+	if c.Policy.DrainRetryTimeout <= 0 {
+		return errors.New("policy.drain_retry_timeout must be positive")
+	}
+
+	return nil
+}
+
+func (c Config) validateUsersAndClients() error {
+	if len(c.Users) == 0 {
+		return errors.New("at least one user must be configured")
+	}
+
+	if len(c.Clients) == 0 {
+		return errors.New("at least one client must be configured")
+	}
+
+	seenNames := make(map[string]string, len(c.Users))
+
+	for id, u := range c.Users {
+		if !idPattern.MatchString(id) {
+			return fmt.Errorf("user id %q must match %s", id, idPattern.String())
+		}
+
+		name := strings.TrimSpace(u.Name)
+		if name == "" {
+			return fmt.Errorf("user %q must have a non-empty name", id)
+		}
+
+		if prev, exists := seenNames[name]; exists {
+			return fmt.Errorf("user name %q is duplicated by %q and %q", name, prev, id)
+		}
+
+		seenNames[name] = id
+
+		if u.Role != RoleAdmin && u.Role != RoleMember {
+			return fmt.Errorf("user %q has invalid role %q (must be %q or %q)", id, u.Role, RoleAdmin, RoleMember)
+		}
+	}
+
+	seenKeys := make(map[string]string, len(c.Clients))
+
+	for id, cl := range c.Clients {
+		if !idPattern.MatchString(id) {
+			return fmt.Errorf("client id %q must match %s", id, idPattern.String())
+		}
+
+		if _, ok := c.Users[cl.User]; !ok {
+			return fmt.Errorf("client %q references unknown user %q", id, cl.User)
+		}
+
+		if strings.TrimSpace(cl.Key) == "" {
+			return fmt.Errorf("client %q must have a non-empty key", id)
+		}
+
+		if prev, exists := seenKeys[cl.Key]; exists {
+			return fmt.Errorf("client %q shares a duplicate key with %q", id, prev)
+		}
+
+		seenKeys[cl.Key] = id
+	}
+
+	return nil
+}
+
+// SortedUserIDs returns configured user IDs ordered with admins first, then alphabetically.
+func (c Config) SortedUserIDs() []string {
+	ids := make([]string, 0, len(c.Users))
+	for id := range c.Users {
+		ids = append(ids, id)
+	}
+
+	slices.SortFunc(ids, func(a, b string) int {
+		ua, ub := c.Users[a], c.Users[b]
+		if ua.Role != ub.Role {
+			if ua.Role == RoleAdmin {
+				return -1
+			}
+
+			return 1
+		}
+
+		return strings.Compare(a, b)
+	})
+
+	return ids
+}
