@@ -33,7 +33,6 @@ type ModelRefresher interface {
 // Meta holds optional display metadata shown in the admin UI header and footer.
 type Meta struct {
 	Version      string
-	Commit       string
 	UpstreamURL  string
 	DashboardURL string
 	ProxyURL     string

@@ -29,12 +29,13 @@ const (
 	readHeaderTimeout     = 30 * time.Second
 )
 
-var (
-	version = "dev"
-	commit  = "none"
-)
-
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println(buildVersion()) //nolint:forbidigo // version subcommand prints to stdout.
+
+		return
+	}
+
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "kapi: %v\n", err)
 		os.Exit(1)
@@ -78,13 +79,13 @@ func run() error {
 		return err
 	}
 
+	ver := buildVersion()
 	adminSrv, err := admin.New(engine, proxySrv, reg, logger)
 	if err != nil {
 		return err
 	}
 	adminSrv.SetMeta(admin.Meta{
-		Version:      version,
-		Commit:       commit,
+		Version:      ver,
 		UpstreamURL:  cfg.Upstream.URL,
 		DashboardURL: cfg.UI.DashboardURL,
 		ProxyURL:     cfg.UI.ProxyURL,
@@ -116,7 +117,7 @@ func run() error {
 	g, gCtx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
-		logger.Info("starting proxy listener", "addr", cfg.ProxyListen, "upstream", cfg.Upstream.URL)
+		logger.Info("starting proxy listener", "version", ver, "addr", cfg.ProxyListen, "upstream", cfg.Upstream.URL)
 		if err := proxyHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
