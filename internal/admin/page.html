@@ -280,7 +280,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 {{end}}
 
 {{define "status"}}
-<div id="status" hx-get="/status?activity={{.ActivityFilter}}" hx-trigger="every 5s [!document.querySelector('#status :hover')]" hx-target="this" hx-swap="outerHTML">
+<div id="status" hx-get="/status?activity={{.ActivityFilter}}" hx-trigger="every 5s [!document.querySelector('#status [data-tip]:hover, #status button:hover')]" hx-target="this" hx-swap="outerHTML">
   <article class="card banner {{if eq .ReservationState 0}}banner-open{{else if eq .ReservationState 1}}banner-auto{{else}}banner-manual{{end}}">
     <div>
       <div class="title">

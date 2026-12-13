@@ -70,6 +70,7 @@ type UpstreamConfig struct {
 	URL                string        `koanf:"url"`
 	APIKey             string        `koanf:"api_key"`
 	InjectStreamUsage  bool          `koanf:"inject_stream_usage"`
+	StripModelPrefixes []string      `koanf:"strip_model_prefixes"`
 	RetryOnStatus      []int         `koanf:"retry_on_status"`
 	HeaderTimeout      time.Duration `koanf:"header_timeout"`
 	StreamWriteTimeout time.Duration `koanf:"stream_write_timeout"`

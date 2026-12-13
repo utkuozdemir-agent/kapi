@@ -161,9 +161,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	canonicalPath := strings.TrimPrefix(r.URL.Path, "/openai")
-	if canonicalPath == "" {
-		canonicalPath = "/"
+	canonicalPath := r.URL.Path
+	if after, ok := strings.CutPrefix(canonicalPath, "/openai"); ok {
+		canonicalPath = after
+		if canonicalPath == "" {
+			canonicalPath = "/"
+		} else if !strings.HasPrefix(canonicalPath, "/v1/") && canonicalPath != "/v1" {
+			canonicalPath = "/v1" + canonicalPath
+		}
 	}
 
 	if !isAllowedRoute(r.Method, canonicalPath) {
@@ -322,6 +327,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientE
 
 	resp, err := s.httpClient.Do(upReq)
 	if err != nil {
+		s.engine.RecordUpstreamHealth(false, 0, err.Error())
 		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream unreachable", false)
 
 		return
@@ -330,6 +336,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientE
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBodyBytes))
 	if err != nil {
+		s.engine.RecordUpstreamHealth(false, 0, err.Error())
 		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "failed reading upstream models", false)
 
 		return
@@ -338,11 +345,14 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientE
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if ids, parseErr := parseModelIDs(body); parseErr == nil {
 			s.engine.UpdateDiscoveredModels(ids)
+			s.engine.RecordUpstreamHealth(true, len(ids), "")
 		}
 
 		if cl.role != config.RoleAdmin {
 			body = s.filterModelsForUser(cl.userID, body)
 		}
+	} else {
+		s.engine.RecordUpstreamHealth(false, 0, fmt.Sprintf("upstream /v1/models returned HTTP %d", resp.StatusCode))
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -429,6 +439,15 @@ func (s *Server) handleInference(
 	}
 
 	forwardBody := body
+
+	for _, prefix := range s.cfg.Upstream.StripModelPrefixes {
+		if prefix != "" && strings.HasPrefix(meta.Model, prefix) {
+			meta.Model = strings.TrimPrefix(meta.Model, prefix)
+			forwardBody = usage.ReplaceModel(forwardBody, meta.Model)
+
+			break
+		}
+	}
 
 	if s.cfg.Upstream.InjectStreamUsage &&
 		meta.Stream &&
@@ -564,7 +583,7 @@ func (s *Server) handleUpstreamError(
 		Duration: dur,
 	})
 	if writeResp {
-		writeOpenAIError(w, status, code, msg, false)
+		writeOpenAIError(w, status, code, msg, code == "request_aborted")
 	}
 }
 
@@ -687,7 +706,7 @@ func (s *Server) doUpstream(
 
 func (s *Server) relayResponse(
 	w http.ResponseWriter,
-	_ *http.Request,
+	r *http.Request,
 	resp *http.Response,
 	cl clientEntry,
 	endpoint usage.Endpoint,
@@ -702,7 +721,7 @@ func (s *Server) relayResponse(
 	if isSSE {
 		copyHeaders(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
-		s.relaySSE(w, resp, cl, endpoint, model, startedAt)
+		s.relaySSE(w, r, resp, cl, endpoint, model, startedAt)
 
 		return
 	}
@@ -896,6 +915,7 @@ func errorTypeForStatus(status int) string {
 
 func (s *Server) relaySSE(
 	w http.ResponseWriter,
+	r *http.Request,
 	resp *http.Response,
 	cl clientEntry,
 	endpoint usage.Endpoint,
@@ -906,7 +926,10 @@ func (s *Server) relaySSE(
 	obs := usage.NewStreamObserver(endpoint, time.Now)
 	buf := make([]byte, streamBufSize)
 
-	var upstreamErr error
+	var (
+		upstreamErr error
+		writeErr    error
+	)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
@@ -914,11 +937,17 @@ func (s *Server) relaySSE(
 			obs.Feed(chunk)
 			_ = rc.SetWriteDeadline(time.Now().Add(s.cfg.Upstream.StreamWriteTimeout))
 
-			if _, writeErr := w.Write(chunk); writeErr != nil {
+			if _, wErr := w.Write(chunk); wErr != nil {
+				writeErr = wErr
+
 				break
 			}
 
-			_ = rc.Flush()
+			if fErr := rc.Flush(); fErr != nil && !errors.Is(fErr, http.ErrNotSupported) {
+				writeErr = fErr
+
+				break
+			}
 		}
 
 		if readErr != nil {
@@ -936,11 +965,7 @@ func (s *Server) relaySSE(
 		ttftSec = sum.FirstTokenAt.Sub(startedAt).Seconds()
 	}
 
-	status := resp.StatusCode
-	if upstreamErr != nil {
-		status = http.StatusBadGateway
-	}
-
+	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr)
 	dur := time.Since(startedAt)
 	durSec := dur.Seconds()
 	s.metrics.RecordRequest(
@@ -954,10 +979,6 @@ func (s *Server) relaySSE(
 		true,
 		sum,
 	)
-	var errReason string
-	if upstreamErr != nil {
-		errReason = "stream_interrupted"
-	}
 	s.engine.RecordActivity(policy.ActivityEvent{
 		UserID:       cl.userID,
 		UserName:     cl.userName,
@@ -971,16 +992,19 @@ func (s *Server) relaySSE(
 		OutputTokens: sum.OutputTokens,
 	})
 	if upstreamErr != nil {
-		s.logger.Error("upstream SSE stream interrupted",
-			"user", cl.userName,
-			"client", cl.id,
-			"model", model,
-			"endpoint", string(endpoint),
-			"error", upstreamErr,
-		)
+		if errReason == "stream_interrupted" {
+			s.logger.Error("upstream SSE stream interrupted",
+				"user", cl.userName,
+				"client", cl.id,
+				"model", model,
+				"endpoint", string(endpoint),
+				"error", upstreamErr,
+			)
+		}
+
 		panic(http.ErrAbortHandler)
 	}
-	if resp.StatusCode == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
+	if status == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
 		s.logger.Warn("completed inference response reported zero tokens",
 			"user", cl.userName,
 			"client", cl.id,
@@ -994,7 +1018,7 @@ func (s *Server) relaySSE(
 		"client", cl.id,
 		"model", model,
 		"endpoint", string(endpoint),
-		"status", resp.StatusCode,
+		"status", status,
 		"stream", true,
 		"input_tokens", sum.InputTokens,
 		"cached_tokens", sum.CacheReadTokens,
@@ -1002,4 +1026,20 @@ func (s *Server) relaySSE(
 		"ttft_ms", int64(ttftSec*1000),
 		"duration_ms", int64(durSec*1000),
 	)
+}
+
+func classifySSEOutcome(respStatus int, reqCtxErr, writeErr, upstreamErr error) (int, string) {
+	if reqCtxErr != nil || writeErr != nil {
+		return 499, "client_canceled"
+	}
+
+	if upstreamErr != nil {
+		if errors.Is(upstreamErr, context.Canceled) {
+			return http.StatusServiceUnavailable, "request_aborted"
+		}
+
+		return http.StatusBadGateway, "stream_interrupted"
+	}
+
+	return respStatus, ""
 }

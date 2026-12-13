@@ -42,6 +42,7 @@ func newTestStack(t *testing.T, upstreamURL, stateFile string) *testStack {
 	cfg := config.Default()
 	cfg.StateFile = stateFile
 	cfg.Upstream.URL = upstreamURL
+	cfg.Upstream.StripModelPrefixes = []string{"mac-studio/"}
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
 	cfg.Policy.AutoReserveCooldown = 5 * time.Minute
 	cfg.Policy.DrainRetryTimeout = 2 * time.Second
@@ -228,8 +229,8 @@ func TestIntegrationEndToEnd(t *testing.T) {
 func verifyStreamingAndMetrics(t *testing.T, stack *testStack, st *mockUpstreamState) {
 	t.Helper()
 
-	sseResp := doProxyPost(t, stack.proxyTS.URL+"/v1/chat/completions", "k-bob",
-		`{"model":"m-alpha","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	sseResp := doProxyPost(t, stack.proxyTS.URL+"/openai/chat/completions", "k-bob",
+		`{"model":"mac-studio/m-alpha","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	if sseResp.StatusCode != http.StatusOK {
 		t.Fatalf("SSE status = %d, want 200", sseResp.StatusCode)
 	}
@@ -308,11 +309,17 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 	}
 	doAdminPost(t, stack.adminTS.URL+"/reservation/cancel", url.Values{})
 
-	cancelDone := make(chan int, 1)
+	cancelDone := make(chan struct {
+		code    int
+		noRetry string
+	}, 1)
 	go func() {
 		resp := doProxyPost(t, stack.proxyTS.URL+"/v1/chat/completions", "k-bob",
 			`{"model":"m-alpha","messages":[{"role":"user","content":"cancel-me"}]}`)
-		cancelDone <- resp.StatusCode
+		cancelDone <- struct {
+			code    int
+			noRetry string
+		}{code: resp.StatusCode, noRetry: resp.Header.Get("X-Should-Retry")}
 		_ = resp.Body.Close()
 	}()
 	<-st.cancelStarted
@@ -324,8 +331,8 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 	doAdminPost(t, stack.adminTS.URL+"/request/cancel", url.Values{
 		"id": {strconv.FormatUint(snap.ActiveRequestList[0].ID, 10)},
 	})
-	if code := <-cancelDone; code != http.StatusServiceUnavailable {
-		t.Fatalf("canceled request status = %d, want 503", code)
+	if res := <-cancelDone; res.code != http.StatusServiceUnavailable || res.noRetry != "false" {
+		t.Fatalf("canceled request = %+v, want status 503 with X-Should-Retry=false", res)
 	}
 	close(st.releaseCancel)
 }

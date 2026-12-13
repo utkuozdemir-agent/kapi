@@ -46,6 +46,29 @@ func ExtractRequestMeta(body []byte) (RequestMeta, error) {
 	}, nil
 }
 
+// ReplaceModel rewrites the top-level "model" field of a JSON request body.
+// If body is not a valid JSON object, body is returned unchanged.
+func ReplaceModel(body []byte, newModel string) []byte {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return body
+	}
+
+	encoded, err := json.Marshal(newModel)
+	if err != nil {
+		return body
+	}
+
+	obj["model"] = encoded
+
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return body
+	}
+
+	return out
+}
+
 // SpliceStreamOptions inserts "stream_options":{"include_usage":true} before the
 // top-level closing brace without re-marshaling JSON keys (preserving KV prompt cache order).
 func SpliceStreamOptions(body []byte) []byte {
