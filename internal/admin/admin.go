@@ -253,11 +253,9 @@ func (s *Server) buildView(f flash) viewData {
 		case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
 			uv.BadgeTone, uv.BadgeText = "muted", "WAITING · "+snap.ReservationHolder
 		case policy.AccessDeniedBlocked:
-			if u.PauseUntil != nil {
-				uv.BadgeTone, uv.BadgeText = "warn", "PAUSED"
-			} else {
-				uv.BadgeTone, uv.BadgeText = "muted", "BLOCKED"
-			}
+			uv.BadgeTone, uv.BadgeText = "warn", "PAUSED"
+		case policy.AccessDeniedBlockedIndef:
+			uv.BadgeTone, uv.BadgeText = "fail", "BLOCKED"
 		}
 
 		if u.AvailableAt == -1 {

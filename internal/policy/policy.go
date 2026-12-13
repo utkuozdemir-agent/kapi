@@ -28,6 +28,7 @@ const (
 	AccessDeniedReservation  AccessState = 3
 	AccessDeniedAutoReserve  AccessState = 4
 	AccessDeniedBlocked      AccessState = 5
+	AccessDeniedBlockedIndef AccessState = 6
 )
 
 // ReservationState is exported by kapi_reservation_state.
@@ -929,21 +930,7 @@ func (e *Engine) Snapshot() Snapshot {
 		u := e.cfg.Users[uid]
 		p := e.state.UserPauses[uid]
 
-		state := AccessAllowed
-		switch {
-		case snap.ReservationState == ReservationManual && snap.ReservationHolderID == uid:
-			state = AccessHoldingReservation
-		case snap.ReservationState == ReservationManual:
-			state = AccessDeniedReservation
-		case snap.ReservationState == ReservationAutoReserve && snap.ReservationHolderID == uid:
-			state = AccessHoldingAutoReserve
-		case snap.ReservationState == ReservationAutoReserve:
-			state = AccessDeniedAutoReserve
-		default:
-			if blocked, _ := e.isUserBlockedLocked(uid, now); blocked {
-				state = AccessDeniedBlocked
-			}
-		}
+		state := e.userAccessStateLocked(uid, snap, now)
 
 		models := make([]string, 0, len(activeByUser[uid]))
 		for m := range activeByUser[uid] {
@@ -974,6 +961,29 @@ func (e *Engine) Snapshot() Snapshot {
 	}
 
 	return snap
+}
+
+func (e *Engine) userAccessStateLocked(uid string, snap Snapshot, now time.Time) AccessState {
+	switch {
+	case snap.ReservationState == ReservationManual && snap.ReservationHolderID == uid:
+		return AccessHoldingReservation
+	case snap.ReservationState == ReservationManual:
+		return AccessDeniedReservation
+	case snap.ReservationState == ReservationAutoReserve && snap.ReservationHolderID == uid:
+		return AccessHoldingAutoReserve
+	case snap.ReservationState == ReservationAutoReserve:
+		return AccessDeniedAutoReserve
+	}
+
+	if blocked, until := e.isUserBlockedLocked(uid, now); blocked {
+		if until != nil {
+			return AccessDeniedBlocked
+		}
+
+		return AccessDeniedBlockedIndef
+	}
+
+	return AccessAllowed
 }
 
 func formatReservationDenied(holder string, endAt *time.Time) string {
