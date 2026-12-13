@@ -58,9 +58,8 @@ h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase;
 .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
-.meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; font-size: 12px; color: var(--muted); }
-.chip { font-size: 11px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--sel); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.chip.auto { border-color: var(--info); background: var(--info-bg); color: var(--info); }
+.meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.mono-text { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
 .badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
 .badge.ok { background: var(--ok-bg); }
 .badge.info { background: var(--info-bg); }
@@ -353,8 +352,9 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         </div>
         {{if .UntilText}}<div class="sub">{{.UntilText}}</div>{{end}}
         <div class="meta-row">
-          {{range .Clients}}
-            <span class="chip{{if .AutoReserve}} auto{{end}}" data-tip="{{if .AutoReserve}}Client {{.ID}} (auto-reserve enabled){{else}}Client {{.ID}}{{end}}">{{.ID}}{{if .AutoReserve}} &middot; auto{{end}}</span>
+          {{$autoOn := .AutoReserveEnabled}}
+          {{if .Clients}}
+            <span>Clients: {{range $i, $c := .Clients}}{{if $i}}, {{end}}<span class="mono-text">{{$c.ID}}</span>{{if $c.AutoReserve}} {{if $autoOn}}<span class="info">(auto-reserve)</span>{{else}}<span class="muted">(auto-reserve off)</span>{{end}}{{end}}{{end}}</span>
           {{end}}
           {{if gt .LastActiveUnix 0}}
             <span>Last active <span data-age="{{.LastActiveUnix}}">{{.LastActiveText}}</span></span>
@@ -383,7 +383,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             <input type="hidden" name="user" value="{{.ID}}">
             <input type="hidden" name="enabled" value="{{not .AutoReserveEnabled}}">
             <input type="hidden" name="activity" value="{{$.ActivityFilter}}">
-            <button class="auto-btn" aria-pressed="{{.AutoReserveEnabled}}" data-tip="When on, requests from {{.Name}}'s auto-reserve clients automatically pause other users for {{$.AutoReserveCooldown}} after the last request finishes.">Auto-Reserve ({{$.AutoReserveCooldown}}): {{if .AutoReserveEnabled}}on{{else}}off{{end}}</button>
+            <button class="auto-btn" aria-pressed="{{.AutoReserveEnabled}}" data-tip="{{if .AutoReserveEnabled}}Active for {{.AutoReserveClients}}. Requests from {{.AutoReserveClients}} pause other users for {{$.AutoReserveCooldown}} after finishing. Click to turn off.{{else}}Off for {{.AutoReserveClients}}. Click to re-enable auto-reserve.{{end}}">Auto-Reserve ({{$.AutoReserveCooldown}}): {{if .AutoReserveEnabled}}on{{else}}off{{end}}</button>
           </form>
           {{end}}
 

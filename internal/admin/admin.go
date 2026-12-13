@@ -176,6 +176,7 @@ type userView struct {
 	PausePreset         string
 	HasAutoReserve      bool
 	AutoReserveEnabled  bool
+	AutoReserveClients  string
 	Clients             []clientView
 	LastActiveUnix      int64
 	LastActiveText      string
@@ -357,8 +358,12 @@ func buildUserViews(snap policy.Snapshot) []userView {
 		}
 
 		clients := make([]clientView, 0, len(u.Clients))
+		var autoClients []string
 		for _, c := range u.Clients {
 			clients = append(clients, clientView{ID: c.ID, AutoReserve: c.AutoReserve})
+			if c.AutoReserve {
+				autoClients = append(autoClients, c.ID)
+			}
 		}
 
 		uv := userView{
@@ -370,6 +375,7 @@ func buildUserViews(snap policy.Snapshot) []userView {
 			PausePreset:         pausePreset,
 			HasAutoReserve:      u.HasAutoReserve,
 			AutoReserveEnabled:  u.AutoReserveEnabled,
+			AutoReserveClients:  strings.Join(autoClients, ", "),
 			Clients:             clients,
 			SessionRequests:     u.SessionRequests,
 			SessionTokensText:   formatTokens(u.SessionTokens),
