@@ -39,7 +39,7 @@ h2 { font-size: 12px; margin: 0 0 10px; color: var(--muted); text-transform: upp
 .title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
 .badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
-.ok { color: var(--ok); } .warn { color: var(--warn); } .fail { color: var(--fail); } .info { color: var(--info); }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .fail { color: var(--fail); } .info { color: var(--info); } .muted { color: var(--muted); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 10px; }
 .actions form { margin: 0; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .group-label { font-size: 12px; color: var(--muted); user-select: none; }
@@ -103,7 +103,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         Status
         {{if eq .ReservationState 0}}<span class="badge ok" title="No active reservation. All allowed users can run inference.">OPEN</span>{{end}}
         {{if eq .ReservationState 1}}<span class="badge warn" title="Server is auto-reserved because an auto-reserve client was recently active.">AUTO-RESERVED · {{.ReservationHolder}}</span>{{end}}
-        {{if eq .ReservationState 2}}<span class="badge fail" title="Server is manually reserved for one user.">RESERVED · {{.ReservationHolder}}</span>{{end}}
+        {{if eq .ReservationState 2}}<span class="badge warn" title="Server is manually reserved for one user.">RESERVED · {{.ReservationHolder}}</span>{{end}}
       </div>
       <div class="sub">{{.BannerDetail}}</div>
     </div>
@@ -157,6 +157,9 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
               <button name="action" value="baseline_allowed" aria-pressed="{{and (eq .Baseline "allowed") (not .HasOverride)}}" title="Allow {{.Name}} to use enabled models whenever no reservation is active.">Allow</button>
               <button name="action" value="baseline_blocked" aria-pressed="{{and (eq .Baseline "blocked") (not .HasOverride)}}" title="Block {{.Name}} indefinitely until allowed again.">Block</button>
             </span>
+            {{if .HasOverride}}
+            <button name="action" value="{{if eq .Baseline "allowed"}}baseline_allowed{{else}}baseline_blocked{{end}}" aria-pressed="true" title="End the temporary override immediately and return to {{.Baseline}}.">{{if eq .Baseline "allowed"}}Resume{{else}}End allow{{end}}</button>
+            {{end}}
             <span class="group-label">{{if eq .Baseline "allowed"}}Pause for:{{else}}Allow for:{{end}}</span>
             <span class="seg">
               <button name="action" value="override_2h" title="{{if eq .Baseline "allowed"}}Temporarily pause {{.Name}} for 2 hours.{{else}}Temporarily allow {{.Name}} for 2 hours.{{end}}">2h</button>

@@ -77,17 +77,17 @@ func run() error {
 		return err
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	// Best-effort initial model discovery on startup.
-	initCtx, initCancel := context.WithTimeout(context.Background(), startupRefreshTimeout)
+	initCtx, initCancel := context.WithTimeout(ctx, startupRefreshTimeout)
 	if ids, refreshErr := proxySrv.RefreshModels(initCtx); refreshErr != nil {
 		logger.Warn("initial model discovery failed", "error", refreshErr)
 	} else {
 		logger.Info("discovered upstream models", "count", len(ids))
 	}
 	initCancel()
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	proxyHTTP := &http.Server{
 		Addr:              cfg.ProxyListen,
@@ -122,13 +122,30 @@ func run() error {
 
 	g.Go(func() error {
 		<-gCtx.Done()
+		logger.Info("shutting down listeners", "timeout", shutdownTimeout.String())
+
 		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 
-		_ = proxyHTTP.Shutdown(shutCtx)
-		_ = adminHTTP.Shutdown(shutCtx)
+		var sg errgroup.Group
+		sg.Go(func() error {
+			if err := proxyHTTP.Shutdown(shutCtx); err != nil {
+				logger.Warn("proxy graceful shutdown failed, closing listener", "error", err)
+				_ = proxyHTTP.Close()
+			}
 
-		return nil
+			return nil
+		})
+		sg.Go(func() error {
+			if err := adminHTTP.Shutdown(shutCtx); err != nil {
+				logger.Warn("admin graceful shutdown failed, closing listener", "error", err)
+				_ = adminHTTP.Close()
+			}
+
+			return nil
+		})
+
+		return sg.Wait()
 	})
 
 	return g.Wait()

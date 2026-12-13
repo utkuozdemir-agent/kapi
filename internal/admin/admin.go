@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
@@ -61,6 +62,27 @@ func New(
 	}, nil
 }
 
+type statusTrackWriter struct {
+	http.ResponseWriter
+
+	wroteHeader bool
+}
+
+func (w *statusTrackWriter) WriteHeader(code int) {
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusTrackWriter) Write(p []byte) (int, error) {
+	w.wroteHeader = true
+
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusTrackWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // Handler returns the HTTP handler for --admin-listen, protected by CrossOriginProtection.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -87,19 +109,27 @@ func (s *Server) Handler() http.Handler {
 	protected := http.NewCrossOriginProtection().Handler(mux)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tw := &statusTrackWriter{ResponseWriter: w}
 		defer func() {
 			if rec := recover(); rec != nil {
+				if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+					panic(rec)
+				}
+
 				s.logger.Error("panic recovered in admin handler",
 					"method", r.Method,
 					"path", r.URL.Path,
 					"panic", rec,
 					"stack", string(debug.Stack()),
 				)
-				http.Error(w, "internal server error", http.StatusInternalServerError)
+
+				if !tw.wroteHeader {
+					http.Error(tw, "internal server error", http.StatusInternalServerError)
+				}
 			}
 		}()
 
-		protected.ServeHTTP(w, r)
+		protected.ServeHTTP(tw, r)
 	})
 }
 
@@ -198,11 +228,15 @@ func (s *Server) buildView(f flash) viewData {
 		case policy.AccessHoldingAutoReserve:
 			uv.BadgeTone, uv.BadgeText = "warn", "AUTO-RESERVED"
 		case policy.AccessDeniedReservation:
-			uv.BadgeTone, uv.BadgeText = "fail", "DENIED (RESERVED)"
+			uv.BadgeTone, uv.BadgeText = "muted", "DENIED (RESERVED)"
 		case policy.AccessDeniedAutoReserve:
 			uv.BadgeTone, uv.BadgeText = "warn", "DENIED (AUTO-RESERVED)"
 		case policy.AccessDeniedBlocked:
-			uv.BadgeTone, uv.BadgeText = "fail", "PAUSED"
+			if u.OverrideUntil != nil {
+				uv.BadgeTone, uv.BadgeText = "warn", "PAUSED"
+			} else {
+				uv.BadgeTone, uv.BadgeText = "muted", "BLOCKED"
+			}
 		}
 
 		if u.AvailableAt == -1 {
@@ -321,12 +355,17 @@ func (s *Server) handleUserAccess(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var err error
+	var (
+		err error
+		msg string
+	)
 	switch action {
 	case "baseline_allowed":
 		err = s.engine.SetUserAccess(userID, policy.BaselineAllowed, 0)
+		msg = "Access set to Allowed"
 	case "baseline_blocked":
 		err = s.engine.SetUserAccess(userID, policy.BaselineBlocked, 0)
+		msg = "Access set to Blocked"
 	default:
 		if after, ok := strings.CutPrefix(action, "override_"); ok {
 			dur, parseErr := time.ParseDuration(after)
@@ -337,6 +376,11 @@ func (s *Server) handleUserAccess(w http.ResponseWriter, r *http.Request) {
 			}
 
 			err = s.engine.SetUserAccess(userID, curBaseline, dur)
+			if curBaseline == policy.BaselineAllowed {
+				msg = "Paused for " + after
+			} else {
+				msg = "Allowed for " + after
+			}
 		} else {
 			s.render(w, "main", flash{Text: "Unknown access action", Err: true})
 
@@ -351,7 +395,7 @@ func (s *Server) handleUserAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.render(w, "main", flash{Text: "User access updated"})
+	s.render(w, "main", flash{Text: msg})
 }
 
 func (s *Server) handleUserAutoReserve(w http.ResponseWriter, r *http.Request) {

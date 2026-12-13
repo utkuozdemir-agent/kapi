@@ -99,22 +99,57 @@ func New(
 	}, nil
 }
 
+type statusTrackWriter struct {
+	http.ResponseWriter
+
+	wroteHeader bool
+}
+
+func (w *statusTrackWriter) WriteHeader(code int) {
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusTrackWriter) Write(p []byte) (int, error) {
+	w.wroteHeader = true
+
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusTrackWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // Handler returns the HTTP handler for --proxy-listen with panic recovery.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tw := &statusTrackWriter{ResponseWriter: w}
 		defer func() {
 			if rec := recover(); rec != nil {
+				if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+					panic(rec)
+				}
+
 				s.logger.Error("panic recovered in proxy handler",
 					"method", r.Method,
 					"path", r.URL.Path,
 					"panic", rec,
 					"stack", string(debug.Stack()),
 				)
-				writeOpenAIError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
+
+				if !tw.wroteHeader {
+					writeOpenAIError(
+						tw,
+						http.StatusInternalServerError,
+						"internal_error",
+						"internal server error",
+						false,
+					)
+				}
 			}
 		}()
 
-		s.serveHTTP(w, r)
+		s.serveHTTP(tw, r)
 	})
 }
 
