@@ -1,0 +1,223 @@
+{
+  "uid": "kapi-shared",
+  "title": "AI Server Usage (shared)",
+  "tags": [
+    "kapi",
+    "ai"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "editable": true,
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Live Status & Key Numbers",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Access Status",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "expr": "kapi_reservation_state"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Available Again",
+      "gridPos": {
+        "x": 6,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "expr": "kapi_reservation_until_timestamp_seconds * 1000"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active Now (last 2m)",
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Idle"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "expr": "sum by (user, model) (increase_pure(kapi_request_active_seconds_total[2m])) > 0"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Cache Hit Rate",
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "expr": "sum(increase_pure(kapi_cache_read_input_tokens_total{}[$__range])) / clamp_min(sum(increase_pure(kapi_input_tokens_total{}[$__range])), 1)"
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "Usage by User & Model",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 10,
+      "type": "bargauge",
+      "title": "Tokens by User",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "expr": "sum by (user) (increase_pure(kapi_input_tokens_total{}[$__range])) + sum by (user) (increase_pure(kapi_output_tokens_total{}[$__range]))"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "User Summary",
+      "gridPos": {
+        "x": 12,
+        "y": 6,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "format": "table",
+          "expr": "kapi_user_access_state{}"
+        },
+        {
+          "refId": "B",
+          "instant": true,
+          "format": "table",
+          "expr": "sum by (user) (increase_pure(kapi_input_tokens_total{}[$__range]))"
+        },
+        {
+          "refId": "C",
+          "instant": true,
+          "format": "table",
+          "expr": "sum by (user) (increase_pure(kapi_output_tokens_total{}[$__range]))"
+        },
+        {
+          "refId": "D",
+          "instant": true,
+          "format": "table",
+          "expr": "sum by (user) (sum_over_time(kapi_user_energy_kwh_5m{}[$__range]))"
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "Model Performance & Speed",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 20,
+          "type": "timeseries",
+          "title": "Decode Speed (Tokens/sec by Model)",
+          "gridPos": {
+            "x": 0,
+            "y": 14,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (model) (rate(kapi_stream_output_tokens_total{}[$__rate_interval])) / sum by (model) (rate(kapi_decode_seconds_total{}[$__rate_interval]))"
+            }
+          ]
+        },
+        {
+          "id": 21,
+          "type": "timeseries",
+          "title": "TTFT p50 by Model",
+          "gridPos": {
+            "x": 12,
+            "y": 14,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.5, sum by (model, le) (rate(kapi_ttft_seconds_bucket{}[$__rate_interval])))"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
