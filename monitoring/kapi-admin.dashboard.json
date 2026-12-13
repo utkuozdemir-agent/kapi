@@ -58,7 +58,23 @@
       "id": 1,
       "type": "stat",
       "title": "Access Status",
+      "description": "Whether the server is open to all allowed users, auto-reserved by an active client, or manually reserved.",
       "gridPos": { "x": 0, "y": 1, "w": 6, "h": 4 },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "Open", "color": "green" },
+                "1": { "text": "Auto-Reserved", "color": "blue" },
+                "2": { "text": "Reserved", "color": "blue" }
+              }
+            }
+          ]
+        }
+      },
+      "options": { "colorMode": "value", "graphMode": "none", "textMode": "value" },
       "targets": [{ "refId": "A", "instant": true, "expr": "kapi_reservation_state" }]
     },
     {
@@ -86,9 +102,10 @@
       "id": 3,
       "type": "stat",
       "title": "Active Now",
+      "description": "User and model currently running an in-flight inference request, or Idle when no request is active.",
       "gridPos": { "x": 12, "y": 1, "w": 6, "h": 4 },
-      "fieldConfig": { "defaults": { "noValue": "Idle" } },
-      "targets": [{ "refId": "A", "instant": true, "expr": "sum by (user, model) (kapi_active_requests) > 0" }]
+      "options": { "colorMode": "value", "graphMode": "none", "textMode": "name" },
+      "targets": [{ "refId": "A", "instant": true, "legendFormat": "{{who}}", "expr": "label_join(sum by (user, model) (kapi_active_requests) > 0, \"who\", \" · \", \"user\", \"model\") or label_replace(vector(0), \"who\", \"Idle\", \"\", \"\")" }]
     },
     {
       "id": 4,
