@@ -304,13 +304,17 @@ func formatBannerDetail(snap policy.Snapshot, cooldownStr string) string {
 		return fmt.Sprintf(
 			"Auto-reserved for %s until %s.",
 			snap.ReservationHolder,
-			formatUnix(snap.ReservationUntil, snap.Now),
+			formatClockWithRemaining(snap.ReservationUntil, snap.Now),
 		)
 	case policy.ReservationManual:
+		if snap.ReservationUntil < 0 {
+			return fmt.Sprintf("Exclusively reserved for %s indefinitely.", snap.ReservationHolder)
+		}
+
 		return fmt.Sprintf(
-			"Exclusively reserved for %s (%s).",
+			"Exclusively reserved for %s until %s.",
 			snap.ReservationHolder,
-			formatUnix(snap.ReservationUntil, snap.Now),
+			formatClockWithRemaining(snap.ReservationUntil, snap.Now),
 		)
 	default:
 		return ""
@@ -381,7 +385,7 @@ func buildUserViews(snap policy.Snapshot) []userView {
 		if u.AvailableAt == -1 {
 			uv.UntilText = "Unavailable indefinitely"
 		} else if u.AvailableAt > 0 {
-			uv.UntilText = "Available " + formatUnix(u.AvailableAt, snap.Now)
+			uv.UntilText = "Available at " + formatClockWithRemaining(u.AvailableAt, snap.Now)
 		}
 
 		if len(u.ActiveModels) > 0 {
@@ -512,9 +516,24 @@ func formatAge(t, now time.Time) string {
 	}
 }
 
-func formatUnix(ts int64, now time.Time) string {
+func formatCompactDuration(d time.Duration) string {
+	mins := max(int(d.Round(time.Minute)/time.Minute), 1)
+	if mins < 60 {
+		return fmt.Sprintf("%dm", mins)
+	}
+
+	hours := mins / 60
+	remMins := mins % 60
+	if remMins == 0 {
+		return fmt.Sprintf("%dh", hours)
+	}
+
+	return fmt.Sprintf("%dh %dm", hours, remMins)
+}
+
+func formatClockWithRemaining(ts int64, now time.Time) string {
 	if ts < 0 {
-		return "indefinite"
+		return "indefinitely"
 	}
 
 	if ts == 0 {
@@ -527,11 +546,12 @@ func formatUnix(ts int64, now time.Time) string {
 		rem = t.Sub(now)
 	}
 
+	clock := t.Local().Format("15:04 MST")
 	if rem < time.Minute {
-		return t.Local().Format("15:04")
+		return clock
 	}
 
-	return fmt.Sprintf("in %s (%s)", rem.Round(time.Minute), t.Local().Format("15:04"))
+	return fmt.Sprintf("%s (in %s)", clock, formatCompactDuration(rem))
 }
 
 func (s *Server) maybeLazyRefresh(ctx context.Context) {
