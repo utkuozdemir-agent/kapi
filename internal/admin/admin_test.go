@@ -62,6 +62,9 @@ func TestAdminUIAndMetricsEndpoints(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), "Alice")
+	require.Contains(t, rec.Body.String(), "How access works")
+	require.Contains(t, rec.Body.String(), "Admin only")
+	require.Contains(t, rec.Body.String(), "Members")
 
 	// Reserve for Alice.
 	form := url.Values{"user": {"alice"}, "duration": {"2h"}}
@@ -85,4 +88,53 @@ func TestAdminUIAndMetricsEndpoints(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), "kapi_reservation_state 2")
+}
+
+func FuzzAdminHTTP(f *testing.F) {
+	f.Add(http.MethodGet, "/", "")
+	f.Add(http.MethodGet, "/status", "")
+	f.Add(http.MethodPost, "/reserve", "user=alice&duration=2h")
+	f.Add(http.MethodPost, "/user/access", "user=bob&action=override_2h")
+	f.Add(http.MethodPost, "/model/toggle", "model=m1&enabled=true")
+	f.Add(http.MethodPost, "/models/default", "access=allow")
+
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-a", AutoReserve: true},
+		"bob_cli":   {User: "bob", Key: "sk-b"},
+	}
+
+	eng, _ := policy.New(cfg, "", time.Now)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	reg := prometheus.NewRegistry()
+	_ = metrics.New(eng, reg)
+	srv, _ := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, reg, slog.New(slog.DiscardHandler))
+	h := srv.Handler()
+
+	f.Fuzz(func(_ *testing.T, method, path, body string) {
+		if method == "" || !strings.HasPrefix(path, "/") {
+			return
+		}
+
+		req, err := http.NewRequestWithContext(
+			context.Background(),
+			method,
+			"http://example.com"+path,
+			strings.NewReader(body),
+		)
+		if err != nil {
+			return
+		}
+
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	})
 }

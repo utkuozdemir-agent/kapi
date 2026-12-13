@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -83,7 +84,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /models/refresh", s.handleRefreshModels)
 	mux.Handle("GET /static/", http.FileServerFS(assets))
 
-	return http.NewCrossOriginProtection().Handler(mux)
+	protected := http.NewCrossOriginProtection().Handler(mux)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Error("panic recovered in admin handler",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"panic", rec,
+					"stack", string(debug.Stack()),
+				)
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
+		}()
+
+		protected.ServeHTTP(w, r)
+	})
 }
 
 type flash struct {
@@ -115,10 +132,23 @@ type viewData struct {
 	ReservationState    int
 	ReservationHolder   string
 	BannerDetail        string
+	AutoReserveCooldown string
 	TotalActiveInFlight int
 	DefaultMemberAccess string
 	Users               []userView
 	Models              []modelView
+}
+
+func formatCooldown(d time.Duration) string {
+	if d <= 0 {
+		return "0s"
+	}
+
+	if d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+
+	return d.String()
 }
 
 func (s *Server) buildView(f flash) viewData {
@@ -127,6 +157,7 @@ func (s *Server) buildView(f flash) viewData {
 		Flash:               f,
 		ReservationState:    int(snap.ReservationState),
 		ReservationHolder:   snap.ReservationHolder,
+		AutoReserveCooldown: formatCooldown(snap.AutoReserveCooldown),
 		TotalActiveInFlight: snap.TotalActiveInFlight,
 		DefaultMemberAccess: string(snap.DefaultMemberAccess),
 	}
@@ -252,6 +283,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.engine.SetReservation(userID, dur); err != nil {
+		s.logger.Warn("admin action failed", "action", "reserve", "user", userID, "error", err)
 		s.render(w, "main", flash{Text: err.Error(), Err: true})
 
 		return
@@ -313,6 +345,7 @@ func (s *Server) handleUserAccess(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
+		s.logger.Warn("admin action failed", "action", "user_access", "user", userID, "error", err)
 		s.render(w, "main", flash{Text: err.Error(), Err: true})
 
 		return
@@ -349,6 +382,7 @@ func (s *Server) handleModelToggle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.engine.SetModelMemberEnabled(model, enabled); err != nil {
+		s.logger.Warn("admin action failed", "action", "model_toggle", "model", model, "error", err)
 		s.render(w, "main", flash{Text: err.Error(), Err: true})
 
 		return
@@ -377,6 +411,7 @@ func (s *Server) handleRefreshModels(w http.ResponseWriter, r *http.Request) {
 
 	ids, err := s.refresher.RefreshModels(r.Context())
 	if err != nil {
+		s.logger.Warn("admin action failed", "action", "refresh_models", "error", err)
 		s.render(w, "main", flash{Text: "Failed to refresh models: " + err.Error(), Err: true})
 
 		return

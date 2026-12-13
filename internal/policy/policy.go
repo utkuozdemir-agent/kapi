@@ -151,6 +151,7 @@ type Snapshot struct {
 	ReservationHolderID string
 	ReservationHolder   string
 	ReservationUntil    int64 // 0 = open, -1 = indefinite, >0 = unix seconds
+	AutoReserveCooldown time.Duration
 	DefaultMemberAccess config.MemberAccess
 	Users               []UserSnapshot
 	DiscoveredModels    []string
@@ -715,7 +716,9 @@ func (e *Engine) SetDefaultMemberAccess(access config.MemberAccess) error {
 	return e.saveStateLocked()
 }
 
-// UpdateDiscoveredModels replaces the upstream-present model list without deleting saved toggles.
+// UpdateDiscoveredModels replaces the upstream-present model list and stamps the current
+// default member access onto newly discovered models so future default changes do not
+// retroactively flip existing models.
 func (e *Engine) UpdateDiscoveredModels(models []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -739,6 +742,24 @@ func (e *Engine) UpdateDiscoveredModels(models []string) {
 
 	slices.Sort(out)
 	e.discoveredModels = out
+
+	if e.state.ModelMemberEnabled == nil {
+		e.state.ModelMemberEnabled = make(map[string]bool)
+	}
+
+	defaultAllow := e.effectiveDefaultMemberAccessLocked() == config.MemberAccessAllow
+	changed := false
+
+	for _, m := range out {
+		if _, exists := e.state.ModelMemberEnabled[m]; !exists {
+			e.state.ModelMemberEnabled[m] = defaultAllow
+			changed = true
+		}
+	}
+
+	if changed {
+		_ = e.saveStateLocked()
+	}
 }
 
 // IsModelAllowedForUser reports whether a model should be visible in GET /v1/models for userID.
@@ -804,6 +825,7 @@ func (e *Engine) Snapshot() Snapshot {
 
 	snap := Snapshot{
 		Now:                 now,
+		AutoReserveCooldown: e.cfg.Policy.AutoReserveCooldown,
 		DefaultMemberAccess: e.effectiveDefaultMemberAccessLocked(),
 		DiscoveredModels:    slices.Clone(e.discoveredModels),
 		ModelMemberEnabled:  make(map[string]bool, len(e.discoveredModels)),

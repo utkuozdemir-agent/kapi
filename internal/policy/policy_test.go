@@ -137,3 +137,30 @@ func FuzzPolicyActions(f *testing.F) {
 		_ = eng.Snapshot()
 	})
 }
+
+func TestDefaultMemberAccessOnlyAffectsNewlyDiscoveredModels(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessDeny
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-a"},
+		"bob_cli":   {User: "bob", Key: "sk-b"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.False(t, eng.IsModelAllowedForUser("bob", "m1"))
+
+	require.NoError(t, eng.SetDefaultMemberAccess(config.MemberAccessAllow))
+	require.False(t, eng.IsModelAllowedForUser("bob", "m1"), "existing model m1 must keep its stamped deny state")
+
+	eng.UpdateDiscoveredModels([]string{"m1", "m2"})
+	require.False(t, eng.IsModelAllowedForUser("bob", "m1"))
+	require.True(t, eng.IsModelAllowedForUser("bob", "m2"), "newly discovered model m2 should inherit allow default")
+}

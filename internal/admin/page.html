@@ -21,11 +21,16 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 1180px; margin: 0 auto; padding: 14px 16px 32px; }
-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0 14px; flex-wrap: wrap; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0 12px; flex-wrap: wrap; }
 h1 { font-size: 20px; margin: 0; display: flex; align-items: center; gap: 8px; }
 h2 { font-size: 12px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .head-actions form { margin: 0; }
+.help { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: var(--muted); }
+.help summary { cursor: pointer; font-weight: 600; color: var(--text); user-select: none; }
+.help ul { margin: 8px 0 2px; padding-left: 18px; }
+.help li { margin-bottom: 4px; }
+.help strong { color: var(--text); }
 .cols { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 13px 14px; margin-bottom: 10px; }
@@ -35,17 +40,18 @@ h2 { font-size: 12px; margin: 0 0 10px; color: var(--muted); text-transform: upp
 .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
 .badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .fail { color: var(--fail); } .info { color: var(--info); }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
-.actions form { margin: 0; }
-button { font: inherit; font-size: 13px; min-height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 10px; }
+.actions form { margin: 0; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.group-label { font-size: 12px; color: var(--muted); user-select: none; }
+button { font: inherit; font-size: 13px; min-height: 34px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
+button:hover { border-color: var(--muted); }
 button[aria-pressed="true"] { background: var(--on); border-color: var(--on); color: var(--on-text); }
 button.danger { border-color: var(--fail); color: var(--fail); }
 button.danger[aria-pressed="true"] { background: var(--fail); border-color: var(--fail); color: #fff; }
-.bar { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.bar .lab { font-size: 12px; color: var(--muted); padding: 0 9px; border-right: 1px solid var(--line); min-height: 36px; display: inline-flex; align-items: center; }
-.seg { display: inline-flex; padding: 2px; gap: 2px; }
-.seg button { min-height: 30px; min-width: 34px; padding: 0 9px; border: 0; border-radius: 6px; font-size: 12px; color: var(--muted); }
-.seg button[aria-pressed="true"] { background: var(--sel); color: var(--text); font-weight: 600; }
+.seg { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 8px; }
+.seg button { min-height: 28px; min-width: 34px; padding: 0 9px; border: 0; border-radius: 6px; font-size: 12px; color: var(--muted); }
+.seg button:hover { color: var(--text); }
+.seg button[aria-pressed="true"] { background: var(--on); color: var(--on-text); font-weight: 600; }
 .flash { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 20; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--info); padding: 10px 14px; border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .35); pointer-events: none; animation: gone .4s 4s forwards; }
 .flash.err { border-left-color: var(--fail); }
 @keyframes gone { to { opacity: 0; visibility: hidden; } }
@@ -68,12 +74,23 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
   <div class="head-actions">
     {{if gt .TotalActiveInFlight 0}}
     <form hx-post="/streams/abort">
-      <button class="danger">Abort active streams ({{.TotalActiveInFlight}})</button>
+      <button class="danger" title="Immediately cancel all currently running inference streams across every user.">Abort active streams ({{.TotalActiveInFlight}})</button>
     </form>
     {{end}}
-    <form hx-post="/models/refresh"><button>Refresh models</button></form>
+    <form hx-post="/models/refresh">
+      <button title="Query the upstream inference server for its current /v1/models list.">Refresh models</button>
+    </form>
   </div>
 </header>
+<details class="help">
+  <summary>How access works</summary>
+  <ul>
+    <li><strong>Reserve:</strong> Locks the server to one user for the chosen duration. Everyone else gets HTTP 503 with a retry time.</li>
+    <li><strong>Auto-Reserve ({{.AutoReserveCooldown}}):</strong> When an eligible client sends a request, other users are automatically paused until {{.AutoReserveCooldown}} after the last request finishes.</li>
+    <li><strong>Access / Pause for:</strong> Blocks or temporarily pauses one member without reserving the server for anyone else.</li>
+    <li><strong>Models:</strong> Controls whether each model is Admin only or also available to Members. Admins can always use every model.</li>
+  </ul>
+</details>
 {{if .Flash.Text}}<div class="flash{{if .Flash.Err}} err{{end}}" role="status">{{.Flash.Text}}</div>{{end}}
 {{template "status" .}}
 {{end}}
@@ -84,15 +101,15 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     <div>
       <div class="title">
         Status
-        {{if eq .ReservationState 0}}<span class="badge ok">OPEN</span>{{end}}
-        {{if eq .ReservationState 1}}<span class="badge warn">AUTO-RESERVED · {{.ReservationHolder}}</span>{{end}}
-        {{if eq .ReservationState 2}}<span class="badge fail">RESERVED · {{.ReservationHolder}}</span>{{end}}
+        {{if eq .ReservationState 0}}<span class="badge ok" title="No active reservation. All allowed users can run inference.">OPEN</span>{{end}}
+        {{if eq .ReservationState 1}}<span class="badge warn" title="Server is auto-reserved because an auto-reserve client was recently active.">AUTO-RESERVED · {{.ReservationHolder}}</span>{{end}}
+        {{if eq .ReservationState 2}}<span class="badge fail" title="Server is manually reserved for one user.">RESERVED · {{.ReservationHolder}}</span>{{end}}
       </div>
       <div class="sub">{{.BannerDetail}}</div>
     </div>
     {{if ne .ReservationState 0}}
     <form hx-post="/reservation/cancel" hx-target="#main" hx-swap="innerHTML">
-      <button>Cancel reservation</button>
+      <button title="End the active manual or automatic reservation immediately so all allowed users can send requests again.">Cancel reservation</button>
     </form>
     {{end}}
   </article>
@@ -105,8 +122,8 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         <div class="top">
           <div class="title">
             {{.Name}}
-            {{if eq .Role "admin"}}<span class="badge info">ADMIN</span>{{end}}
-            <span class="badge {{.BadgeTone}}">{{.BadgeText}}</span>
+            {{if eq .Role "admin"}}<span class="badge info" title="Admin users can always access every model and cannot be blocked.">ADMIN</span>{{end}}
+            <span class="badge {{.BadgeTone}}" title="Current effective access state for {{.Name}}.">{{.BadgeText}}</span>
           </div>
           {{if .ActiveText}}<span class="sub info">{{.ActiveText}}</span>{{end}}
         </div>
@@ -114,40 +131,39 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         <div class="actions">
           <form hx-post="/reserve" hx-target="#main" hx-swap="innerHTML">
             <input type="hidden" name="user" value="{{.ID}}">
-            <div class="bar">
-              <span class="lab">Reserve</span>
-              <span class="seg">
-                <button name="duration" value="2h">2h</button>
-                <button name="duration" value="4h">4h</button>
-                <button name="duration" value="8h">8h</button>
-                <button name="duration" value="24h">24h</button>
-                <button name="duration" value="indef">&infin;</button>
-              </span>
-            </div>
+            <span class="group-label">Reserve:</span>
+            <span class="seg">
+              <button name="duration" value="2h" title="Reserve the server exclusively for {{.Name}} for 2 hours.">2h</button>
+              <button name="duration" value="4h" title="Reserve the server exclusively for {{.Name}} for 4 hours.">4h</button>
+              <button name="duration" value="8h" title="Reserve the server exclusively for {{.Name}} for 8 hours.">8h</button>
+              <button name="duration" value="24h" title="Reserve the server exclusively for {{.Name}} for 24 hours.">24h</button>
+              <button name="duration" value="indef" title="Reserve the server exclusively for {{.Name}} until manually canceled.">&infin;</button>
+            </span>
           </form>
 
           {{if .HasAutoReserve}}
           <form hx-post="/user/auto-reserve" hx-target="#main" hx-swap="innerHTML">
             <input type="hidden" name="user" value="{{.ID}}">
             <input type="hidden" name="enabled" value="{{not .AutoReserveEnabled}}">
-            <button aria-pressed="{{.AutoReserveEnabled}}">Auto-Reserve {{if .AutoReserveEnabled}}on{{else}}off{{end}}</button>
+            <button aria-pressed="{{.AutoReserveEnabled}}" title="When on, requests from {{.Name}}'s auto-reserve clients automatically pause other users for {{$.AutoReserveCooldown}} after the last request finishes.">Auto-Reserve ({{$.AutoReserveCooldown}}): {{if .AutoReserveEnabled}}on{{else}}off{{end}}</button>
           </form>
           {{end}}
 
           {{if eq .Role "member"}}
           <form hx-post="/user/access" hx-target="#main" hx-swap="innerHTML">
             <input type="hidden" name="user" value="{{.ID}}">
-            <div class="bar">
-              <span class="lab">{{if eq .Baseline "allowed"}}Pause{{else}}Allow{{end}}</span>
-              <span class="seg">
-                <button name="action" value="baseline_allowed" aria-pressed="{{and (eq .Baseline "allowed") (not .HasOverride)}}">Allow</button>
-                <button name="action" value="override_2h">2h</button>
-                <button name="action" value="override_4h">4h</button>
-                <button name="action" value="override_8h">8h</button>
-                <button name="action" value="override_24h">24h</button>
-                <button name="action" value="baseline_blocked" aria-pressed="{{and (eq .Baseline "blocked") (not .HasOverride)}}">Block</button>
-              </span>
-            </div>
+            <span class="group-label">Access:</span>
+            <span class="seg">
+              <button name="action" value="baseline_allowed" aria-pressed="{{and (eq .Baseline "allowed") (not .HasOverride)}}" title="Allow {{.Name}} to use enabled models whenever no reservation is active.">Allow</button>
+              <button name="action" value="baseline_blocked" aria-pressed="{{and (eq .Baseline "blocked") (not .HasOverride)}}" title="Block {{.Name}} indefinitely until allowed again.">Block</button>
+            </span>
+            <span class="group-label">{{if eq .Baseline "allowed"}}Pause for:{{else}}Allow for:{{end}}</span>
+            <span class="seg">
+              <button name="action" value="override_2h" title="{{if eq .Baseline "allowed"}}Temporarily pause {{.Name}} for 2 hours.{{else}}Temporarily allow {{.Name}} for 2 hours.{{end}}">2h</button>
+              <button name="action" value="override_4h" title="{{if eq .Baseline "allowed"}}Temporarily pause {{.Name}} for 4 hours.{{else}}Temporarily allow {{.Name}} for 4 hours.{{end}}">4h</button>
+              <button name="action" value="override_8h" title="{{if eq .Baseline "allowed"}}Temporarily pause {{.Name}} for 8 hours.{{else}}Temporarily allow {{.Name}} for 8 hours.{{end}}">8h</button>
+              <button name="action" value="override_24h" title="{{if eq .Baseline "allowed"}}Temporarily pause {{.Name}} for 24 hours.{{else}}Temporarily allow {{.Name}} for 24 hours.{{end}}">24h</button>
+            </span>
           </form>
           {{end}}
         </div>
@@ -156,16 +172,18 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     </section>
 
     <section>
-      <h2>Models (Member Access)</h2>
+      <h2>Models</h2>
       <article class="card">
         <div class="top">
           <div>
             <div class="title">New models default</div>
-            <div class="sub">Applied to newly discovered upstream models for member users.</div>
+            <div class="sub">Initial access for newly discovered models only. Existing models keep their current setting.</div>
           </div>
           <form hx-post="/models/default" hx-target="#main" hx-swap="innerHTML">
-            <input type="hidden" name="access" value="{{if eq .DefaultMemberAccess "allow"}}deny{{else}}allow{{end}}">
-            <button aria-pressed="{{eq .DefaultMemberAccess "allow"}}">{{if eq .DefaultMemberAccess "allow"}}Allow{{else}}Deny{{end}}</button>
+            <span class="seg">
+              <button name="access" value="deny" aria-pressed="{{eq .DefaultMemberAccess "deny"}}" title="Newly discovered models start as Admin only.">Admin only</button>
+              <button name="access" value="allow" aria-pressed="{{eq .DefaultMemberAccess "allow"}}" title="Newly discovered models start open to Members.">Members</button>
+            </span>
           </form>
         </div>
       </article>
@@ -175,12 +193,13 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         <div class="top">
           <div>
             <div class="title">{{.ID}}</div>
-            <div class="sub">{{if .Enabled}}Members allowed{{else}}Admin only{{end}}</div>
           </div>
           <form hx-post="/model/toggle" hx-target="#main" hx-swap="innerHTML">
             <input type="hidden" name="model" value="{{.ID}}">
-            <input type="hidden" name="enabled" value="{{not .Enabled}}">
-            <button aria-pressed="{{.Enabled}}">{{if .Enabled}}On{{else}}Off{{end}}</button>
+            <span class="seg">
+              <button name="enabled" value="false" aria-pressed="{{not .Enabled}}" title="Only Admin users can see and call {{.ID}}.">Admin only</button>
+              <button name="enabled" value="true" aria-pressed="{{.Enabled}}" title="Both Admin and Member users can see and call {{.ID}}.">Members</button>
+            </span>
           </form>
         </div>
       </article>

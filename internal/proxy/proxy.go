@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -98,9 +99,23 @@ func New(
 	}, nil
 }
 
-// Handler returns the HTTP handler for --proxy-listen.
+// Handler returns the HTTP handler for --proxy-listen with panic recovery.
 func (s *Server) Handler() http.Handler {
-	return http.HandlerFunc(s.serveHTTP)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Error("panic recovered in proxy handler",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"panic", rec,
+					"stack", string(debug.Stack()),
+				)
+				writeOpenAIError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
+			}
+		}()
+
+		s.serveHTTP(w, r)
+	})
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +132,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isAllowedRoute(r.Method, canonicalPath) {
+		s.logger.Warn("rejected disallowed proxy route", "method", r.Method, "path", r.URL.Path)
 		writeOpenAIError(w, http.StatusNotFound, "not_found", "route not allowed", false)
 
 		return
@@ -518,6 +534,29 @@ func (s *Server) relayResponse(
 	sum := usage.ParseJSONUsage(endpoint, respBody)
 	durSec := time.Since(startedAt).Seconds()
 	s.metrics.RecordRequest(cl.userName, cl.id, model, string(endpoint), resp.StatusCode, durSec, 0, false, sum)
+	if resp.StatusCode >= http.StatusInternalServerError {
+		snippet := string(respBody)
+		if len(snippet) > 256 {
+			snippet = snippet[:256]
+		}
+
+		s.logger.Error("upstream returned 5xx response",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"endpoint", string(endpoint),
+			"status", resp.StatusCode,
+			"body_snippet", snippet,
+		)
+	} else if resp.StatusCode == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
+		s.logger.Warn("completed inference response reported zero tokens",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"endpoint", string(endpoint),
+			"stream", false,
+		)
+	}
 	s.logger.Info("inference completed",
 		"user", cl.userName,
 		"client", cl.id,
@@ -627,6 +666,15 @@ func (s *Server) relaySSE(
 		true,
 		sum,
 	)
+	if resp.StatusCode == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
+		s.logger.Warn("completed inference response reported zero tokens",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"endpoint", string(endpoint),
+			"stream", true,
+		)
+	}
 	s.logger.Info("inference completed",
 		"user", cl.userName,
 		"client", cl.id,
