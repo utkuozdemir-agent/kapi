@@ -49,13 +49,14 @@ h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase;
 .card-fail { border-left: 3px solid var(--fail); }
 .card-purple { border-left: 3px solid var(--purple); }
 .card-muted { border-left: 3px solid var(--line); }
-.banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; min-height: 74px; }
 .banner-open { border-left: 3px solid var(--ok); background: linear-gradient(90deg, var(--ok-bg), var(--card) 42%); }
 .banner-auto { border-left: 3px solid var(--info); background: linear-gradient(90deg, var(--info-bg), var(--card) 42%); }
 .banner-manual { border-left: 3px solid var(--purple); background: linear-gradient(90deg, var(--purple-bg), var(--card) 42%); }
 .banner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .banner-actions form { margin: 0; }
-.top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 24px; }
+.top-meta { font-size: 13px; color: var(--muted); white-space: nowrap; }
 .title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
 .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; font-size: 12px; color: var(--muted); }
@@ -196,6 +197,15 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
   document.addEventListener("scroll", hideTip, true);
   document.addEventListener("htmx:beforeSwap", hideTip);
 
+  var helpOpen = false;
+  document.addEventListener("toggle", function(e) {
+    if (e.target && e.target.id === "help") helpOpen = e.target.open;
+  }, true);
+  document.addEventListener("htmx:afterSwap", function() {
+    var h = document.getElementById("help");
+    if (h) h.open = helpOpen;
+  });
+
   document.addEventListener("click", function(e) {
     var btn = e.target.closest("[data-copy]");
     if (!btn) return;
@@ -256,7 +266,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     </form>
   </div>
 </header>
-<details class="help">
+<details id="help" class="help">
   <summary>How access works</summary>
   <ul>
     <li><strong>Reserve:</strong> Locks the server to one user for the chosen duration. Everyone else gets HTTP 503 with a retry time.</li>
@@ -297,44 +307,6 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     </div>
   </article>
 
-  {{if .ActiveRequests}}
-  <section class="panel">
-    <div class="section-head">
-      <h2><span class="live-dot" aria-hidden="true"></span>Live Requests ({{len .ActiveRequests}})</h2>
-    </div>
-    <article class="card card-ok table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>User</th>
-            <th>Client</th>
-            <th>Model</th>
-            <th>Elapsed</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {{range .ActiveRequests}}
-          <tr>
-            <td>{{.UserName}}</td>
-            <td class="mono">{{.ClientID}}</td>
-            <td class="mono">{{.Model}}</td>
-            <td class="mono" data-elapsed="{{.StartedAtUnix}}">{{.ElapsedText}}</td>
-            <td>
-              <form hx-post="/request/cancel" hx-target="#main" hx-swap="innerHTML">
-                <input type="hidden" name="id" value="{{.ID}}">
-                <input type="hidden" name="activity" value="{{$.ActivityFilter}}">
-                <button class="sm danger" data-tip="Cancel this in-flight request immediately.">Cancel</button>
-              </form>
-            </td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
-    </article>
-  </section>
-  {{end}}
-
   <div class="cols">
     <section>
       <div class="section-head">
@@ -348,9 +320,12 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             {{if eq .Role "admin"}}<span class="badge purple" data-tip="Admin users can always access every model and cannot be paused.">ADMIN</span>{{end}}
             <span class="badge {{.BadgeTone}}" data-tip="Current effective access state for {{.Name}}.">{{.BadgeText}}</span>
           </div>
-          {{if .ActiveText}}<span class="sub info">{{.ActiveText}}</span>{{end}}
+          {{if .ActiveText}}
+            <span class="top-meta info">{{.ActiveText}}</span>
+          {{else if .UntilText}}
+            <span class="top-meta">{{.UntilText}}</span>
+          {{end}}
         </div>
-        {{if .UntilText}}<div class="sub">{{.UntilText}}</div>{{end}}
         <div class="meta-row">
           {{$autoOn := .AutoReserveEnabled}}
           {{if .Clients}}
@@ -463,6 +438,44 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       {{end}}
     </section>
   </div>
+
+  {{if .ActiveRequests}}
+  <section class="panel">
+    <div class="section-head">
+      <h2><span class="live-dot" aria-hidden="true"></span>Live Requests ({{len .ActiveRequests}})</h2>
+    </div>
+    <article class="card card-ok table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>User</th>
+            <th>Client</th>
+            <th>Model</th>
+            <th>Elapsed</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .ActiveRequests}}
+          <tr>
+            <td>{{.UserName}}</td>
+            <td class="mono">{{.ClientID}}</td>
+            <td class="mono">{{.Model}}</td>
+            <td class="mono" data-elapsed="{{.StartedAtUnix}}">{{.ElapsedText}}</td>
+            <td>
+              <form hx-post="/request/cancel" hx-target="#main" hx-swap="innerHTML">
+                <input type="hidden" name="id" value="{{.ID}}">
+                <input type="hidden" name="activity" value="{{$.ActivityFilter}}">
+                <button class="sm danger" data-tip="Cancel this in-flight request immediately.">Cancel</button>
+              </form>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </article>
+  </section>
+  {{end}}
 
   <section class="panel">
     <div class="section-head">
