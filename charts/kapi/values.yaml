@@ -1,0 +1,58 @@
+image:
+  repository: ghcr.io/utkuozdemir/kapi
+  tag: ""
+  pullPolicy: IfNotPresent
+
+timezone: UTC
+
+envFrom: []
+
+config:
+  proxy_listen: ":8080"
+  admin_listen: ":9090"
+  state_file: "/data/state.yaml"
+  upstream:
+    url: "http://localhost:8000"
+  policy:
+    default_member_access: deny
+    auto_reserve_cooldown: 10m
+    drain_retry_timeout: 60s
+  users: {}
+  clients: {}
+
+persistence:
+  enabled: true
+  storageClassName: ""
+  size: 1Gi
+
+service:
+  proxyPort: 8080
+  adminPort: 9090
+
+ingress:
+  admin:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts: []
+    tls: []
+  proxy:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts: []
+    tls: []
+
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  labels: {}
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+terminationGracePeriodSeconds: 60

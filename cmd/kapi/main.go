@@ -29,6 +29,11 @@ const (
 	readHeaderTimeout     = 30 * time.Second
 )
 
+var (
+	version = "dev"
+	commit  = "none"
+)
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "kapi: %v\n", err)
@@ -77,6 +82,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	adminSrv.SetMeta(admin.Meta{
+		Version:      version,
+		Commit:       commit,
+		UpstreamURL:  cfg.Upstream.URL,
+		DashboardURL: cfg.UI.DashboardURL,
+		ProxyURL:     cfg.UI.ProxyURL,
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

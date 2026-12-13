@@ -1,0 +1,435 @@
+package internal_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/utkuozdemir/kapi/internal/admin"
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/metrics"
+	"github.com/utkuozdemir/kapi/internal/policy"
+	"github.com/utkuozdemir/kapi/internal/proxy"
+)
+
+type testStack struct {
+	cfg      config.Config
+	engine   *policy.Engine
+	proxySrv *proxy.Server
+	adminSrv *admin.Server
+	proxyTS  *httptest.Server
+	adminTS  *httptest.Server
+	state    string
+}
+
+func newTestStack(t *testing.T, upstreamURL, stateFile string) *testStack {
+	t.Helper()
+
+	cfg := config.Default()
+	cfg.StateFile = stateFile
+	cfg.Upstream.URL = upstreamURL
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Policy.AutoReserveCooldown = 5 * time.Minute
+	cfg.Policy.DrainRetryTimeout = 2 * time.Second
+	cfg.Users = map[string]config.UserConfig{
+		"admin": {Name: "Admin", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"admin_cli": {User: "admin", Key: "k-admin", AutoReserve: true},
+		"bob_web":   {User: "bob", Key: "k-bob"},
+	}
+
+	engine, err := policy.New(cfg, stateFile, time.Now)
+	if err != nil {
+		t.Fatalf("policy.New: %v", err)
+	}
+
+	reg := prometheus.NewRegistry()
+	col := metrics.New(engine, reg)
+	logger := slog.New(slog.DiscardHandler)
+
+	proxySrv, err := proxy.New(cfg, engine, col, logger)
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
+
+	adminSrv, err := admin.New(engine, proxySrv, reg, logger)
+	if err != nil {
+		t.Fatalf("admin.New: %v", err)
+	}
+	adminSrv.SetMeta(admin.Meta{Version: "v0.2.0-test", UpstreamURL: upstreamURL})
+
+	proxyTS := httptest.NewServer(proxySrv.Handler())
+	adminTS := httptest.NewServer(adminSrv.Handler())
+	t.Cleanup(func() {
+		proxyTS.Close()
+		adminTS.Close()
+	})
+
+	return &testStack{
+		cfg:      cfg,
+		engine:   engine,
+		proxySrv: proxySrv,
+		adminSrv: adminSrv,
+		proxyTS:  proxyTS,
+		adminTS:  adminTS,
+		state:    stateFile,
+	}
+}
+
+type mockUpstreamState struct {
+	mu              sync.Mutex
+	sawStreamOpt    bool
+	modelsList      []string
+	releaseSlow     chan struct{}
+	slowStarted     chan struct{}
+	releaseCancel   chan struct{}
+	cancelStarted   chan struct{}
+	adminAttempts   atomic.Int32
+	slowOnce        sync.Once
+	cancelStartOnce sync.Once
+}
+
+func newMockUpstream(t *testing.T) (*httptest.Server, *mockUpstreamState) {
+	t.Helper()
+
+	st := &mockUpstreamState{
+		modelsList:    []string{"m-alpha", "m-beta"},
+		releaseSlow:   make(chan struct{}),
+		slowStarted:   make(chan struct{}),
+		releaseCancel: make(chan struct{}),
+		cancelStarted: make(chan struct{}),
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			st.serveModels(w)
+		case "/v1/chat/completions":
+			st.serveChat(w, r)
+		case "/v1/messages":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"usage":{"input_tokens":100,"cache_read_input_tokens":40,"output_tokens":25}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	return ts, st
+}
+
+func (st *mockUpstreamState) serveModels(w http.ResponseWriter) {
+	st.mu.Lock()
+	list := append([]string(nil), st.modelsList...)
+	st.mu.Unlock()
+
+	type item struct {
+		ID string `json:"id"`
+	}
+	type resp struct {
+		Object string `json:"object"`
+		Data   []item `json:"data"`
+	}
+
+	out := resp{Object: "list", Data: make([]item, 0, len(list))}
+	for _, id := range list {
+		out.Data = append(out.Data, item{ID: id})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(out); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+func (st *mockUpstreamState) serveChat(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	if bytes.Contains(body, []byte(`"include_usage":true`)) {
+		st.mu.Lock()
+		st.sawStreamOpt = true
+		st.mu.Unlock()
+	}
+
+	if bytes.Contains(body, []byte(`"slow-drain"`)) {
+		st.slowOnce.Do(func() { close(st.slowStarted) })
+		select {
+		case <-st.releaseSlow:
+		case <-r.Context().Done():
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+
+		return
+	}
+
+	if bytes.Contains(body, []byte(`"cancel-me"`)) {
+		st.cancelStartOnce.Do(func() { close(st.cancelStarted) })
+		select {
+		case <-st.releaseCancel:
+		case <-r.Context().Done():
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+
+		return
+	}
+
+	if bytes.Contains(body, []byte(`"trigger-507"`)) && st.adminAttempts.Add(1) == 1 {
+		w.WriteHeader(http.StatusInsufficientStorage)
+		_, _ = w.Write([]byte(`{"error":"busy"}`))
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"))
+	_, _ = w.Write([]byte("data: {\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8}}\n\n"))
+	_, _ = w.Write([]byte("data: [DONE]\n\n"))
+}
+
+func TestIntegrationEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	upstream, st := newMockUpstream(t)
+	stateFile := filepath.Join(t.TempDir(), "state.yaml")
+	stack := newTestStack(t, upstream.URL, stateFile)
+
+	ids, err := stack.proxySrv.RefreshModels(context.Background())
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("RefreshModels = (%v, %v), want 2 models", ids, err)
+	}
+
+	verifyStreamingAndMetrics(t, stack, st)
+	verifyDrainRetryAndCancel(t, stack, st)
+	verifyModelsAndPersistence(t, stack, st, stateFile)
+}
+
+func verifyStreamingAndMetrics(t *testing.T, stack *testStack, st *mockUpstreamState) {
+	t.Helper()
+
+	sseResp := doProxyPost(t, stack.proxyTS.URL+"/v1/chat/completions", "k-bob",
+		`{"model":"m-alpha","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status = %d, want 200", sseResp.StatusCode)
+	}
+	_ = sseResp.Body.Close()
+
+	st.mu.Lock()
+	spliced := st.sawStreamOpt
+	st.mu.Unlock()
+	if !spliced {
+		t.Fatal("expected stream_options.include_usage to be spliced")
+	}
+
+	anthResp := doProxyPost(t, stack.proxyTS.URL+"/v1/messages", "k-bob",
+		`{"model":"m-alpha","messages":[{"role":"user","content":"hi"}]}`)
+	if anthResp.StatusCode != http.StatusOK {
+		t.Fatalf("Anthropic status = %d, want 200", anthResp.StatusCode)
+	}
+	_ = anthResp.Body.Close()
+
+	metricsText := doGetText(t, stack.adminTS.URL+"/metrics")
+	if !strings.Contains(
+		metricsText,
+		`kapi_input_tokens_total{client="bob_web",model="m-alpha",user="Bob"} 152`,
+	) {
+		t.Fatalf("missing expected input tokens metric in:\n%s", metricsText)
+	}
+	if !strings.Contains(
+		metricsText,
+		`kapi_cache_read_input_tokens_total{client="bob_web",model="m-alpha",user="Bob"} 40`,
+	) {
+		t.Fatalf("missing expected cache_read tokens metric in:\n%s", metricsText)
+	}
+	if !strings.Contains(
+		metricsText,
+		`kapi_output_tokens_total{client="bob_web",model="m-alpha",user="Bob"} 33`,
+	) {
+		t.Fatalf("missing expected output tokens metric in:\n%s", metricsText)
+	}
+}
+
+func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamState) {
+	t.Helper()
+
+	bobDone := make(chan int, 1)
+	go func() {
+		resp := doProxyPost(t, stack.proxyTS.URL+"/v1/chat/completions", "k-bob",
+			`{"model":"m-alpha","messages":[{"role":"user","content":"slow-drain"}]}`)
+		bobDone <- resp.StatusCode
+		_ = resp.Body.Close()
+	}()
+	<-st.slowStarted
+
+	adminDone := make(chan int, 1)
+	go func() {
+		resp := doProxyPost(t, stack.proxyTS.URL+"/v1/chat/completions", "k-admin",
+			`{"model":"m-alpha","stream":true,"messages":[{"role":"user","content":"trigger-507"}]}`)
+		adminDone <- resp.StatusCode
+		_ = resp.Body.Close()
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	close(st.releaseSlow)
+
+	if code := <-bobDone; code != http.StatusOK {
+		t.Fatalf("bob slow-drain status = %d, want 200", code)
+	}
+	if code := <-adminDone; code != http.StatusOK {
+		t.Fatalf("admin 507 retry status = %d, want 200", code)
+	}
+
+	doAdminPost(t, stack.adminTS.URL+"/reserve", url.Values{"user": {"admin"}, "duration": {"2h"}})
+	doAdminPost(t, stack.adminTS.URL+"/reserve", url.Values{"user": {"bob"}, "duration": {"off"}})
+	snap := stack.engine.Snapshot()
+	if snap.ReservationState != policy.ReservationManual || snap.ReservationHolderID != "admin" {
+		t.Fatalf("non-holder Reserve Off cleared admin reservation: %+v", snap)
+	}
+	doAdminPost(t, stack.adminTS.URL+"/reservation/cancel", url.Values{})
+
+	cancelDone := make(chan int, 1)
+	go func() {
+		resp := doProxyPost(t, stack.proxyTS.URL+"/v1/chat/completions", "k-bob",
+			`{"model":"m-alpha","messages":[{"role":"user","content":"cancel-me"}]}`)
+		cancelDone <- resp.StatusCode
+		_ = resp.Body.Close()
+	}()
+	<-st.cancelStarted
+
+	snap = stack.engine.Snapshot()
+	if len(snap.ActiveRequestList) != 1 {
+		t.Fatalf("expected 1 active request, got %d", len(snap.ActiveRequestList))
+	}
+	doAdminPost(t, stack.adminTS.URL+"/request/cancel", url.Values{
+		"id": {strconv.FormatUint(snap.ActiveRequestList[0].ID, 10)},
+	})
+	if code := <-cancelDone; code != http.StatusServiceUnavailable {
+		t.Fatalf("canceled request status = %d, want 503", code)
+	}
+	close(st.releaseCancel)
+}
+
+func verifyModelsAndPersistence(t *testing.T, stack *testStack, st *mockUpstreamState, stateFile string) {
+	t.Helper()
+
+	doAdminPost(t, stack.adminTS.URL+"/models/bulk", url.Values{"enabled": {"false"}})
+	if stack.engine.IsModelAllowedForUser("bob", "m-alpha") || stack.engine.IsModelAllowedForUser("bob", "m-beta") {
+		t.Fatal("expected all models to be admin-only after bulk false")
+	}
+
+	st.mu.Lock()
+	st.modelsList = []string{"m-alpha"}
+	st.mu.Unlock()
+	if _, err := stack.proxySrv.RefreshModels(context.Background()); err != nil {
+		t.Fatalf("second RefreshModels: %v", err)
+	}
+
+	snap := stack.engine.Snapshot()
+	if len(snap.StaleModels) != 1 || snap.StaleModels[0] != "m-beta" {
+		t.Fatalf("StaleModels = %v, want [m-beta]", snap.StaleModels)
+	}
+	doAdminPost(t, stack.adminTS.URL+"/model/prune", url.Values{"model": {"m-beta"}})
+
+	reloaded, err := policy.New(stack.cfg, stateFile, time.Now)
+	if err != nil {
+		t.Fatalf("reload policy.New: %v", err)
+	}
+	reloaded.UpdateDiscoveredModels([]string{"m-alpha"})
+	if reloaded.IsModelAllowedForUser("bob", "m-alpha") {
+		t.Fatal("expected m-alpha admin-only state to persist across restart")
+	}
+	if len(reloaded.Snapshot().StaleModels) != 0 {
+		t.Fatalf("expected pruned m-beta to stay gone after restart, got %v", reloaded.Snapshot().StaleModels)
+	}
+
+	pageHTML := doGetText(t, stack.adminTS.URL+"/")
+	if !strings.Contains(pageHTML, "v0.2.0-test") || !strings.Contains(pageHTML, "Recent Activity") {
+		t.Fatal("admin page missing expected v0.2.0 sections")
+	}
+}
+
+func doProxyPost(t *testing.T, target, key, body string) *http.Response {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, target, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("proxy post %s: %v", target, err)
+	}
+
+	return resp
+}
+
+func doAdminPost(t *testing.T, target string, form url.Values) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodPost,
+		target,
+		strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		t.Fatalf("new admin post: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("admin post %s: %v", target, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin post %s status = %d, want 200", target, resp.StatusCode)
+	}
+}
+
+func doGetText(t *testing.T, target string) string {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatalf("new get: %v", err)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("get %s: %v", target, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s: %v", target, err)
+	}
+
+	return string(b)
+}

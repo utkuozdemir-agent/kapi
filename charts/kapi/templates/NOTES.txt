@@ -1,0 +1,6 @@
+kapi has been deployed.
+
+Proxy Service: {{ include "kapi.fullname" . }}:{{ .Values.service.proxyPort }}
+Admin & Metrics Service: {{ include "kapi.fullname" . }}-admin:{{ .Values.service.adminPort }}
+
+Pass client API keys and upstream credentials via envFrom (for example KAPI_UPSTREAM__API_KEY and KAPI_CLIENTS__<id>__KEY).

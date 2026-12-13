@@ -1,0 +1,67 @@
+{{- if .Values.ingress.admin.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "kapi.fullname" . }}-admin
+  labels:
+    {{- include "kapi.labels" . | nindent 4 }}
+  {{- with .Values.ingress.admin.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.admin.className }}
+  ingressClassName: {{ .Values.ingress.admin.className }}
+  {{- end }}
+  {{- with .Values.ingress.admin.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.admin.hosts }}
+    - host: {{ . }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "kapi.fullname" $ }}-admin
+                port:
+                  name: admin
+    {{- end }}
+{{- end }}
+---
+{{- if .Values.ingress.proxy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "kapi.fullname" . }}-proxy
+  labels:
+    {{- include "kapi.labels" . | nindent 4 }}
+  {{- with .Values.ingress.proxy.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.proxy.className }}
+  ingressClassName: {{ .Values.ingress.proxy.className }}
+  {{- end }}
+  {{- with .Values.ingress.proxy.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.proxy.hosts }}
+    - host: {{ . }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "kapi.fullname" $ }}
+                port:
+                  name: proxy
+    {{- end }}
+{{- end }}

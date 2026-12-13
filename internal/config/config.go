@@ -54,8 +54,15 @@ type Config struct {
 	StateFile   string                  `koanf:"state_file"`
 	Upstream    UpstreamConfig          `koanf:"upstream"`
 	Policy      PolicyConfig            `koanf:"policy"`
+	UI          UIConfig                `koanf:"ui"`
 	Users       map[string]UserConfig   `koanf:"users"`
 	Clients     map[string]ClientConfig `koanf:"clients"`
+}
+
+// UIConfig holds optional display links shown in the admin UI header.
+type UIConfig struct {
+	DashboardURL string `koanf:"dashboard_url"`
+	ProxyURL     string `koanf:"proxy_url"`
 }
 
 // UpstreamConfig describes the OpenAI-compatible inference server behind kapi.
@@ -260,8 +267,34 @@ func (c Config) Validate() error {
 		return err
 	}
 
+	if err := c.validateUI(); err != nil {
+		return err
+	}
+
 	if err := c.validateUsersAndClients(); err != nil {
 		return err
+	}
+
+	return nil
+}
+
+func (c Config) validateUI() error {
+	if err := validateOptionalHTTPURL("ui.dashboard_url", c.UI.DashboardURL); err != nil {
+		return err
+	}
+
+	return validateOptionalHTTPURL("ui.proxy_url", c.UI.ProxyURL)
+}
+
+func validateOptionalHTTPURL(field, raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("%s %q must be a valid http or https URL", field, raw)
 	}
 
 	return nil

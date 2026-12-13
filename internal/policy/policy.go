@@ -38,6 +38,8 @@ const (
 	ReservationOpen        ReservationState = 0
 	ReservationAutoReserve ReservationState = 1
 	ReservationManual      ReservationState = 2
+
+	maxActivityEvents = 100
 )
 
 // Reservation is an exclusive claim on the Upstream held by one User.
@@ -133,6 +135,46 @@ func (l *Lease) Release() {
 	l.engine.release(l.id)
 }
 
+// ActiveRequestSnapshot describes one in-flight request for the admin UI.
+type ActiveRequestSnapshot struct {
+	ID        uint64
+	UserID    string
+	UserName  string
+	ClientID  string
+	Model     string
+	StartedAt time.Time
+}
+
+// ClientSummary describes one configured client belonging to a User.
+type ClientSummary struct {
+	ID          string
+	AutoReserve bool
+}
+
+// ActivityEvent is one bounded in-memory request or denial entry for the admin UI.
+type ActivityEvent struct {
+	At           time.Time
+	UserID       string
+	UserName     string
+	ClientID     string
+	Model        string
+	Endpoint     string
+	Status       int
+	Denied       bool
+	Reason       string
+	Duration     time.Duration
+	InputTokens  int64
+	OutputTokens int64
+}
+
+// UpstreamHealth summarizes the latest upstream /v1/models check.
+type UpstreamHealth struct {
+	Healthy    bool
+	LastCheck  time.Time
+	LastError  string
+	ModelCount int
+}
+
 // UserSnapshot is the evaluated state of one User at snapshot time.
 type UserSnapshot struct {
 	ID                 string
@@ -145,6 +187,10 @@ type UserSnapshot struct {
 	HasAutoReserve     bool
 	AutoReserveEnabled bool
 	ActiveModels       []string
+	Clients            []ClientSummary
+	LastActive         time.Time
+	SessionRequests    int64
+	SessionTokens      int64
 }
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
@@ -159,10 +205,15 @@ type Snapshot struct {
 	AutoReserveCooldown time.Duration
 	Users               []UserSnapshot
 	DiscoveredModels    []string
+	StaleModels         []string
 	ModelMemberEnabled  map[string]bool
+	ModelLastUsed       map[string]time.Time
 	ActiveRequests      map[ActiveKey]int
+	ActiveRequestList   []ActiveRequestSnapshot
 	ActiveSecondsTotal  map[ActiveKey]float64
 	TotalActiveInFlight int
+	RecentActivity      []ActivityEvent
+	Upstream            UpstreamHealth
 }
 
 // Engine enforces all kapi access policies, persists runtime state, and tracks in-flight requests.
@@ -179,6 +230,13 @@ type Engine struct {
 	active           map[uint64]*activeReq
 	completedSeconds map[ActiveKey]float64
 	drainCh          chan struct{}
+
+	activity        []ActivityEvent
+	userLastActive  map[string]time.Time
+	userSessionReqs map[string]int64
+	userSessionToks map[string]int64
+	modelLastUsed   map[string]time.Time
+	upstream        UpstreamHealth
 }
 
 // New creates a policy Engine from cfg, loading existing stateFile if present.
@@ -194,6 +252,10 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		active:           make(map[uint64]*activeReq),
 		completedSeconds: make(map[ActiveKey]float64),
 		drainCh:          make(chan struct{}),
+		userLastActive:   make(map[string]time.Time),
+		userSessionReqs:  make(map[string]int64),
+		userSessionToks:  make(map[string]int64),
+		modelLastUsed:    make(map[string]time.Time),
 		state: PersistedState{
 			UserPauses:             make(map[string]*UserPause),
 			ModelMemberEnabled:     make(map[string]bool),
@@ -597,6 +659,68 @@ func (e *Engine) AbortActiveStreams(excludeUserID string) int {
 	return len(cancels)
 }
 
+// CancelRequest cancels a single in-flight request by ID.
+// It returns true if the request was found and had a cancel function.
+func (e *Engine) CancelRequest(reqID uint64) bool {
+	e.mu.Lock()
+	var cancelFn context.CancelFunc
+	if req, ok := e.active[reqID]; ok && req.cancel != nil {
+		cancelFn = req.cancel
+	}
+	e.mu.Unlock()
+
+	if cancelFn == nil {
+		return false
+	}
+
+	cancelFn()
+
+	return true
+}
+
+// RecordActivity appends one completed or denied inference event to the in-memory ring buffer
+// and updates per-user and per-model session summaries.
+func (e *Engine) RecordActivity(ev ActivityEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if ev.At.IsZero() {
+		ev.At = e.now()
+	}
+
+	if len(e.activity) >= maxActivityEvents {
+		copy(e.activity, e.activity[1:])
+		e.activity[len(e.activity)-1] = ev
+	} else {
+		e.activity = append(e.activity, ev)
+	}
+
+	if ev.UserID != "" {
+		e.userLastActive[ev.UserID] = ev.At
+		if !ev.Denied {
+			e.userSessionReqs[ev.UserID]++
+			e.userSessionToks[ev.UserID] += ev.InputTokens + ev.OutputTokens
+		}
+	}
+
+	if !ev.Denied && ev.Model != "" {
+		e.modelLastUsed[ev.Model] = ev.At
+	}
+}
+
+// RecordUpstreamHealth stores the result of the latest upstream /v1/models check.
+func (e *Engine) RecordUpstreamHealth(healthy bool, modelCount int, errMsg string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.upstream = UpstreamHealth{
+		Healthy:    healthy,
+		LastCheck:  e.now(),
+		LastError:  errMsg,
+		ModelCount: modelCount,
+	}
+}
+
 // SetReservation creates or replaces a manual Reservation and clears any active Auto-Reserve.
 // Pass duration <= 0 for an indefinite Reservation.
 func (e *Engine) SetReservation(userID string, duration time.Duration) error {
@@ -649,6 +773,40 @@ func (e *Engine) CancelReservation() error {
 	prevAuto := e.autoReserve
 	e.state.Reservation = nil
 	e.autoReserve = nil
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.Reservation = prevRes
+		e.autoReserve = prevAuto
+
+		return err
+	}
+
+	return nil
+}
+
+// CancelReservationForUser clears the active manual Reservation or Auto-Reserve only if
+// userID is the current holder. It is a no-op when another user holds the reservation.
+func (e *Engine) CancelReservationForUser(userID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.expireLocked(e.now())
+
+	holdsManual := e.state.Reservation != nil && e.state.Reservation.UserID == userID
+	holdsAuto := e.autoReserve != nil && e.autoReserve.userID == userID
+	if !holdsManual && !holdsAuto {
+		return nil
+	}
+
+	prevRes := e.state.Reservation
+	prevAuto := e.autoReserve
+	if holdsManual {
+		e.state.Reservation = nil
+	}
+
+	if holdsAuto {
+		e.autoReserve = nil
+	}
 
 	if err := e.saveStateLocked(); err != nil {
 		e.state.Reservation = prevRes
@@ -761,8 +919,59 @@ func (e *Engine) SetModelMemberEnabled(model string, enabled bool) error {
 	return nil
 }
 
+// SetAllModelsMemberEnabled sets member access for every currently discovered model at once.
+func (e *Engine) SetAllModelsMemberEnabled(enabled bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.discoveredModels) == 0 {
+		return nil
+	}
+
+	prev := maps.Clone(e.state.ModelMemberEnabled)
+	for _, m := range e.discoveredModels {
+		e.state.ModelMemberEnabled[m] = enabled
+	}
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.ModelMemberEnabled = prev
+
+		return err
+	}
+
+	return nil
+}
+
+// PruneModel removes a stale (no longer discovered) model from persisted state.
+func (e *Engine) PruneModel(model string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if strings.TrimSpace(model) == "" {
+		return errors.New("model must not be empty")
+	}
+
+	if slices.Contains(e.discoveredModels, model) {
+		return fmt.Errorf("model %q is currently active upstream", model)
+	}
+
+	prev, existed := e.state.ModelMemberEnabled[model]
+	if !existed {
+		return nil
+	}
+
+	delete(e.state.ModelMemberEnabled, model)
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.ModelMemberEnabled[model] = prev
+
+		return err
+	}
+
+	return nil
+}
+
 // UpdateDiscoveredModels replaces the upstream-present model list and stamps the current
-// default member access onto newly discovered models so future default changes do not
 // retroactively flip existing models.
 func (e *Engine) UpdateDiscoveredModels(models []string) {
 	e.mu.Lock()
@@ -872,10 +1081,14 @@ func (e *Engine) Snapshot() Snapshot {
 		Now:                 now,
 		AutoReserveCooldown: e.cfg.Policy.AutoReserveCooldown,
 		DiscoveredModels:    slices.Clone(e.discoveredModels),
+		StaleModels:         e.staleModelsLocked(),
 		ModelMemberEnabled:  make(map[string]bool, len(e.discoveredModels)),
+		ModelLastUsed:       maps.Clone(e.modelLastUsed),
 		ActiveRequests:      make(map[ActiveKey]int),
 		ActiveSecondsTotal:  make(map[ActiveKey]float64, len(e.completedSeconds)+len(e.active)),
 		TotalActiveInFlight: len(e.active),
+		RecentActivity:      e.recentActivityNewestFirstLocked(),
+		Upstream:            e.upstream,
 	}
 
 	for _, m := range e.discoveredModels {
@@ -883,8 +1096,48 @@ func (e *Engine) Snapshot() Snapshot {
 	}
 
 	maps.Copy(snap.ActiveSecondsTotal, e.completedSeconds)
+	activeByUser := e.populateActiveLocked(&snap, now)
+	e.populateReservationLocked(&snap, now)
+	e.populateUsersLocked(&snap, activeByUser, now)
 
+	return snap
+}
+
+func (e *Engine) staleModelsLocked() []string {
+	discovered := make(map[string]struct{}, len(e.discoveredModels))
+	for _, m := range e.discoveredModels {
+		discovered[m] = struct{}{}
+	}
+
+	var stale []string
+	for m := range e.state.ModelMemberEnabled {
+		if _, ok := discovered[m]; !ok {
+			stale = append(stale, m)
+		}
+	}
+
+	slices.Sort(stale)
+
+	return stale
+}
+
+func (e *Engine) recentActivityNewestFirstLocked() []ActivityEvent {
+	if len(e.activity) == 0 {
+		return nil
+	}
+
+	out := make([]ActivityEvent, len(e.activity))
+	for i := range e.activity {
+		out[i] = e.activity[len(e.activity)-1-i]
+	}
+
+	return out
+}
+
+func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]map[string]struct{} {
 	activeByUser := make(map[string]map[string]struct{})
+	reqList := make([]ActiveRequestSnapshot, 0, len(e.active))
+
 	for _, req := range e.active {
 		uName := e.cfg.Users[req.userID].Name
 		key := ActiveKey{User: uName, Client: req.clientID, Model: req.model}
@@ -899,8 +1152,41 @@ func (e *Engine) Snapshot() Snapshot {
 		}
 
 		activeByUser[req.userID][req.model] = struct{}{}
+		reqList = append(reqList, ActiveRequestSnapshot{
+			ID:        req.id,
+			UserID:    req.userID,
+			UserName:  uName,
+			ClientID:  req.clientID,
+			Model:     req.model,
+			StartedAt: req.startedAt,
+		})
 	}
 
+	slices.SortFunc(reqList, func(a, b ActiveRequestSnapshot) int {
+		if a.StartedAt.Before(b.StartedAt) {
+			return -1
+		}
+
+		if a.StartedAt.After(b.StartedAt) {
+			return 1
+		}
+
+		if a.ID < b.ID {
+			return -1
+		}
+
+		if a.ID > b.ID {
+			return 1
+		}
+
+		return 0
+	})
+	snap.ActiveRequestList = reqList
+
+	return activeByUser
+}
+
+func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 	if res := e.state.Reservation; res != nil && !now.Before(res.StartAt) {
 		snap.ReservationState = ReservationManual
 		snap.ReservationHolderID = res.UserID
@@ -925,12 +1211,31 @@ func (e *Engine) Snapshot() Snapshot {
 
 		snap.ReservationUntil = est.Unix()
 	}
+}
+
+func (e *Engine) populateUsersLocked(
+	snap *Snapshot,
+	activeByUser map[string]map[string]struct{},
+	now time.Time,
+) {
+	clientsByUser := make(map[string][]ClientSummary)
+	for cid, cl := range e.cfg.Clients {
+		clientsByUser[cl.User] = append(clientsByUser[cl.User], ClientSummary{
+			ID:          cid,
+			AutoReserve: cl.AutoReserve,
+		})
+	}
+
+	for uid := range clientsByUser {
+		slices.SortFunc(clientsByUser[uid], func(a, b ClientSummary) int {
+			return strings.Compare(a.ID, b.ID)
+		})
+	}
 
 	for _, uid := range e.cfg.SortedUserIDs() {
 		u := e.cfg.Users[uid]
 		p := e.state.UserPauses[uid]
-
-		state := e.userAccessStateLocked(uid, snap, now)
+		state := e.userAccessStateLocked(uid, *snap, now)
 
 		models := make([]string, 0, len(activeByUser[uid]))
 		for m := range activeByUser[uid] {
@@ -957,10 +1262,12 @@ func (e *Engine) Snapshot() Snapshot {
 			HasAutoReserve:     e.userHasAutoReserveClientLocked(uid),
 			AutoReserveEnabled: e.state.UserAutoReserveEnabled[uid],
 			ActiveModels:       models,
+			Clients:            clientsByUser[uid],
+			LastActive:         e.userLastActive[uid],
+			SessionRequests:    e.userSessionReqs[uid],
+			SessionTokens:      e.userSessionToks[uid],
 		})
 	}
-
-	return snap
 }
 
 func (e *Engine) userAccessStateLocked(uid string, snap Snapshot, now time.Time) AccessState {

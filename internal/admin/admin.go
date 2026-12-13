@@ -30,6 +30,15 @@ type ModelRefresher interface {
 	RefreshModels(ctx context.Context) ([]string, error)
 }
 
+// Meta holds optional display metadata shown in the admin UI header and footer.
+type Meta struct {
+	Version      string
+	Commit       string
+	UpstreamURL  string
+	DashboardURL string
+	ProxyURL     string
+}
+
 // Server serves the loginless control UI, Prometheus /metrics, and /healthz on --admin-listen.
 type Server struct {
 	engine      *policy.Engine
@@ -37,8 +46,14 @@ type Server struct {
 	gatherer    prometheus.Gatherer
 	logger      *slog.Logger
 	tmpl        *template.Template
+	meta        Meta
 	refreshMu   sync.Mutex
 	lastRefresh time.Time
+}
+
+// SetMeta configures optional display metadata (version, links) for the admin UI.
+func (s *Server) SetMeta(m Meta) {
+	s.meta = m
 }
 
 // New constructs an admin Server.
@@ -103,9 +118,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /reserve", s.handleReserve)
 	mux.HandleFunc("POST /reservation/cancel", s.handleCancelReservation)
 	mux.HandleFunc("POST /streams/abort", s.handleAbortStreams)
+	mux.HandleFunc("POST /request/cancel", s.handleCancelRequest)
 	mux.HandleFunc("POST /user/pause", s.handleUserPause)
 	mux.HandleFunc("POST /user/auto-reserve", s.handleUserAutoReserve)
 	mux.HandleFunc("POST /model/toggle", s.handleModelToggle)
+	mux.HandleFunc("POST /models/bulk", s.handleModelsBulk)
+	mux.HandleFunc("POST /model/prune", s.handleModelPrune)
 	mux.HandleFunc("POST /models/refresh", s.handleRefreshModels)
 	mux.Handle("GET /static/", http.FileServerFS(assets))
 
@@ -141,34 +159,83 @@ type flash struct {
 	Err  bool
 }
 
+type clientView struct {
+	ID          string
+	AutoReserve bool
+}
+
 type userView struct {
-	ID                 string
-	Name               string
-	Role               string
-	BadgeTone          string
-	BadgeText          string
-	UntilText          string
-	ActiveText         string
-	ReservePreset      string
-	PausePreset        string
-	HasAutoReserve     bool
-	AutoReserveEnabled bool
+	ID                  string
+	Name                string
+	Role                string
+	BadgeTone           string
+	BadgeText           string
+	UntilText           string
+	ActiveText          string
+	ReservePreset       string
+	IsReservationHolder bool
+	PausePreset         string
+	HasAutoReserve      bool
+	AutoReserveEnabled  bool
+	Clients             []clientView
+	LastActiveUnix      int64
+	LastActiveText      string
+	SessionRequests     int64
+	SessionTokensText   string
 }
 
 type modelView struct {
-	ID      string
-	Enabled bool
+	ID           string
+	Enabled      bool
+	LastUsedUnix int64
+	LastUsedText string
+}
+
+type activeReqView struct {
+	ID            uint64
+	UserName      string
+	ClientID      string
+	Model         string
+	StartedAtUnix int64
+	ElapsedText   string
+}
+
+type activityView struct {
+	AtUnix       int64
+	AgeText      string
+	UserName     string
+	ClientID     string
+	Model        string
+	Status       int
+	Denied       bool
+	Reason       string
+	DurationText string
+	TokensText   string
 }
 
 type viewData struct {
 	Flash               flash
+	Version             string
+	UpstreamURL         string
+	UpstreamHealthy     bool
+	UpstreamChecked     bool
+	UpstreamError       string
+	UpstreamModelCount  int
+	DashboardURL        string
+	ProxyURL            string
 	ReservationState    int
 	ReservationHolder   string
 	BannerDetail        string
 	AutoReserveCooldown string
 	TotalActiveInFlight int
+	ActiveRequests      []activeReqView
 	Users               []userView
 	Models              []modelView
+	StaleModels         []string
+	ActivityFilter      string
+	Activity            []activityView
+	TotalActivityCount  int
+	DeniedActivityCount int
 }
 
 func formatCooldown(d time.Duration) string {
@@ -183,43 +250,96 @@ func formatCooldown(d time.Duration) string {
 	return d.String()
 }
 
-func (s *Server) buildView(f flash) viewData {
+func (s *Server) buildView(f flash, activityFilter string) viewData {
+	if activityFilter != "denied" {
+		activityFilter = "all"
+	}
+
 	snap := s.engine.Snapshot()
 	cooldownStr := formatCooldown(snap.AutoReserveCooldown)
+	ver := s.meta.Version
+	if ver == "" {
+		ver = "dev"
+	}
+
 	data := viewData{
 		Flash:               f,
+		Version:             ver,
+		UpstreamURL:         s.meta.UpstreamURL,
+		UpstreamHealthy:     snap.Upstream.Healthy,
+		UpstreamChecked:     !snap.Upstream.LastCheck.IsZero(),
+		UpstreamError:       snap.Upstream.LastError,
+		UpstreamModelCount:  snap.Upstream.ModelCount,
+		DashboardURL:        s.meta.DashboardURL,
+		ProxyURL:            s.meta.ProxyURL,
 		ReservationState:    int(snap.ReservationState),
 		ReservationHolder:   snap.ReservationHolder,
 		AutoReserveCooldown: cooldownStr,
 		TotalActiveInFlight: snap.TotalActiveInFlight,
+		StaleModels:         snap.StaleModels,
+		ActivityFilter:      activityFilter,
 	}
 
+	data.BannerDetail = formatBannerDetail(snap, cooldownStr)
+	data.ActiveRequests = buildActiveReqViews(snap)
+	data.Users = buildUserViews(snap)
+	data.Models = buildModelViews(snap)
+	data.Activity, data.TotalActivityCount, data.DeniedActivityCount = buildActivityViews(snap, activityFilter)
+
+	return data
+}
+
+func formatBannerDetail(snap policy.Snapshot, cooldownStr string) string {
 	switch snap.ReservationState {
 	case policy.ReservationOpen:
-		data.BannerDetail = "All allowed users can run inference."
+		return "All allowed users can run inference."
 	case policy.ReservationAutoReserve:
 		if snap.AutoReserveActive {
-			data.BannerDetail = fmt.Sprintf(
+			return fmt.Sprintf(
 				"In use by %s, releases %s after last request.",
 				snap.ReservationHolder,
 				cooldownStr,
 			)
-		} else {
-			data.BannerDetail = fmt.Sprintf(
-				"Auto-reserved for %s until %s.",
-				snap.ReservationHolder,
-				formatUnix(snap.ReservationUntil, snap.Now),
-			)
 		}
+
+		return fmt.Sprintf(
+			"Auto-reserved for %s until %s.",
+			snap.ReservationHolder,
+			formatUnix(snap.ReservationUntil, snap.Now),
+		)
 	case policy.ReservationManual:
-		data.BannerDetail = fmt.Sprintf(
+		return fmt.Sprintf(
 			"Exclusively reserved for %s (%s).",
 			snap.ReservationHolder,
 			formatUnix(snap.ReservationUntil, snap.Now),
 		)
+	default:
+		return ""
+	}
+}
+
+func buildActiveReqViews(snap policy.Snapshot) []activeReqView {
+	out := make([]activeReqView, 0, len(snap.ActiveRequestList))
+	for _, r := range snap.ActiveRequestList {
+		elapsed := max(snap.Now.Sub(r.StartedAt), 0)
+
+		out = append(out, activeReqView{
+			ID:            r.ID,
+			UserName:      r.UserName,
+			ClientID:      r.ClientID,
+			Model:         r.Model,
+			StartedAtUnix: r.StartedAt.Unix(),
+			ElapsedText:   formatElapsed(elapsed),
+		})
 	}
 
+	return out
+}
+
+func buildUserViews(snap policy.Snapshot) []userView {
+	out := make([]userView, 0, len(snap.Users))
 	for _, u := range snap.Users {
+		isHolder := snap.ReservationState != policy.ReservationOpen && snap.ReservationHolderID == u.ID
 		reservePreset := "off"
 		if snap.ReservationState == policy.ReservationManual && snap.ReservationHolderID == u.ID {
 			reservePreset = snap.ReservationPreset
@@ -233,30 +353,31 @@ func (s *Server) buildView(f flash) viewData {
 			pausePreset = u.PausePreset
 		}
 
-		uv := userView{
-			ID:                 u.ID,
-			Name:               u.Name,
-			Role:               string(u.Role),
-			ReservePreset:      reservePreset,
-			PausePreset:        pausePreset,
-			HasAutoReserve:     u.HasAutoReserve,
-			AutoReserveEnabled: u.AutoReserveEnabled,
+		clients := make([]clientView, 0, len(u.Clients))
+		for _, c := range u.Clients {
+			clients = append(clients, clientView{ID: c.ID, AutoReserve: c.AutoReserve})
 		}
 
-		switch u.AccessState {
-		case policy.AccessAllowed:
-			uv.BadgeTone, uv.BadgeText = "ok", "ALLOWED"
-		case policy.AccessHoldingReservation:
-			uv.BadgeTone, uv.BadgeText = "info", "RESERVED"
-		case policy.AccessHoldingAutoReserve:
-			uv.BadgeTone, uv.BadgeText = "info", "AUTO-RESERVED"
-		case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
-			uv.BadgeTone, uv.BadgeText = "muted", "WAITING · "+snap.ReservationHolder
-		case policy.AccessDeniedBlocked:
-			uv.BadgeTone, uv.BadgeText = "warn", "PAUSED"
-		case policy.AccessDeniedBlockedIndef:
-			uv.BadgeTone, uv.BadgeText = "fail", "BLOCKED"
+		uv := userView{
+			ID:                  u.ID,
+			Name:                u.Name,
+			Role:                string(u.Role),
+			ReservePreset:       reservePreset,
+			IsReservationHolder: isHolder,
+			PausePreset:         pausePreset,
+			HasAutoReserve:      u.HasAutoReserve,
+			AutoReserveEnabled:  u.AutoReserveEnabled,
+			Clients:             clients,
+			SessionRequests:     u.SessionRequests,
+			SessionTokensText:   formatTokens(u.SessionTokens),
 		}
+
+		if !u.LastActive.IsZero() {
+			uv.LastActiveUnix = u.LastActive.Unix()
+			uv.LastActiveText = formatAge(u.LastActive, snap.Now)
+		}
+
+		uv.BadgeTone, uv.BadgeText = userBadge(u.AccessState, snap.ReservationHolder)
 
 		if u.AvailableAt == -1 {
 			uv.UntilText = "Unavailable indefinitely"
@@ -268,17 +389,128 @@ func (s *Server) buildView(f flash) viewData {
 			uv.ActiveText = "Active: " + strings.Join(u.ActiveModels, ", ")
 		}
 
-		data.Users = append(data.Users, uv)
+		out = append(out, uv)
 	}
 
+	return out
+}
+
+func userBadge(state policy.AccessState, holder string) (string, string) {
+	switch state {
+	case policy.AccessAllowed:
+		return "ok", "ALLOWED"
+	case policy.AccessHoldingReservation:
+		return "info", "RESERVED"
+	case policy.AccessHoldingAutoReserve:
+		return "info", "AUTO-RESERVED"
+	case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
+		return "muted", "WAITING · " + holder
+	case policy.AccessDeniedBlocked:
+		return "warn", "PAUSED"
+	case policy.AccessDeniedBlockedIndef:
+		return "fail", "BLOCKED"
+	default:
+		return "muted", "UNKNOWN"
+	}
+}
+
+func buildModelViews(snap policy.Snapshot) []modelView {
+	out := make([]modelView, 0, len(snap.DiscoveredModels))
 	for _, m := range snap.DiscoveredModels {
-		data.Models = append(data.Models, modelView{
+		mv := modelView{
 			ID:      m,
 			Enabled: snap.ModelMemberEnabled[m],
+		}
+		if t, ok := snap.ModelLastUsed[m]; ok && !t.IsZero() {
+			mv.LastUsedUnix = t.Unix()
+			mv.LastUsedText = formatAge(t, snap.Now)
+		}
+
+		out = append(out, mv)
+	}
+
+	return out
+}
+
+func buildActivityViews(snap policy.Snapshot, filter string) ([]activityView, int, int) {
+	total := len(snap.RecentActivity)
+	denied := 0
+	out := make([]activityView, 0, total)
+
+	for _, ev := range snap.RecentActivity {
+		if ev.Denied {
+			denied++
+		}
+
+		if filter == "denied" && !ev.Denied {
+			continue
+		}
+
+		tokText := ""
+		if ev.InputTokens > 0 || ev.OutputTokens > 0 {
+			tokText = formatTokens(ev.InputTokens) + " / " + formatTokens(ev.OutputTokens)
+		}
+
+		durText := ""
+		if ev.Duration > 0 {
+			durText = formatElapsed(ev.Duration)
+		}
+
+		out = append(out, activityView{
+			AtUnix:       ev.At.Unix(),
+			AgeText:      formatAge(ev.At, snap.Now),
+			UserName:     ev.UserName,
+			ClientID:     ev.ClientID,
+			Model:        ev.Model,
+			Status:       ev.Status,
+			Denied:       ev.Denied,
+			Reason:       ev.Reason,
+			DurationText: durText,
+			TokensText:   tokText,
 		})
 	}
 
-	return data
+	return out, total, denied
+}
+
+func formatTokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fK", float64(n)/1_000)
+	default:
+		return strconv.FormatInt(n, 10)
+	}
+}
+
+func formatElapsed(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+
+	secs := int(d.Seconds())
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+
+	return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
+}
+
+func formatAge(t, now time.Time) string {
+	d := max(now.Sub(t), 0)
+
+	secs := int(d.Seconds())
+	switch {
+	case secs < 60:
+		return fmt.Sprintf("%ds ago", secs)
+	case secs < 3600:
+		return fmt.Sprintf("%dm ago", secs/60)
+	case secs < 86400:
+		return fmt.Sprintf("%dh ago", secs/3600)
+	default:
+		return fmt.Sprintf("%dd ago", secs/86400)
+	}
 }
 
 func formatUnix(ts int64, now time.Time) string {
@@ -326,22 +558,27 @@ func (s *Server) maybeLazyRefresh(ctx context.Context) {
 	}
 }
 
-func (s *Server) render(w http.ResponseWriter, name string, f flash) {
+func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, f flash) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 
-	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f)); err != nil {
+	filter := ""
+	if r != nil {
+		filter = r.FormValue("activity")
+	}
+
+	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f, filter)); err != nil {
 		s.logger.Error("render admin template failed", "template", name, "error", err)
 	}
 }
 
 func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	s.maybeLazyRefresh(r.Context())
-	s.render(w, "page", flash{})
+	s.render(w, r, "page", flash{})
 }
 
-func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
-	s.render(w, "status", flash{})
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, "status", flash{})
 }
 
 func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
@@ -349,14 +586,14 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	durStr := r.FormValue("duration")
 
 	if durStr == "off" {
-		if err := s.engine.CancelReservation(); err != nil {
-			s.logger.Warn("admin action failed", "action", "reserve_off", "error", err)
-			s.render(w, "main", flash{Text: err.Error(), Err: true})
+		if err := s.engine.CancelReservationForUser(userID); err != nil {
+			s.logger.Warn("admin action failed", "action", "reserve_off", "user", userID, "error", err)
+			s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
 			return
 		}
 
-		s.render(w, "main", flash{Text: "Reservation cleared"})
+		s.render(w, r, "main", flash{Text: "Reservation cleared"})
 
 		return
 	}
@@ -366,7 +603,7 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 		var err error
 		dur, err = time.ParseDuration(durStr)
 		if err != nil || dur <= 0 {
-			s.render(w, "main", flash{Text: "Invalid duration", Err: true})
+			s.render(w, r, "main", flash{Text: "Invalid duration", Err: true})
 
 			return
 		}
@@ -374,26 +611,26 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.engine.SetReservation(userID, dur); err != nil {
 		s.logger.Warn("admin action failed", "action", "reserve", "user", userID, "error", err)
-		s.render(w, "main", flash{Text: err.Error(), Err: true})
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
 		return
 	}
 
-	s.render(w, "main", flash{Text: "Reservation updated"})
+	s.render(w, r, "main", flash{Text: "Reservation updated"})
 }
 
-func (s *Server) handleCancelReservation(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleCancelReservation(w http.ResponseWriter, r *http.Request) {
 	if err := s.engine.CancelReservation(); err != nil {
 		s.logger.Warn("admin action failed", "action", "cancel_reservation", "error", err)
-		s.render(w, "main", flash{Text: err.Error(), Err: true})
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
 		return
 	}
 
-	s.render(w, "main", flash{Text: "Reservation canceled"})
+	s.render(w, r, "main", flash{Text: "Reservation canceled"})
 }
 
-func (s *Server) handleAbortStreams(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAbortStreams(w http.ResponseWriter, r *http.Request) {
 	snap := s.engine.Snapshot()
 	exclude := ""
 	if snap.ReservationState != policy.ReservationOpen {
@@ -401,7 +638,24 @@ func (s *Server) handleAbortStreams(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	n := s.engine.AbortActiveStreams(exclude)
-	s.render(w, "main", flash{Text: fmt.Sprintf("Aborted %d active request(s)", n)})
+	s.render(w, r, "main", flash{Text: fmt.Sprintf("Aborted %d active request(s)", n)})
+}
+
+func (s *Server) handleCancelRequest(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(r.FormValue("id"), 10, 64)
+	if err != nil || id == 0 {
+		s.render(w, r, "main", flash{Text: "Invalid request ID", Err: true})
+
+		return
+	}
+
+	if s.engine.CancelRequest(id) {
+		s.render(w, r, "main", flash{Text: "Request canceled"})
+
+		return
+	}
+
+	s.render(w, r, "main", flash{Text: "Request already finished"})
 }
 
 func (s *Server) handleUserPause(w http.ResponseWriter, r *http.Request) {
@@ -421,7 +675,7 @@ func (s *Server) handleUserPause(w http.ResponseWriter, r *http.Request) {
 		var err error
 		dur, err = time.ParseDuration(durStr)
 		if err != nil || dur <= 0 {
-			s.render(w, "main", flash{Text: "Invalid pause duration", Err: true})
+			s.render(w, r, "main", flash{Text: "Invalid pause duration", Err: true})
 
 			return
 		}
@@ -431,55 +685,91 @@ func (s *Server) handleUserPause(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.engine.SetUserPause(userID, dur, durStr); err != nil {
 		s.logger.Warn("admin action failed", "action", "user_pause", "user", userID, "error", err)
-		s.render(w, "main", flash{Text: err.Error(), Err: true})
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
 		return
 	}
 
-	s.render(w, "main", flash{Text: msg})
+	s.render(w, r, "main", flash{Text: msg})
 }
 
 func (s *Server) handleUserAutoReserve(w http.ResponseWriter, r *http.Request) {
 	userID := r.FormValue("user")
 	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
 	if err != nil {
-		s.render(w, "main", flash{Text: "Invalid enabled value", Err: true})
+		s.render(w, r, "main", flash{Text: "Invalid enabled value", Err: true})
 
 		return
 	}
 
 	if err := s.engine.SetUserAutoReserve(userID, enabled); err != nil {
 		s.logger.Warn("admin action failed", "action", "user_auto_reserve", "user", userID, "error", err)
-		s.render(w, "main", flash{Text: err.Error(), Err: true})
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
 		return
 	}
 
-	s.render(w, "main", flash{Text: "Auto-Reserve updated"})
+	s.render(w, r, "main", flash{Text: "Auto-Reserve updated"})
 }
 
 func (s *Server) handleModelToggle(w http.ResponseWriter, r *http.Request) {
 	model := r.FormValue("model")
 	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
 	if err != nil {
-		s.render(w, "main", flash{Text: "Invalid enabled value", Err: true})
+		s.render(w, r, "main", flash{Text: "Invalid enabled value", Err: true})
 
 		return
 	}
 
 	if err := s.engine.SetModelMemberEnabled(model, enabled); err != nil {
 		s.logger.Warn("admin action failed", "action", "model_toggle", "model", model, "error", err)
-		s.render(w, "main", flash{Text: err.Error(), Err: true})
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
 		return
 	}
 
-	s.render(w, "main", flash{Text: "Model access updated"})
+	s.render(w, r, "main", flash{Text: "Model access updated"})
+}
+
+func (s *Server) handleModelsBulk(w http.ResponseWriter, r *http.Request) {
+	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
+	if err != nil {
+		s.render(w, r, "main", flash{Text: "Invalid enabled value", Err: true})
+
+		return
+	}
+
+	if err := s.engine.SetAllModelsMemberEnabled(enabled); err != nil {
+		s.logger.Warn("admin action failed", "action", "models_bulk", "error", err)
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
+
+		return
+	}
+
+	if enabled {
+		s.render(w, r, "main", flash{Text: "All models enabled for members"})
+
+		return
+	}
+
+	s.render(w, r, "main", flash{Text: "All models set to admin only"})
+}
+
+func (s *Server) handleModelPrune(w http.ResponseWriter, r *http.Request) {
+	model := r.FormValue("model")
+	if err := s.engine.PruneModel(model); err != nil {
+		s.logger.Warn("admin action failed", "action", "model_prune", "model", model, "error", err)
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
+
+		return
+	}
+
+	s.render(w, r, "main", flash{Text: "Pruned stale model"})
 }
 
 func (s *Server) handleRefreshModels(w http.ResponseWriter, r *http.Request) {
 	if s.refresher == nil {
-		s.render(w, "main", flash{Text: "Model refresh unavailable", Err: true})
+		s.render(w, r, "main", flash{Text: "Model refresh unavailable", Err: true})
 
 		return
 	}
@@ -487,10 +777,10 @@ func (s *Server) handleRefreshModels(w http.ResponseWriter, r *http.Request) {
 	ids, err := s.refresher.RefreshModels(r.Context())
 	if err != nil {
 		s.logger.Warn("admin action failed", "action", "refresh_models", "error", err)
-		s.render(w, "main", flash{Text: "Failed to refresh models: " + err.Error(), Err: true})
+		s.render(w, r, "main", flash{Text: "Failed to refresh models: " + err.Error(), Err: true})
 
 		return
 	}
 
-	s.render(w, "main", flash{Text: fmt.Sprintf("Synced %d model(s)", len(ids))})
+	s.render(w, r, "main", flash{Text: fmt.Sprintf("Synced %d model(s)", len(ids))})
 }

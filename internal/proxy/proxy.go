@@ -243,6 +243,8 @@ func extractKey(r *http.Request) []byte {
 func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.upstreamURL.String()+"/v1/models", nil)
 	if err != nil {
+		s.engine.RecordUpstreamHealth(false, 0, err.Error())
+
 		return nil, err
 	}
 
@@ -252,25 +254,35 @@ func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
+		s.engine.RecordUpstreamHealth(false, 0, err.Error())
+
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("upstream /v1/models returned HTTP %d", resp.StatusCode)
+		err = fmt.Errorf("upstream /v1/models returned HTTP %d", resp.StatusCode)
+		s.engine.RecordUpstreamHealth(false, 0, err.Error())
+
+		return nil, err
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBodyBytes))
 	if err != nil {
+		s.engine.RecordUpstreamHealth(false, 0, err.Error())
+
 		return nil, err
 	}
 
 	ids, err := parseModelIDs(body)
 	if err != nil {
+		s.engine.RecordUpstreamHealth(false, 0, err.Error())
+
 		return nil, err
 	}
 
 	s.engine.UpdateDiscoveredModels(ids)
+	s.engine.RecordUpstreamHealth(true, len(ids), "")
 
 	return ids, nil
 }
@@ -452,6 +464,16 @@ func (s *Server) runInferenceAttempt(
 	dec, lease := s.engine.Admit(cl.userID, cl.id, model, cancel)
 	if !dec.Allowed {
 		s.metrics.RecordDenied(cl.userName, cl.id, model, dec.Reason)
+		s.engine.RecordActivity(policy.ActivityEvent{
+			UserID:   cl.userID,
+			UserName: cl.userName,
+			ClientID: cl.id,
+			Model:    model,
+			Endpoint: string(endpoint),
+			Status:   dec.HTTPStatus,
+			Denied:   true,
+			Reason:   dec.Reason,
+		})
 		s.logger.Info("request denied",
 			"user", cl.userName,
 			"client", cl.id,
@@ -519,17 +541,28 @@ func (s *Server) handleUpstreamError(
 		msg = "request aborted by admin"
 	}
 
+	dur := time.Since(startedAt)
 	s.metrics.RecordRequest(
 		cl.userName,
 		cl.id,
 		model,
 		string(endpoint),
 		status,
-		time.Since(startedAt).Seconds(),
+		dur.Seconds(),
 		0,
 		false,
 		usage.Summary{},
 	)
+	s.engine.RecordActivity(policy.ActivityEvent{
+		UserID:   cl.userID,
+		UserName: cl.userName,
+		ClientID: cl.id,
+		Model:    model,
+		Endpoint: string(endpoint),
+		Status:   status,
+		Reason:   code,
+		Duration: dur,
+	})
 	if writeResp {
 		writeOpenAIError(w, status, code, msg, false)
 	}
@@ -550,17 +583,28 @@ func (s *Server) waitForDrainRetry(
 			status = 499
 		}
 
+		dur := time.Since(startedAt)
 		s.metrics.RecordRequest(
 			cl.userName,
 			cl.id,
 			model,
 			string(endpoint),
 			status,
-			time.Since(startedAt).Seconds(),
+			dur.Seconds(),
 			0,
 			false,
 			usage.Summary{},
 		)
+		s.engine.RecordActivity(policy.ActivityEvent{
+			UserID:   cl.userID,
+			UserName: cl.userName,
+			ClientID: cl.id,
+			Model:    model,
+			Endpoint: string(endpoint),
+			Status:   status,
+			Reason:   "upstream_capacity",
+			Duration: dur,
+		})
 		s.logger.Warn("507 drain wait ended without retry",
 			"user", cl.userName,
 			"client", cl.id,
@@ -576,17 +620,28 @@ func (s *Server) waitForDrainRetry(
 
 	select {
 	case <-r.Context().Done():
+		dur := time.Since(startedAt)
 		s.metrics.RecordRequest(
 			cl.userName,
 			cl.id,
 			model,
 			string(endpoint),
 			499,
-			time.Since(startedAt).Seconds(),
+			dur.Seconds(),
 			0,
 			false,
 			usage.Summary{},
 		)
+		s.engine.RecordActivity(policy.ActivityEvent{
+			UserID:   cl.userID,
+			UserName: cl.userName,
+			ClientID: cl.id,
+			Model:    model,
+			Endpoint: string(endpoint),
+			Status:   499,
+			Reason:   "client_canceled",
+			Duration: dur,
+		})
 
 		return false
 	case <-time.After(retryBackoff):
@@ -661,17 +716,28 @@ func (s *Server) relayResponse(
 			"endpoint", string(endpoint),
 			"error", readErr,
 		)
+		dur := time.Since(startedAt)
 		s.metrics.RecordRequest(
 			cl.userName,
 			cl.id,
 			model,
 			string(endpoint),
 			http.StatusBadGateway,
-			time.Since(startedAt).Seconds(),
+			dur.Seconds(),
 			0,
 			false,
 			usage.Summary{},
 		)
+		s.engine.RecordActivity(policy.ActivityEvent{
+			UserID:   cl.userID,
+			UserName: cl.userName,
+			ClientID: cl.id,
+			Model:    model,
+			Endpoint: string(endpoint),
+			Status:   http.StatusBadGateway,
+			Reason:   "upstream_error",
+			Duration: dur,
+		})
 		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "failed reading upstream response", false)
 
 		return
@@ -685,17 +751,28 @@ func (s *Server) relayResponse(
 			"endpoint", string(endpoint),
 			"limit", s.cfg.Upstream.MaxBodyBytes,
 		)
+		dur := time.Since(startedAt)
 		s.metrics.RecordRequest(
 			cl.userName,
 			cl.id,
 			model,
 			string(endpoint),
 			http.StatusBadGateway,
-			time.Since(startedAt).Seconds(),
+			dur.Seconds(),
 			0,
 			false,
 			usage.Summary{},
 		)
+		s.engine.RecordActivity(policy.ActivityEvent{
+			UserID:   cl.userID,
+			UserName: cl.userName,
+			ClientID: cl.id,
+			Model:    model,
+			Endpoint: string(endpoint),
+			Status:   http.StatusBadGateway,
+			Reason:   "upstream_response_too_large",
+			Duration: dur,
+		})
 		writeOpenAIError(w, http.StatusBadGateway, "upstream_response_too_large", "upstream response too large", false)
 
 		return
@@ -707,8 +784,20 @@ func (s *Server) relayResponse(
 	_, _ = w.Write(respBody)
 
 	sum := usage.ParseJSONUsage(endpoint, respBody)
-	durSec := time.Since(startedAt).Seconds()
+	dur := time.Since(startedAt)
+	durSec := dur.Seconds()
 	s.metrics.RecordRequest(cl.userName, cl.id, model, string(endpoint), resp.StatusCode, durSec, 0, false, sum)
+	s.engine.RecordActivity(policy.ActivityEvent{
+		UserID:       cl.userID,
+		UserName:     cl.userName,
+		ClientID:     cl.id,
+		Model:        model,
+		Endpoint:     string(endpoint),
+		Status:       resp.StatusCode,
+		Duration:     dur,
+		InputTokens:  sum.InputTokens,
+		OutputTokens: sum.OutputTokens,
+	})
 	if resp.StatusCode >= http.StatusInternalServerError {
 		snippet := string(respBody)
 		if len(snippet) > 256 {
@@ -852,7 +941,8 @@ func (s *Server) relaySSE(
 		status = http.StatusBadGateway
 	}
 
-	durSec := time.Since(startedAt).Seconds()
+	dur := time.Since(startedAt)
+	durSec := dur.Seconds()
 	s.metrics.RecordRequest(
 		cl.userName,
 		cl.id,
@@ -864,6 +954,22 @@ func (s *Server) relaySSE(
 		true,
 		sum,
 	)
+	var errReason string
+	if upstreamErr != nil {
+		errReason = "stream_interrupted"
+	}
+	s.engine.RecordActivity(policy.ActivityEvent{
+		UserID:       cl.userID,
+		UserName:     cl.userName,
+		ClientID:     cl.id,
+		Model:        model,
+		Endpoint:     string(endpoint),
+		Status:       status,
+		Reason:       errReason,
+		Duration:     dur,
+		InputTokens:  sum.InputTokens,
+		OutputTokens: sum.OutputTokens,
+	})
 	if upstreamErr != nil {
 		s.logger.Error("upstream SSE stream interrupted",
 			"user", cl.userName,
