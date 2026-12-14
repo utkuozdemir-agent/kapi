@@ -59,16 +59,25 @@ type Config struct {
 	UI                 UIConfig                `koanf:"ui"`
 	Users              map[string]UserConfig   `koanf:"users"`
 	Clients            map[string]ClientConfig `koanf:"clients"`
+	Models             map[string]ModelConfig  `koanf:"models"`
+}
+
+// ModelConfig holds optional per-model display metadata.
+type ModelConfig struct {
+	URL string `koanf:"url"`
 }
 
 // UIConfig holds optional display links shown in the admin UI header.
 type UIConfig struct {
-	DashboardURL string `koanf:"dashboard_url"`
-	ProxyURL     string `koanf:"proxy_url"`
+	DashboardURL     string `koanf:"dashboard_url"`
+	ProxyURL         string `koanf:"proxy_url"`
+	ModelURLTemplate string `koanf:"model_url_template"`
 }
 
 // UpstreamConfig describes the OpenAI-compatible inference server behind kapi.
 type UpstreamConfig struct {
+	Name               string        `koanf:"name"`
+	Type               string        `koanf:"type"`
 	URL                string        `koanf:"url"`
 	APIKey             string        `koanf:"api_key"`
 	InjectStreamUsage  bool          `koanf:"inject_stream_usage"`
@@ -208,6 +217,9 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 	cfg.TrustedProxyListen = strings.TrimSpace(cfg.TrustedProxyListen)
 	cfg.TrustedHeader = strings.TrimSpace(cfg.TrustedHeader)
 	cfg.AdminListen = strings.TrimSpace(cfg.AdminListen)
+	cfg.Upstream.Name = strings.TrimSpace(cfg.Upstream.Name)
+	cfg.Upstream.Type = strings.ToLower(strings.TrimSpace(cfg.Upstream.Type))
+	cfg.UI.ModelURLTemplate = strings.TrimSpace(cfg.UI.ModelURLTemplate)
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -284,6 +296,10 @@ func (c Config) Validate() error {
 		return err
 	}
 
+	if err := c.validateModels(); err != nil {
+		return err
+	}
+
 	if err := c.validateUsersAndClients(); err != nil {
 		return err
 	}
@@ -296,7 +312,33 @@ func (c Config) validateUI() error {
 		return err
 	}
 
-	return validateOptionalHTTPURL("ui.proxy_url", c.UI.ProxyURL)
+	if err := validateOptionalHTTPURL("ui.proxy_url", c.UI.ProxyURL); err != nil {
+		return err
+	}
+
+	if c.UI.ModelURLTemplate != "" {
+		sample := strings.ReplaceAll(c.UI.ModelURLTemplate, "{{.ID}}", "sample-model")
+		sample = strings.ReplaceAll(sample, "{id}", "sample-model")
+		if err := validateOptionalHTTPURL("ui.model_url_template", sample); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (c Config) validateModels() error {
+	for id, mc := range c.Models {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("models map must not contain an empty model id")
+		}
+
+		if err := validateOptionalHTTPURL(fmt.Sprintf("models.%s.url", id), mc.URL); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func validateOptionalHTTPURL(field, raw string) error {
@@ -314,6 +356,13 @@ func validateOptionalHTTPURL(field, raw string) error {
 }
 
 func (c Config) validateUpstream() error {
+	if c.Upstream.Type != "" && !isValidUpstreamType(c.Upstream.Type) {
+		return fmt.Errorf(
+			"upstream.type %q must be one of omlx, ollama, vllm, llamacpp, lmstudio, sglang, generic",
+			c.Upstream.Type,
+		)
+	}
+
 	if strings.TrimSpace(c.Upstream.URL) == "" {
 		return errors.New("upstream.url is required")
 	}
@@ -478,6 +527,15 @@ func (c Config) validateTrustedHeader() error {
 	}
 
 	return nil
+}
+
+func isValidUpstreamType(t string) bool {
+	switch t {
+	case "omlx", "ollama", "vllm", "llamacpp", "lmstudio", "sglang", "generic":
+		return true
+	default:
+		return false
+	}
 }
 
 func isValidHeaderName(name string) bool {

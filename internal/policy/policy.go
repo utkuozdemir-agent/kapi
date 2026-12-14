@@ -61,6 +61,8 @@ type UserPause struct {
 
 // PersistedState is atomically written to state.yaml.
 type PersistedState struct {
+	Maintenance             bool                  `yaml:"maintenance,omitempty"`
+	MaintenanceReason       string                `yaml:"maintenance_reason,omitempty"`
 	Reservation             *Reservation          `yaml:"reservation,omitempty"`
 	UserPauses              map[string]*UserPause `yaml:"user_pauses,omitempty"`
 	ModelMemberEnabled      map[string]bool       `yaml:"model_member_enabled,omitempty"`
@@ -216,6 +218,8 @@ type UserStatus struct {
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
 type Snapshot struct {
 	Now                  time.Time
+	Maintenance          bool
+	MaintenanceReason    string
 	ReservationState     ReservationState
 	ReservationHolderID  string
 	ReservationHolder    string
@@ -527,6 +531,16 @@ func (e *Engine) Admit(
 		return Decision{HTTPStatus: http.StatusUnauthorized, Reason: "unknown_client", Message: "unknown client"}, nil
 	}
 
+	// Step 0: Maintenance drain mode stops all new admissions while letting in-flight requests finish.
+	if e.state.Maintenance {
+		return Decision{
+			HTTPStatus:  http.StatusServiceUnavailable,
+			Reason:      "maintenance",
+			Message:     formatMaintenanceDenied(e.state.MaintenanceReason),
+			AvailableAt: -1,
+		}, nil
+	}
+
 	// Step 1: Active manual Reservation.
 	var holdsManual bool
 	if res := e.state.Reservation; res != nil && !now.Before(res.StartAt) {
@@ -811,6 +825,32 @@ func (e *Engine) RecordUpstreamHealth(healthy bool, modelCount int, errMsg strin
 		LastError:  errMsg,
 		ModelCount: modelCount,
 	}
+}
+
+// SetMaintenance toggles maintenance drain mode (persisted in state.yaml).
+// When enabled, no new inference requests are admitted while active requests finish cleanly.
+func (e *Engine) SetMaintenance(enabled bool, reason string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	prevEnabled := e.state.Maintenance
+	prevReason := e.state.MaintenanceReason
+
+	e.state.Maintenance = enabled
+	if enabled {
+		e.state.MaintenanceReason = sanitizeReason(reason)
+	} else {
+		e.state.MaintenanceReason = ""
+	}
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.Maintenance = prevEnabled
+		e.state.MaintenanceReason = prevReason
+
+		return err
+	}
+
+	return nil
 }
 
 // SetReservation creates or replaces a manual Reservation and clears any active Auto-Reserve.
@@ -1381,6 +1421,9 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 }
 
 func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
+	snap.Maintenance = e.state.Maintenance
+	snap.MaintenanceReason = e.state.MaintenanceReason
+
 	if res := e.state.Reservation; res != nil && !now.Before(res.StartAt) {
 		snap.ReservationState = ReservationManual
 		snap.ReservationHolderID = res.UserID
@@ -1531,6 +1574,15 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 		Models: models,
 	}
 
+	if e.state.Maintenance {
+		out.Status = "maintenance"
+		out.Available = false
+		out.Reason = e.state.MaintenanceReason
+		out.Indefinite = true
+
+		return out
+	}
+
 	switch access {
 	case AccessAllowed:
 		out.Status = "available"
@@ -1605,6 +1657,14 @@ func sanitizeReason(raw string) string {
 	}
 
 	return strings.TrimSpace(b.String())
+}
+
+func formatMaintenanceDenied(reason string) string {
+	if reason != "" {
+		return fmt.Sprintf("Server is in maintenance mode (%s)", reason)
+	}
+
+	return "Server is in maintenance mode"
 }
 
 func formatReservationDenied(holder string, endAt *time.Time, reason string) string {

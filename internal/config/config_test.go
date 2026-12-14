@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,6 +209,41 @@ clients:
 		require.NoError(t, err)
 		require.Empty(t, cfg.TrustedProxyListen)
 		require.Empty(t, cfg.TrustedHeader)
+	})
+
+	t.Run("upstream metadata and model links", func(t *testing.T) {
+		raw := `
+upstream:
+  name: mac-studio
+  type: OMLX
+  url: http://127.0.0.1:8000
+ui:
+  model_url_template: "https://huggingface.co/models?search={{.ID}}"
+models:
+  local-model:
+    url: https://example.com/models/local
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  alice_cli:
+    user: alice
+    key: sk-alice
+`
+		cfg, err := config.LoadBytes([]byte(raw))
+		require.NoError(t, err)
+		require.Equal(t, "mac-studio", cfg.Upstream.Name)
+		require.Equal(t, "omlx", cfg.Upstream.Type)
+		require.Equal(t, "https://example.com/models/local", cfg.Models["local-model"].URL)
+
+		badType := strings.ReplaceAll(raw, "type: OMLX", "type: unknown-engine")
+		_, err = config.LoadBytes([]byte(badType))
+		require.Error(t, err)
+
+		badModelURL := strings.ReplaceAll(raw, "https://example.com/models/local", "ftp://bad.example/m")
+		_, err = config.LoadBytes([]byte(badModelURL))
+		require.Error(t, err)
 	})
 
 	t.Run("cli flags and env vars", func(t *testing.T) {

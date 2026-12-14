@@ -8,6 +8,8 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -32,10 +34,14 @@ type ModelRefresher interface {
 
 // Meta holds optional display metadata shown in the admin UI header and footer.
 type Meta struct {
-	Version      string
-	UpstreamURL  string
-	DashboardURL string
-	ProxyURL     string
+	Version          string
+	UpstreamName     string
+	UpstreamType     string
+	UpstreamURL      string
+	DashboardURL     string
+	ProxyURL         string
+	ModelURLTemplate string
+	ModelURLs        map[string]string
 }
 
 // Server serves the loginless control UI, Prometheus /metrics, and /healthz on --admin-listen.
@@ -118,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /reservation/extend", s.handleExtendReservation)
 	mux.HandleFunc("POST /reservation/reason", s.handleReservationReason)
 	mux.HandleFunc("POST /reservation/cancel", s.handleCancelReservation)
+	mux.HandleFunc("POST /maintenance", s.handleMaintenance)
 	mux.HandleFunc("POST /streams/abort", s.handleAbortStreams)
 	mux.HandleFunc("POST /request/cancel", s.handleCancelRequest)
 	mux.HandleFunc("POST /user/pause", s.handleUserPause)
@@ -196,6 +203,7 @@ type userView struct {
 
 type modelView struct {
 	ID           string
+	URL          string
 	Enabled      bool
 	LastUsedUnix int64
 	LastUsedText string
@@ -226,6 +234,9 @@ type activityView struct {
 type viewData struct {
 	Flash                flash
 	Version              string
+	UpstreamName         string
+	UpstreamType         string
+	UpstreamTypeLabel    string
 	UpstreamURL          string
 	UpstreamHealthy      bool
 	UpstreamChecked      bool
@@ -233,6 +244,8 @@ type viewData struct {
 	UpstreamModelCount   int
 	DashboardURL         string
 	ProxyURL             string
+	Maintenance          bool
+	MaintenanceReason    string
 	ReservationState     int
 	ReservationHolder    string
 	ReservationReason    string
@@ -277,6 +290,9 @@ func (s *Server) buildView(f flash, activityFilter string) viewData {
 	data := viewData{
 		Flash:                f,
 		Version:              ver,
+		UpstreamName:         s.meta.UpstreamName,
+		UpstreamType:         s.meta.UpstreamType,
+		UpstreamTypeLabel:    upstreamTypeLabel(s.meta.UpstreamType),
 		UpstreamURL:          s.meta.UpstreamURL,
 		UpstreamHealthy:      snap.Upstream.Healthy,
 		UpstreamChecked:      !snap.Upstream.LastCheck.IsZero(),
@@ -284,6 +300,8 @@ func (s *Server) buildView(f flash, activityFilter string) viewData {
 		UpstreamModelCount:   snap.Upstream.ModelCount,
 		DashboardURL:         s.meta.DashboardURL,
 		ProxyURL:             s.meta.ProxyURL,
+		Maintenance:          snap.Maintenance,
+		MaintenanceReason:    snap.MaintenanceReason,
 		ReservationState:     int(snap.ReservationState),
 		ReservationHolder:    snap.ReservationHolder,
 		ReservationReason:    snap.ReservationReason,
@@ -297,13 +315,45 @@ func (s *Server) buildView(f flash, activityFilter string) viewData {
 	data.BannerDetail = formatBannerDetail(snap, cooldownStr)
 	data.ActiveRequests = buildActiveReqViews(snap)
 	data.Users = buildUserViews(snap)
-	data.Models = buildModelViews(snap)
+	data.Models = buildModelViews(snap, s.meta.ModelURLs, s.meta.ModelURLTemplate)
 	data.Activity, data.TotalActivityCount, data.DeniedActivityCount = buildActivityViews(snap, activityFilter)
 
 	return data
 }
 
+func upstreamTypeLabel(t string) string {
+	switch t {
+	case "omlx":
+		return "oMLX"
+	case "ollama":
+		return "Ollama"
+	case "vllm":
+		return "vLLM"
+	case "llamacpp":
+		return "llama.cpp"
+	case "lmstudio":
+		return "LM Studio"
+	case "sglang":
+		return "SGLang"
+	case "generic":
+		return "Upstream"
+	default:
+		return ""
+	}
+}
+
 func formatBannerDetail(snap policy.Snapshot, cooldownStr string) string {
+	if snap.Maintenance {
+		if snap.TotalActiveInFlight > 0 {
+			return fmt.Sprintf(
+				"Draining: %d active request(s) still running. New requests receive HTTP 503.",
+				snap.TotalActiveInFlight,
+			)
+		}
+
+		return "Drained (0 active requests). Safe to restart upstream or swap models."
+	}
+
 	switch snap.ReservationState {
 	case policy.ReservationOpen:
 		return "All allowed users can run inference."
@@ -439,11 +489,39 @@ func userBadge(state policy.AccessState, holder string) (string, string) {
 	}
 }
 
-func buildModelViews(snap policy.Snapshot) []modelView {
+var hfRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+
+func resolveModelURL(id string, explicit map[string]string, tmpl string) string {
+	if explicit != nil {
+		if u := strings.TrimSpace(explicit[id]); u != "" {
+			return u
+		}
+	}
+
+	if hfRepoPattern.MatchString(id) && !strings.Contains(id, "..") {
+		return "https://huggingface.co/" + id
+	}
+
+	if tmpl != "" {
+		esc := url.QueryEscape(id)
+		candidate := strings.ReplaceAll(tmpl, "{{.ID}}", esc)
+		candidate = strings.ReplaceAll(candidate, "{id}", esc)
+		if parsed, err := url.Parse(candidate); err == nil &&
+			(parsed.Scheme == "http" || parsed.Scheme == "https") &&
+			parsed.Host != "" {
+			return candidate
+		}
+	}
+
+	return ""
+}
+
+func buildModelViews(snap policy.Snapshot, explicit map[string]string, tmpl string) []modelView {
 	out := make([]modelView, 0, len(snap.DiscoveredModels))
 	for _, m := range snap.DiscoveredModels {
 		mv := modelView{
 			ID:      m,
+			URL:     resolveModelURL(m, explicit, tmpl),
 			Enabled: snap.ModelMemberEnabled[m],
 		}
 		if t, ok := snap.ModelLastUsed[m]; ok && !t.IsZero() {
@@ -701,6 +779,31 @@ func (s *Server) handleCancelReservation(w http.ResponseWriter, r *http.Request)
 	}
 
 	s.render(w, r, "main", flash{Text: "Reservation canceled"})
+}
+
+func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) {
+	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
+	if err != nil {
+		s.render(w, r, "main", flash{Text: "Invalid maintenance value", Err: true})
+
+		return
+	}
+
+	reason := r.FormValue("reason")
+	if err := s.engine.SetMaintenance(enabled, reason); err != nil {
+		s.logger.Warn("admin action failed", "action", "maintenance", "error", err)
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
+
+		return
+	}
+
+	if enabled {
+		s.render(w, r, "main", flash{Text: "Maintenance drain mode enabled"})
+
+		return
+	}
+
+	s.render(w, r, "main", flash{Text: "Maintenance mode ended"})
 }
 
 func (s *Server) handleAbortStreams(w http.ResponseWriter, r *http.Request) {

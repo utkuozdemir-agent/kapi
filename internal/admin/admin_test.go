@@ -91,6 +91,70 @@ func TestAdminUIAndMetricsEndpoints(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "kapi_reservation_state 2")
 }
 
+func TestAdminMaintenanceModelLinksAndUpstreamChip(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "k1"}}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"org/model-a", "custom-model", "local-slug"})
+
+	reg := prometheus.NewRegistry()
+	srv, err := admin.New(
+		eng,
+		&fakeRefresher{eng: eng, models: []string{"org/model-a"}},
+		reg,
+		slog.New(slog.DiscardHandler),
+	)
+	require.NoError(t, err)
+	srv.SetMeta(admin.Meta{
+		UpstreamName:     "mac-studio",
+		UpstreamType:     "omlx",
+		UpstreamURL:      "http://127.0.0.1:8000",
+		ModelURLTemplate: "https://huggingface.co/models?search={{.ID}}",
+		ModelURLs:        map[string]string{"custom-model": "https://example.com/custom"},
+	})
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	html := rec.Body.String()
+	require.Contains(t, html, "oMLX &middot; mac-studio")
+	require.Contains(t, html, `href="https://huggingface.co/org/model-a"`)
+	require.Contains(t, html, `href="https://example.com/custom"`)
+	require.Contains(t, html, `href="https://huggingface.co/models?search=local-slug"`)
+
+	// Toggle maintenance on and off.
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/maintenance",
+		strings.NewReader("enabled=true&reason=swapping+models"),
+	)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "MAINTENANCE")
+	require.Contains(t, rec.Body.String(), "swapping models")
+	require.True(t, eng.Snapshot().Maintenance)
+
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/maintenance",
+		strings.NewReader("enabled=false"),
+	)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.False(t, eng.Snapshot().Maintenance)
+}
+
 func TestAdminFaviconAssets(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
@@ -136,6 +200,8 @@ func FuzzAdminHTTP(f *testing.F) {
 	f.Add(http.MethodPost, "/reservation/reason", "reason=updated")
 	f.Add(http.MethodPost, "/user/auto-reserve", "user=alice&duration=30m")
 	f.Add(http.MethodPost, "/user/auto-reserve", "user=alice&duration=off")
+	f.Add(http.MethodPost, "/maintenance", "enabled=true&reason=restarting")
+	f.Add(http.MethodPost, "/maintenance", "enabled=false")
 	f.Add(http.MethodPost, "/reserve", "user=alice&duration=off")
 	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=2h")
 	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=off")

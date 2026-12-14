@@ -118,7 +118,7 @@ func FuzzPolicyActions(f *testing.F) {
 		eng.UpdateDiscoveredModels([]string{"m1"})
 
 		dur := time.Duration(secs%86400) * time.Second
-		switch action % 8 {
+		switch action % 9 {
 		case 0:
 			_ = eng.SetReservationWithReason("alice", dur, "fuzz\nnote")
 		case 1:
@@ -138,6 +138,8 @@ func FuzzPolicyActions(f *testing.F) {
 			_ = eng.SetUserAutoReserveCooldown("alice", dur)
 		case 7:
 			_ = eng.StatusForUser("bob", "bob_cli")
+		case 8:
+			_ = eng.SetMaintenance(secs%2 == 0, "restarting")
 		}
 
 		_ = eng.Snapshot()

@@ -548,6 +548,30 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	if !strings.Contains(metricsText, `client="carol_ts"`) || !strings.Contains(metricsText, `user="Carol"`) {
 		t.Fatalf("expected carol_ts / Carol metrics in /metrics output")
 	}
+
+	// Enable maintenance mode: new inference returns 503 and /v1/kapi/status reports maintenance.
+	doAdminPost(t, adminTS.URL+"/maintenance", url.Values{"enabled": {"true"}, "reason": {"restarting oMLX"}})
+	maintReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		trustedTS.URL+"/v1/kapi/status",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("new maint status request: %v", err)
+	}
+	maintReq.Header.Set("Tailscale-User-Login", "carol@example.com")
+	maintResp, err := http.DefaultClient.Do(maintReq)
+	if err != nil {
+		t.Fatalf("maint status: %v", err)
+	}
+	maintBody, _ := io.ReadAll(maintResp.Body)
+	_ = maintResp.Body.Close()
+	if !strings.Contains(string(maintBody), `"status":"maintenance"`) ||
+		!strings.Contains(string(maintBody), `"reason":"restarting oMLX"`) {
+		t.Fatalf("unexpected maintenance status body: %s", string(maintBody))
+	}
+	doAdminPost(t, adminTS.URL+"/maintenance", url.Values{"enabled": {"false"}})
 }
 
 func doGetText(t *testing.T, target string) string {

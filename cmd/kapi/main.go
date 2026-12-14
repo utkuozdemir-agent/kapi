@@ -90,11 +90,22 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	modelURLs := make(map[string]string, len(cfg.Models))
+	for id, mc := range cfg.Models {
+		if mc.URL != "" {
+			modelURLs[id] = mc.URL
+		}
+	}
+
 	adminSrv.SetMeta(admin.Meta{
-		Version:      ver,
-		UpstreamURL:  cfg.Upstream.URL,
-		DashboardURL: cfg.UI.DashboardURL,
-		ProxyURL:     cfg.UI.ProxyURL,
+		Version:          ver,
+		UpstreamName:     cfg.Upstream.Name,
+		UpstreamType:     cfg.Upstream.Type,
+		UpstreamURL:      cfg.Upstream.URL,
+		DashboardURL:     cfg.UI.DashboardURL,
+		ProxyURL:         cfg.UI.ProxyURL,
+		ModelURLTemplate: cfg.UI.ModelURLTemplate,
+		ModelURLs:        modelURLs,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
