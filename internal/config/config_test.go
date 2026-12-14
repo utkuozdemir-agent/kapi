@@ -244,6 +244,13 @@ clients:
 		badModelURL := strings.ReplaceAll(raw, "https://example.com/models/local", "ftp://bad.example/m")
 		_, err = config.LoadBytes([]byte(badModelURL))
 		require.Error(t, err)
+
+		require.Equal(t, time.Hour, cfg.Policy.MemberAutoReserveMaxDuration)
+		require.Equal(t, 15*time.Minute, cfg.Policy.MemberAutoReserveReacquireCooldown)
+
+		negMax := raw + "\npolicy:\n  member_auto_reserve_max_duration: -1m\n"
+		_, err = config.LoadBytes([]byte(negMax))
+		require.Error(t, err)
 	})
 
 	t.Run("cli flags and env vars", func(t *testing.T) {

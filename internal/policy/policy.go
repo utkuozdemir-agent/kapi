@@ -72,6 +72,9 @@ type PersistedState struct {
 
 type autoReserveState struct {
 	userID        string
+	role          config.Role
+	startedAt     time.Time
+	maxUntil      time.Time
 	activeClients int
 	until         time.Time
 }
@@ -249,13 +252,14 @@ type Engine struct {
 	stateFile string
 	now       func() time.Time
 
-	state            PersistedState
-	autoReserve      *autoReserveState
-	discoveredModels []string
-	nextReqID        uint64
-	active           map[uint64]*activeReq
-	completedSeconds map[ActiveKey]float64
-	drainCh          chan struct{}
+	state                   PersistedState
+	autoReserve             *autoReserveState
+	memberAutoCooldownUntil map[string]time.Time
+	discoveredModels        []string
+	nextReqID               uint64
+	active                  map[uint64]*activeReq
+	completedSeconds        map[ActiveKey]float64
+	drainCh                 chan struct{}
 
 	activity        []ActivityEvent
 	userLastActive  map[string]time.Time
@@ -272,16 +276,17 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 	}
 
 	e := &Engine{
-		cfg:              cfg,
-		stateFile:        stateFile,
-		now:              now,
-		active:           make(map[uint64]*activeReq),
-		completedSeconds: make(map[ActiveKey]float64),
-		drainCh:          make(chan struct{}),
-		userLastActive:   make(map[string]time.Time),
-		userSessionReqs:  make(map[string]int64),
-		userSessionToks:  make(map[string]int64),
-		modelLastUsed:    make(map[string]time.Time),
+		cfg:                     cfg,
+		stateFile:               stateFile,
+		now:                     now,
+		memberAutoCooldownUntil: make(map[string]time.Time),
+		active:                  make(map[uint64]*activeReq),
+		completedSeconds:        make(map[ActiveKey]float64),
+		drainCh:                 make(chan struct{}),
+		userLastActive:          make(map[string]time.Time),
+		userSessionReqs:         make(map[string]int64),
+		userSessionToks:         make(map[string]int64),
+		modelLastUsed:           make(map[string]time.Time),
 		state: PersistedState{
 			UserPauses:              make(map[string]*UserPause),
 			ModelMemberEnabled:      make(map[string]bool),
@@ -453,13 +458,39 @@ func (e *Engine) notifyDrainLocked() {
 	e.drainCh = make(chan struct{})
 }
 
+func clampAutoReserveUntil(ar *autoReserveState, candidate time.Time) time.Time {
+	if ar != nil && !ar.maxUntil.IsZero() && candidate.After(ar.maxUntil) {
+		return ar.maxUntil
+	}
+
+	return candidate
+}
+
+func (e *Engine) releaseAutoReserveAtCapLocked(ar *autoReserveState, now time.Time) {
+	uid := ar.userID
+	e.autoReserve = nil
+	if e.cfg.Policy.MemberAutoReserveReacquireCooldown > 0 {
+		e.memberAutoCooldownUntil[uid] = now.Add(e.cfg.Policy.MemberAutoReserveReacquireCooldown)
+	}
+}
+
 func (e *Engine) expireLocked(now time.Time) {
 	if e.state.Reservation != nil && e.state.Reservation.EndAt != nil && !now.Before(*e.state.Reservation.EndAt) {
 		e.state.Reservation = nil
 	}
 
-	if e.autoReserve != nil && e.autoReserve.activeClients == 0 && !now.Before(e.autoReserve.until) {
-		e.autoReserve = nil
+	for uid, until := range e.memberAutoCooldownUntil {
+		if !now.Before(until) {
+			delete(e.memberAutoCooldownUntil, uid)
+		}
+	}
+
+	if e.autoReserve != nil {
+		if !e.autoReserve.maxUntil.IsZero() && !now.Before(e.autoReserve.maxUntil) {
+			e.releaseAutoReserveAtCapLocked(e.autoReserve, now)
+		} else if e.autoReserve.activeClients == 0 && !now.Before(e.autoReserve.until) {
+			e.autoReserve = nil
+		}
 	}
 
 	for id, p := range e.state.UserPauses {
@@ -559,17 +590,21 @@ func (e *Engine) Admit(
 		holdsManual = true
 	}
 
-	// Step 2: Active Auto-Reserve.
+	// Step 2: Active Auto-Reserve (admins always preempt member-held Auto-Reserve).
 	if !holdsManual && e.autoReserve != nil && e.autoReserve.userID != userID {
-		holderName := e.cfg.Users[e.autoReserve.userID].Name
-		avail := e.earliestAvailableLocked(userID, now)
+		if user.Role == config.RoleAdmin && e.autoReserve.role != config.RoleAdmin {
+			e.autoReserve = nil
+		} else {
+			holderName := e.cfg.Users[e.autoReserve.userID].Name
+			avail := e.earliestAvailableLocked(userID, now)
 
-		return Decision{
-			HTTPStatus:  http.StatusServiceUnavailable,
-			Reason:      "auto_reserve",
-			Message:     fmt.Sprintf("Server is currently in use by %s (auto-reserved)", holderName),
-			AvailableAt: avail,
-		}, nil
+			return Decision{
+				HTTPStatus:  http.StatusServiceUnavailable,
+				Reason:      "auto_reserve",
+				Message:     fmt.Sprintf("Server is currently in use by %s (auto-reserved)", holderName),
+				AvailableAt: avail,
+			}, nil
+		}
 	}
 
 	// Step 3: User Access (holder of manual Reservation and admins are exempt).
@@ -600,18 +635,7 @@ func (e *Engine) Admit(
 	}
 
 	// Step 5: Post-admission Auto-Reserve acquisition / extension (only for auto_reserve: true Clients).
-	cooldown := e.userAutoReserveCooldownLocked(userID)
-	isAutoClient := client.AutoReserve && cooldown > 0
-	var acquiredAuto *autoReserveState
-	if !holdsManual && isAutoClient {
-		if e.autoReserve == nil || e.autoReserve.userID != userID {
-			e.autoReserve = &autoReserveState{userID: userID}
-		}
-
-		e.autoReserve.activeClients++
-		e.autoReserve.until = now.Add(cooldown)
-		acquiredAuto = e.autoReserve
-	}
+	acquiredAuto := e.acquireAutoReserveLocked(holdsManual, userID, user.Role, client.AutoReserve, now)
 
 	e.nextReqID++
 	reqID := e.nextReqID
@@ -654,20 +678,70 @@ func (e *Engine) release(reqID uint64) {
 		e.completedSeconds[key] += elapsed
 	}
 
-	if req.autoReserve != nil && e.autoReserve == req.autoReserve {
-		if e.autoReserve.activeClients > 0 {
-			e.autoReserve.activeClients--
-		}
-
-		cooldown := e.userAutoReserveCooldownLocked(req.userID)
-		if cooldown <= 0 {
-			cooldown = e.cfg.Policy.AutoReserveCooldown
-		}
-
-		e.autoReserve.until = now.Add(cooldown)
-	}
+	e.releaseAutoReserveLocked(req, now)
 
 	e.notifyDrainLocked()
+}
+
+func (e *Engine) acquireAutoReserveLocked(
+	holdsManual bool,
+	userID string,
+	role config.Role,
+	clientAutoReserve bool,
+	now time.Time,
+) *autoReserveState {
+	if holdsManual || !clientAutoReserve {
+		return nil
+	}
+
+	cooldown := e.userAutoReserveCooldownLocked(userID)
+	if cooldown <= 0 {
+		return nil
+	}
+
+	if role != config.RoleAdmin && now.Before(e.memberAutoCooldownUntil[userID]) {
+		return nil
+	}
+
+	if e.autoReserve == nil || e.autoReserve.userID != userID {
+		ar := &autoReserveState{
+			userID:    userID,
+			role:      role,
+			startedAt: now,
+		}
+		if role != config.RoleAdmin && e.cfg.Policy.MemberAutoReserveMaxDuration > 0 {
+			ar.maxUntil = now.Add(e.cfg.Policy.MemberAutoReserveMaxDuration)
+		}
+		e.autoReserve = ar
+	}
+
+	e.autoReserve.activeClients++
+	e.autoReserve.until = clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
+
+	return e.autoReserve
+}
+
+func (e *Engine) releaseAutoReserveLocked(req *activeReq, now time.Time) {
+	if req.autoReserve == nil || e.autoReserve != req.autoReserve {
+		return
+	}
+
+	if e.autoReserve.activeClients > 0 {
+		e.autoReserve.activeClients--
+	}
+
+	if !e.autoReserve.maxUntil.IsZero() && !now.Before(e.autoReserve.maxUntil) {
+		e.releaseAutoReserveAtCapLocked(e.autoReserve, now)
+
+		return
+	}
+
+	cooldown := e.userAutoReserveCooldownLocked(req.userID)
+	if cooldown <= 0 {
+		cooldown = e.cfg.Policy.AutoReserveCooldown
+	}
+
+	e.autoReserve.until = clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
 }
 
 // normalizeModelLocked maps unrecognized model IDs to "unknown" to bound Prometheus cardinality.
@@ -1103,7 +1177,7 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 		e.state.UserAutoReserveEnabled[userID] = true
 		e.state.UserAutoReserveCooldown[userID] = formatDurationPreset(cooldown)
 		if e.autoReserve != nil && e.autoReserve.userID == userID {
-			e.autoReserve.until = e.now().Add(cooldown)
+			e.autoReserve.until = clampAutoReserveUntil(e.autoReserve, e.now().Add(cooldown))
 		}
 	}
 
@@ -1454,7 +1528,7 @@ func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 		if cooldown <= 0 {
 			cooldown = e.cfg.Policy.AutoReserveCooldown
 		}
-		est = now.Add(cooldown)
+		est = clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
 	}
 
 	snap.ReservationUntil = est.Unix()

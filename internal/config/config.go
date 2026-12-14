@@ -22,11 +22,13 @@ import (
 )
 
 const (
-	defaultMaxBodyBytes       = 32 << 20 // 32 MiB
-	defaultHeaderTimeout      = 5 * time.Minute
-	defaultStreamWriteTimeout = 15 * time.Minute
-	defaultAutoReserveCool    = 10 * time.Minute
-	defaultDrainRetryTimeout  = 60 * time.Second
+	defaultMaxBodyBytes               = 32 << 20 // 32 MiB
+	defaultHeaderTimeout              = 5 * time.Minute
+	defaultStreamWriteTimeout         = 15 * time.Minute
+	defaultAutoReserveCool            = 10 * time.Minute
+	defaultDrainRetryTimeout          = 60 * time.Second
+	defaultMemberAutoReserveMax       = time.Hour
+	defaultMemberAutoReserveReacquire = 15 * time.Minute
 )
 
 // Role defines a User's permission level.
@@ -90,9 +92,11 @@ type UpstreamConfig struct {
 
 // PolicyConfig holds default policy timings and member model access behavior.
 type PolicyConfig struct {
-	DefaultMemberAccess MemberAccess  `koanf:"default_member_access"`
-	AutoReserveCooldown time.Duration `koanf:"auto_reserve_cooldown"`
-	DrainRetryTimeout   time.Duration `koanf:"drain_retry_timeout"`
+	DefaultMemberAccess                MemberAccess  `koanf:"default_member_access"`
+	AutoReserveCooldown                time.Duration `koanf:"auto_reserve_cooldown"`
+	DrainRetryTimeout                  time.Duration `koanf:"drain_retry_timeout"`
+	MemberAutoReserveMaxDuration       time.Duration `koanf:"member_auto_reserve_max_duration"`
+	MemberAutoReserveReacquireCooldown time.Duration `koanf:"member_auto_reserve_reacquire_cooldown"`
 }
 
 // UserConfig declares one User.
@@ -123,9 +127,11 @@ func Default() Config {
 			MaxBodyBytes:       defaultMaxBodyBytes,
 		},
 		Policy: PolicyConfig{
-			DefaultMemberAccess: MemberAccessDeny,
-			AutoReserveCooldown: defaultAutoReserveCool,
-			DrainRetryTimeout:   defaultDrainRetryTimeout,
+			DefaultMemberAccess:                MemberAccessDeny,
+			AutoReserveCooldown:                defaultAutoReserveCool,
+			DrainRetryTimeout:                  defaultDrainRetryTimeout,
+			MemberAutoReserveMaxDuration:       defaultMemberAutoReserveMax,
+			MemberAutoReserveReacquireCooldown: defaultMemberAutoReserveReacquire,
 		},
 	}
 }
@@ -404,6 +410,14 @@ func (c Config) validatePolicy() error {
 
 	if c.Policy.DrainRetryTimeout <= 0 {
 		return errors.New("policy.drain_retry_timeout must be positive")
+	}
+
+	if c.Policy.MemberAutoReserveMaxDuration < 0 {
+		return errors.New("policy.member_auto_reserve_max_duration must not be negative")
+	}
+
+	if c.Policy.MemberAutoReserveReacquireCooldown < 0 {
+		return errors.New("policy.member_auto_reserve_reacquire_cooldown must not be negative")
 	}
 
 	return nil

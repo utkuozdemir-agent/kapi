@@ -210,6 +210,74 @@ func TestAutoReserveCooldownExtendReasonAndSelfStatus(t *testing.T) {
 	require.Error(t, eng.ExtendReservation(30*time.Minute))
 }
 
+func TestMemberAutoReserveCapReacquireAndAdminPreemption(t *testing.T) {
+	now := time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)
+	cfg := testConfig()
+	cfg.Policy.AutoReserveCooldown = 10 * time.Minute
+	cfg.Policy.MemberAutoReserveMaxDuration = 30 * time.Minute
+	cfg.Policy.MemberAutoReserveReacquireCooldown = 15 * time.Minute
+	cfg.Clients["bob_cli"] = config.ClientConfig{User: "bob", Key: "sk-bob", AutoReserve: true}
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	// Bob acquires Auto-Reserve -> blocks Carol.
+	dec, bobLease := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, bobLease.AutoReserved())
+
+	dec, _ = eng.Admit("carol", "carol_cli", "m1", nil)
+	require.False(t, dec.Allowed)
+	require.Equal(t, http.StatusServiceUnavailable, dec.HTTPStatus)
+
+	// Admin (Alice) preempts Bob's member Auto-Reserve.
+	dec, aliceLease := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, aliceLease.AutoReserved())
+	require.Equal(t, "alice", eng.Snapshot().ReservationHolderID)
+	bobLease.Release()
+	aliceLease.Release()
+	require.NoError(t, eng.CancelReservation())
+
+	// Bob acquires again and sends continuous requests (within 10m idle cooldown) until max_duration (30m).
+	dec, l1 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	l1.Release()
+
+	for range 3 {
+		now = now.Add(8 * time.Minute)
+		dec, ln := eng.Admit("bob", "bob_cli", "m1", nil)
+		require.True(t, dec.Allowed)
+		ln.Release()
+	}
+	// At t+24m, 10m cooldown is clamped to t+30m (max_duration).
+	require.Equal(t, now.Add(6*time.Minute).Unix(), eng.Snapshot().ReservationUntil)
+
+	// At t+30m, Auto-Reserve releases back to Open and Bob enters 15m re-acquire cooldown.
+	now = now.Add(6 * time.Minute)
+	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
+
+	// Bob can still run requests on open server, but does NOT re-acquire Auto-Reserve.
+	dec, l3 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.False(t, l3.AutoReserved())
+	l3.Release()
+
+	// Carol is allowed because Bob could not re-acquire.
+	dec, carolLease := eng.Admit("carol", "carol_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	carolLease.Release()
+
+	// After 15m re-acquire cooldown elapses, Bob can acquire Auto-Reserve again.
+	now = now.Add(15 * time.Minute)
+	dec, l4 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, l4.AutoReserved())
+	l4.Release()
+}
+
 func TestAutoReservePointerIsolationAndEmptyModelDeniedForMember(t *testing.T) {
 	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
 	eng, err := policy.New(testConfig(), "", func() time.Time { return now })
