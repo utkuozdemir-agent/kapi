@@ -250,6 +250,7 @@ type viewData struct {
 	ReservationHolder    string
 	ReservationReason    string
 	ReservationCanExtend bool
+	ReservationStartNano int64
 	BannerDetail         string
 	AutoReserveCooldown  string
 	TotalActiveInFlight  int
@@ -261,6 +262,7 @@ type viewData struct {
 	Activity             []activityView
 	TotalActivityCount   int
 	DeniedActivityCount  int
+	IsPoll               bool
 }
 
 func formatCooldown(d time.Duration) string {
@@ -275,7 +277,7 @@ func formatCooldown(d time.Duration) string {
 	return d.String()
 }
 
-func (s *Server) buildView(f flash, activityFilter string) viewData {
+func (s *Server) buildView(f flash, activityFilter string, isPoll bool) viewData {
 	if activityFilter != "denied" {
 		activityFilter = "all"
 	}
@@ -306,10 +308,12 @@ func (s *Server) buildView(f flash, activityFilter string) viewData {
 		ReservationHolder:    snap.ReservationHolder,
 		ReservationReason:    snap.ReservationReason,
 		ReservationCanExtend: snap.ReservationCanExtend,
+		ReservationStartNano: snap.ReservationStartNano,
 		AutoReserveCooldown:  cooldownStr,
 		TotalActiveInFlight:  snap.TotalActiveInFlight,
 		StaleModels:          snap.StaleModels,
 		ActivityFilter:       activityFilter,
+		IsPoll:               isPoll,
 	}
 
 	data.BannerDetail = formatBannerDetail(snap, cooldownStr)
@@ -359,10 +363,15 @@ func formatBannerDetail(snap policy.Snapshot, cooldownStr string) string {
 		return "All allowed users can run inference."
 	case policy.ReservationAutoReserve:
 		if snap.AutoReserveActive {
+			cd := cooldownStr
+			if snap.AutoReserveHolderCooldown > 0 {
+				cd = formatCooldown(snap.AutoReserveHolderCooldown)
+			}
+
 			return fmt.Sprintf(
 				"In use by %s, releases %s after last request.",
 				snap.ReservationHolder,
-				cooldownStr,
+				cd,
 			)
 		}
 
@@ -411,7 +420,7 @@ func buildUserViews(snap policy.Snapshot) []userView {
 		reservePreset := "off"
 		if snap.ReservationState == policy.ReservationManual && snap.ReservationHolderID == u.ID {
 			reservePreset = snap.ReservationPreset
-			if reservePreset == "" {
+			if reservePreset == "" && snap.ReservationUntil < 0 {
 				reservePreset = "indef"
 			}
 		}
@@ -453,6 +462,10 @@ func buildUserViews(snap policy.Snapshot) []userView {
 		}
 
 		uv.BadgeTone, uv.BadgeText = userBadge(u.AccessState, snap.ReservationHolder)
+		if snap.Maintenance {
+			uv.BadgeTone = "fail"
+			uv.BadgeText = "MAINTENANCE"
+		}
 
 		if u.AvailableAt == -1 {
 			uv.UntilText = "Unavailable indefinitely"
@@ -686,7 +699,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, f f
 		filter = r.FormValue("activity")
 	}
 
-	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f, filter)); err != nil {
+	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f, filter, name == "status")); err != nil {
 		s.logger.Error("render admin template failed", "template", name, "error", err)
 	}
 }
@@ -739,6 +752,14 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "main", flash{Text: "Reservation updated"})
 }
 
+func parseOptionalInt64(raw string) (int64, error) {
+	if raw == "" {
+		return 0, nil
+	}
+
+	return strconv.ParseInt(raw, 10, 64)
+}
+
 func (s *Server) handleExtendReservation(w http.ResponseWriter, r *http.Request) {
 	deltaStr := r.FormValue("delta")
 	delta, err := time.ParseDuration(deltaStr)
@@ -748,7 +769,14 @@ func (s *Server) handleExtendReservation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := s.engine.ExtendReservation(delta); err != nil {
+	startNS, err := parseOptionalInt64(r.FormValue("start_ns"))
+	if err != nil {
+		s.render(w, r, "main", flash{Text: "Invalid reservation token", Err: true})
+
+		return
+	}
+
+	if err := s.engine.ExtendReservationAt(delta, startNS); err != nil {
 		s.logger.Warn("admin action failed", "action", "extend_reservation", "delta", deltaStr, "error", err)
 		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
@@ -759,8 +787,15 @@ func (s *Server) handleExtendReservation(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleReservationReason(w http.ResponseWriter, r *http.Request) {
+	startNS, err := parseOptionalInt64(r.FormValue("start_ns"))
+	if err != nil {
+		s.render(w, r, "main", flash{Text: "Invalid reservation token", Err: true})
+
+		return
+	}
+
 	reason := r.FormValue("reason")
-	if err := s.engine.SetReservationReason(reason); err != nil {
+	if err := s.engine.SetReservationReasonAt(reason, startNS); err != nil {
 		s.logger.Warn("admin action failed", "action", "reservation_reason", "error", err)
 		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
@@ -809,7 +844,7 @@ func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAbortStreams(w http.ResponseWriter, r *http.Request) {
 	snap := s.engine.Snapshot()
 	exclude := ""
-	if snap.ReservationState != policy.ReservationOpen {
+	if !snap.Maintenance && snap.ReservationState != policy.ReservationOpen {
 		exclude = snap.ReservationHolderID
 	}
 

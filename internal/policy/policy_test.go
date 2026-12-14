@@ -3,6 +3,7 @@ package policy_test
 import (
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -222,6 +223,7 @@ func TestMemberAutoReserveCapReacquireAndAdminPreemption(t *testing.T) {
 	require.NoError(t, err)
 	eng.UpdateDiscoveredModels([]string{"m1"})
 	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
 
 	// Bob acquires Auto-Reserve -> blocks Carol.
 	dec, bobLease := eng.Admit("bob", "bob_cli", "m1", nil)
@@ -305,4 +307,143 @@ func TestAutoReservePointerIsolationAndEmptyModelDeniedForMember(t *testing.T) {
 	)
 	leaseB.Release()
 	require.False(t, eng.Snapshot().AutoReserveActive)
+}
+
+func TestMemberAutoReserveLazyIdleExpiryAndCapReacquireAnchor(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	cfg := testConfig()
+	cfg.Policy.AutoReserveCooldown = 10 * time.Minute
+	cfg.Policy.MemberAutoReserveMaxDuration = 30 * time.Minute
+	cfg.Policy.MemberAutoReserveReacquireCooldown = 15 * time.Minute
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	// 1. Bob acquires Auto-Reserve, finishes, and goes idle for 40m (past both 10m idle and 30m cap).
+	// Lazy expiry must see idle expiry first and NOT apply re-acquire cooldown.
+	dec, l1 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, l1.AutoReserved())
+	l1.Release()
+
+	now = now.Add(40 * time.Minute)
+	dec, l2 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, l2.AutoReserved(), "idle expiry must not trigger cap re-acquire cooldown")
+	l2.Release()
+
+	// 2. Bob runs continuously up to the 30m cap, then no requests arrive for 40m.
+	// Re-acquire cooldown must be anchored to maxUntil (t+30m + 15m = t+45m), not now (t+70m + 15m).
+	for range 3 {
+		now = now.Add(8 * time.Minute)
+		dec, ln := eng.Admit("bob", "bob_cli", "m1", nil)
+		require.True(t, dec.Allowed)
+		ln.Release()
+	}
+	// Jump 46m past start (past 30m cap + 15m re-acquire cooldown).
+	now = now.Add(22 * time.Minute)
+	dec, l3 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, l3.AutoReserved(), "re-acquire cooldown must anchor to maxUntil, not lazy check time")
+	l3.Release()
+}
+
+func TestStatusForUserMatchesAdmitForAdminAndPausedAutoReserveHolder(t *testing.T) {
+	now := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	eng, err := policy.New(testConfig(), "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	// Bob acquires member Auto-Reserve.
+	dec, lBob := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, lBob.AutoReserved())
+	lBob.Release()
+
+	// Admin Alice can preempt member Auto-Reserve, so StatusForUser must report available.
+	aliceSt := eng.StatusForUser("alice", "alice_cli")
+	require.Equal(t, "available", aliceSt.Status)
+
+	// Pause Bob while he holds Auto-Reserve: StatusForUser must report paused, not auto_reserved.
+	require.NoError(t, eng.SetUserPause("bob", 2*time.Hour, "2h"))
+	bobSt := eng.StatusForUser("bob", "bob_cli")
+	require.Equal(t, "paused", bobSt.Status)
+}
+
+func TestSetUserAutoReserveCooldownSaveFailureAndExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 14, 14, 0, 0, 0, time.UTC)
+	// Use a directory path as stateFile so writing state.yaml fails deterministically.
+	eng, err := policy.New(testConfig(), "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	// 1. Expired Auto-Reserve must not be resurrected by changing cooldown.
+	dec, l1 := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	l1.Release()
+	now = now.Add(15 * time.Minute)
+	require.NoError(t, eng.SetUserAutoReserveCooldown("alice", 30*time.Minute))
+	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
+
+	// 2. Save failure must not mutate in-memory autoReserve.
+	badStatePath := filepath.Join(t.TempDir(), "state.yaml")
+	eng2, err := policy.New(testConfig(), badStatePath, func() time.Time { return now })
+	require.NoError(t, err)
+	eng2.UpdateDiscoveredModels([]string{"m1"})
+	// Replace stateFile path with a directory so atomic rename fails on save.
+	require.NoError(t, os.Remove(badStatePath))
+	require.NoError(t, os.Mkdir(badStatePath, 0o700))
+	dec, l2 := eng2.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	l2.Release()
+	origUntil := eng2.Snapshot().ReservationUntil
+	err = eng2.SetUserAutoReserveCooldown("alice", 0)
+	require.Error(t, err)
+	require.Equal(t, policy.ReservationAutoReserve, eng2.Snapshot().ReservationState)
+	require.Equal(t, origUntil, eng2.Snapshot().ReservationUntil)
+}
+
+func TestLegacyStateMigrationAndMaintenancePersistence(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	stateFile := filepath.Join(t.TempDir(), "state.yaml")
+
+	// Write a legacy v0.3.0 state.yaml with user_auto_reserve_enabled only.
+	legacyYAML := "user_auto_reserve_enabled:\n  alice: false\n"
+	require.NoError(t, os.WriteFile(stateFile, []byte(legacyYAML), 0o600))
+
+	cfg := testConfig()
+	cfg.Policy.AutoReserveCooldown = 20 * time.Minute
+	eng, err := policy.New(cfg, stateFile, func() time.Time { return now })
+	require.NoError(t, err)
+
+	snap := eng.Snapshot()
+	for _, u := range snap.Users {
+		if u.ID == "alice" {
+			require.False(t, u.AutoReserveEnabled)
+			require.Equal(t, "off", u.AutoReservePreset)
+		}
+		if u.ID == "bob" {
+			require.True(t, u.AutoReserveEnabled)
+			require.Equal(t, "20m", u.AutoReservePreset)
+		}
+	}
+
+	// Enable maintenance, persist, and reload with a new default cooldown (30m).
+	require.NoError(t, eng.SetMaintenance(true, "restarting oMLX"))
+	cfg.Policy.AutoReserveCooldown = 30 * time.Minute
+	eng2, err := policy.New(cfg, stateFile, func() time.Time { return now })
+	require.NoError(t, err)
+
+	snap2 := eng2.Snapshot()
+	require.True(t, snap2.Maintenance)
+	require.Equal(t, "restarting oMLX", snap2.MaintenanceReason)
+	for _, u := range snap2.Users {
+		require.Equal(t, int64(-1), u.AvailableAt, "maintenance must report indefinite unavailability")
+		if u.ID == "bob" {
+			require.Equal(t, "30m", u.AutoReservePreset, "inherited user cooldown must follow updated config default")
+		}
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -220,29 +221,31 @@ type UserStatus struct {
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
 type Snapshot struct {
-	Now                  time.Time
-	Maintenance          bool
-	MaintenanceReason    string
-	ReservationState     ReservationState
-	ReservationHolderID  string
-	ReservationHolder    string
-	ReservationUntil     int64 // 0 = open, -1 = indefinite, >0 = unix seconds
-	ReservationPreset    string
-	ReservationReason    string
-	ReservationCanExtend bool
-	AutoReserveActive    bool
-	AutoReserveCooldown  time.Duration
-	Users                []UserSnapshot
-	DiscoveredModels     []string
-	StaleModels          []string
-	ModelMemberEnabled   map[string]bool
-	ModelLastUsed        map[string]time.Time
-	ActiveRequests       map[ActiveKey]int
-	ActiveRequestList    []ActiveRequestSnapshot
-	ActiveSecondsTotal   map[ActiveKey]float64
-	TotalActiveInFlight  int
-	RecentActivity       []ActivityEvent
-	Upstream             UpstreamHealth
+	Now                       time.Time
+	Maintenance               bool
+	MaintenanceReason         string
+	ReservationState          ReservationState
+	ReservationHolderID       string
+	ReservationHolder         string
+	ReservationUntil          int64 // 0 = open, -1 = indefinite, >0 = unix seconds
+	ReservationPreset         string
+	ReservationReason         string
+	ReservationCanExtend      bool
+	ReservationStartNano      int64
+	AutoReserveActive         bool
+	AutoReserveCooldown       time.Duration
+	AutoReserveHolderCooldown time.Duration
+	Users                     []UserSnapshot
+	DiscoveredModels          []string
+	StaleModels               []string
+	ModelMemberEnabled        map[string]bool
+	ModelLastUsed             map[string]time.Time
+	ActiveRequests            map[ActiveKey]int
+	ActiveRequestList         []ActiveRequestSnapshot
+	ActiveSecondsTotal        map[ActiveKey]float64
+	TotalActiveInFlight       int
+	RecentActivity            []ActivityEvent
+	Upstream                  UpstreamHealth
 }
 
 // Engine enforces all kapi access policies, persists runtime state, and tracks in-flight requests.
@@ -323,7 +326,6 @@ func (e *Engine) ensureDefaults() {
 		e.state.UserAutoReserveCooldown = make(map[string]string)
 	}
 
-	defaultPreset := formatDurationPreset(e.cfg.Policy.AutoReserveCooldown)
 	for id := range e.cfg.Users {
 		if raw, ok := e.state.UserAutoReserveCooldown[id]; ok {
 			if strings.EqualFold(strings.TrimSpace(raw), "off") {
@@ -333,7 +335,7 @@ func (e *Engine) ensureDefaults() {
 				e.state.UserAutoReserveCooldown[id] = formatDurationPreset(d)
 				e.state.UserAutoReserveEnabled[id] = true
 			} else {
-				e.state.UserAutoReserveCooldown[id] = defaultPreset
+				delete(e.state.UserAutoReserveCooldown, id)
 				e.state.UserAutoReserveEnabled[id] = true
 			}
 
@@ -344,7 +346,6 @@ func (e *Engine) ensureDefaults() {
 			e.state.UserAutoReserveCooldown[id] = "off"
 			e.state.UserAutoReserveEnabled[id] = false
 		} else {
-			e.state.UserAutoReserveCooldown[id] = defaultPreset
 			e.state.UserAutoReserveEnabled[id] = true
 		}
 	}
@@ -470,7 +471,10 @@ func (e *Engine) releaseAutoReserveAtCapLocked(ar *autoReserveState, now time.Ti
 	uid := ar.userID
 	e.autoReserve = nil
 	if e.cfg.Policy.MemberAutoReserveReacquireCooldown > 0 {
-		e.memberAutoCooldownUntil[uid] = now.Add(e.cfg.Policy.MemberAutoReserveReacquireCooldown)
+		until := ar.maxUntil.Add(e.cfg.Policy.MemberAutoReserveReacquireCooldown)
+		if now.Before(until) {
+			e.memberAutoCooldownUntil[uid] = until
+		}
 	}
 }
 
@@ -486,10 +490,14 @@ func (e *Engine) expireLocked(now time.Time) {
 	}
 
 	if e.autoReserve != nil {
-		if !e.autoReserve.maxUntil.IsZero() && !now.Before(e.autoReserve.maxUntil) {
-			e.releaseAutoReserveAtCapLocked(e.autoReserve, now)
-		} else if e.autoReserve.activeClients == 0 && !now.Before(e.autoReserve.until) {
+		idleExpired := e.autoReserve.activeClients == 0 &&
+			(e.autoReserve.maxUntil.IsZero() || e.autoReserve.until.Before(e.autoReserve.maxUntil)) &&
+			!now.Before(e.autoReserve.until)
+		switch {
+		case idleExpired:
 			e.autoReserve = nil
+		case !e.autoReserve.maxUntil.IsZero() && !now.Before(e.autoReserve.maxUntil):
+			e.releaseAutoReserveAtCapLocked(e.autoReserve, now)
 		}
 	}
 
@@ -498,6 +506,35 @@ func (e *Engine) expireLocked(now time.Time) {
 			delete(e.state.UserPauses, id)
 		}
 	}
+}
+
+func (e *Engine) blockedByAutoReserveLocked(userID string) bool {
+	if e.autoReserve == nil || e.autoReserve.userID == userID {
+		return false
+	}
+
+	if e.cfg.Users[userID].Role == config.RoleAdmin && e.autoReserve.role != config.RoleAdmin {
+		return false
+	}
+
+	return true
+}
+
+func (e *Engine) autoReserveUntilLocked(now time.Time) time.Time {
+	if e.autoReserve == nil {
+		return time.Time{}
+	}
+
+	if e.autoReserve.activeClients > 0 {
+		cooldown := e.userAutoReserveCooldownLocked(e.autoReserve.userID)
+		if cooldown <= 0 {
+			cooldown = e.cfg.Policy.AutoReserveCooldown
+		}
+
+		return clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
+	}
+
+	return e.autoReserve.until
 }
 
 func (e *Engine) isModelEnabledForMemberLocked(model string) bool {
@@ -971,8 +1008,17 @@ func (e *Engine) SetReservationWithReason(userID string, duration time.Duration,
 	return nil
 }
 
+// ErrStaleReservation is returned when an edit targets a reservation that has since been replaced.
+var ErrStaleReservation = errors.New("reservation changed in another session")
+
 // ExtendReservation adds delta to the active timed manual Reservation's EndAt.
 func (e *Engine) ExtendReservation(delta time.Duration) error {
+	return e.ExtendReservationAt(delta, 0)
+}
+
+// ExtendReservationAt adds delta to the active timed manual Reservation if expectedStartNano is 0
+// or matches the active reservation's StartAt.UnixNano().
+func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStartNano int64) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -986,6 +1032,10 @@ func (e *Engine) ExtendReservation(delta time.Duration) error {
 	res := e.state.Reservation
 	if res == nil || now.Before(res.StartAt) {
 		return errors.New("no active manual reservation to extend")
+	}
+
+	if expectedStartNano > 0 && res.StartAt.UnixNano() != expectedStartNano {
+		return ErrStaleReservation
 	}
 
 	if res.EndAt == nil {
@@ -1010,6 +1060,12 @@ func (e *Engine) ExtendReservation(delta time.Duration) error {
 
 // SetReservationReason updates the optional reason note on the active manual Reservation.
 func (e *Engine) SetReservationReason(reason string) error {
+	return e.SetReservationReasonAt(reason, 0)
+}
+
+// SetReservationReasonAt updates the reason note on the active manual Reservation if expectedStartNano
+// is 0 or matches the active reservation's StartAt.UnixNano().
+func (e *Engine) SetReservationReasonAt(reason string, expectedStartNano int64) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -1019,6 +1075,10 @@ func (e *Engine) SetReservationReason(reason string) error {
 	res := e.state.Reservation
 	if res == nil || now.Before(res.StartAt) {
 		return errors.New("no active manual reservation")
+	}
+
+	if expectedStartNano > 0 && res.StartAt.UnixNano() != expectedStartNano {
+		return ErrStaleReservation
 	}
 
 	prev := res.Reason
@@ -1163,22 +1223,18 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 		return fmt.Errorf("unknown user %q", userID)
 	}
 
+	now := e.now()
+	e.expireLocked(now)
+
 	prevEnabled, existedEnabled := e.state.UserAutoReserveEnabled[userID]
 	prevCooldown, existedCooldown := e.state.UserAutoReserveCooldown[userID]
-	prevAuto := e.autoReserve
 
 	if cooldown <= 0 {
 		e.state.UserAutoReserveEnabled[userID] = false
 		e.state.UserAutoReserveCooldown[userID] = "off"
-		if e.autoReserve != nil && e.autoReserve.userID == userID {
-			e.autoReserve = nil
-		}
 	} else {
 		e.state.UserAutoReserveEnabled[userID] = true
 		e.state.UserAutoReserveCooldown[userID] = formatDurationPreset(cooldown)
-		if e.autoReserve != nil && e.autoReserve.userID == userID {
-			e.autoReserve.until = clampAutoReserveUntil(e.autoReserve, e.now().Add(cooldown))
-		}
 	}
 
 	if err := e.saveStateLocked(); err != nil {
@@ -1194,9 +1250,15 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 			delete(e.state.UserAutoReserveCooldown, userID)
 		}
 
-		e.autoReserve = prevAuto
-
 		return err
+	}
+
+	if e.autoReserve != nil && e.autoReserve.userID == userID {
+		if cooldown <= 0 {
+			e.autoReserve = nil
+		} else {
+			e.autoReserve.until = clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
+		}
 	}
 
 	return nil
@@ -1342,6 +1404,10 @@ func (e *Engine) IsModelAllowedForUser(userID, model string) bool {
 }
 
 func (e *Engine) earliestAvailableLocked(userID string, now time.Time) int64 {
+	if e.state.Maintenance {
+		return -1
+	}
+
 	// If the user holds an active manual Reservation, they are allowed now.
 	if res := e.state.Reservation; res != nil && !now.Before(res.StartAt) && res.UserID == userID {
 		return 0
@@ -1357,13 +1423,8 @@ func (e *Engine) earliestAvailableLocked(userID string, now time.Time) int64 {
 		maxUntil = max(maxUntil, res.EndAt.Unix())
 	}
 
-	if e.autoReserve != nil && e.autoReserve.userID != userID {
-		est := e.autoReserve.until
-		if e.autoReserve.activeClients > 0 {
-			est = now.Add(e.cfg.Policy.AutoReserveCooldown)
-		}
-
-		maxUntil = max(maxUntil, est.Unix())
+	if e.blockedByAutoReserveLocked(userID) {
+		maxUntil = max(maxUntil, e.autoReserveUntilLocked(now).Unix())
 	}
 
 	if blocked, until := e.isUserBlockedLocked(userID, now); blocked {
@@ -1504,6 +1565,7 @@ func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 		snap.ReservationHolder = e.cfg.Users[res.UserID].Name
 		snap.ReservationPreset = res.Preset
 		snap.ReservationReason = res.Reason
+		snap.ReservationStartNano = res.StartAt.UnixNano()
 		snap.ReservationUntil = -1
 		if res.EndAt != nil {
 			snap.ReservationUntil = res.EndAt.Unix()
@@ -1521,17 +1583,8 @@ func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 	snap.ReservationHolderID = e.autoReserve.userID
 	snap.ReservationHolder = e.cfg.Users[e.autoReserve.userID].Name
 	snap.AutoReserveActive = e.autoReserve.activeClients > 0
-
-	est := e.autoReserve.until
-	if e.autoReserve.activeClients > 0 {
-		cooldown := e.userAutoReserveCooldownLocked(e.autoReserve.userID)
-		if cooldown <= 0 {
-			cooldown = e.cfg.Policy.AutoReserveCooldown
-		}
-		est = clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
-	}
-
-	snap.ReservationUntil = est.Unix()
+	snap.AutoReserveHolderCooldown = e.userAutoReserveCooldownLocked(e.autoReserve.userID)
+	snap.ReservationUntil = e.autoReserveUntilLocked(now).Unix()
 }
 
 func (e *Engine) populateUsersLocked(
@@ -1598,15 +1651,18 @@ func (e *Engine) populateUsersLocked(
 }
 
 func (e *Engine) userAccessStateLocked(uid string, snap Snapshot, now time.Time) AccessState {
-	switch {
-	case snap.ReservationState == ReservationManual && snap.ReservationHolderID == uid:
-		return AccessHoldingReservation
-	case snap.ReservationState == ReservationManual:
+	if snap.ReservationState == ReservationManual {
+		if snap.ReservationHolderID == uid {
+			return AccessHoldingReservation
+		}
+
 		return AccessDeniedReservation
-	case snap.ReservationState == ReservationAutoReserve && snap.ReservationHolderID == uid:
-		return AccessHoldingAutoReserve
-	case snap.ReservationState == ReservationAutoReserve:
-		return AccessDeniedAutoReserve
+	}
+
+	if snap.ReservationState == ReservationAutoReserve && snap.ReservationHolderID != uid {
+		if e.blockedByAutoReserveLocked(uid) {
+			return AccessDeniedAutoReserve
+		}
 	}
 
 	if blocked, until := e.isUserBlockedLocked(uid, now); blocked {
@@ -1615,6 +1671,10 @@ func (e *Engine) userAccessStateLocked(uid string, snap Snapshot, now time.Time)
 		}
 
 		return AccessDeniedBlockedIndef
+	}
+
+	if snap.ReservationState == ReservationAutoReserve && snap.ReservationHolderID == uid {
+		return AccessHoldingAutoReserve
 	}
 
 	return AccessAllowed
@@ -1708,7 +1768,7 @@ func sanitizeReason(raw string) string {
 	runes := 0
 
 	for _, r := range strings.TrimSpace(raw) {
-		if r < 0x20 || r == 0x7f || r == '\t' || r == '\n' || r == '\r' {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			r = ' '
 		}
 

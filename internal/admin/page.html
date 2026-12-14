@@ -85,7 +85,6 @@ a.btn-grafana:hover { border-color: var(--warn); color: var(--warn); }
 button:disabled { opacity: .45; cursor: not-allowed; }
 button.sm { min-height: 26px; padding: 0 8px; font-size: 12px; border-radius: 6px; }
 button[aria-pressed="true"] { background: var(--on); border-color: var(--on); color: var(--on-text); }
-button.auto-btn[aria-pressed="true"] { background: var(--info-bg); border-color: var(--info); color: var(--info); font-weight: 600; }
 button.danger { border-color: var(--fail); color: var(--fail); }
 button.danger:hover:not(:disabled) { background: var(--fail-bg); border-color: var(--fail); }
 button.danger[aria-pressed="true"] { background: var(--fail); border-color: var(--fail); color: #fff; }
@@ -287,13 +286,11 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     {{if .DashboardURL}}
       <a class="btn btn-grafana" href="{{.DashboardURL}}" target="_blank" rel="noopener noreferrer" data-tip="Open the Grafana usage dashboard in a new tab.">Grafana</a>
     {{end}}
-    <form hx-post="/maintenance" hx-target="#main" hx-swap="innerHTML">
+    <form id="hdr-maint" hx-post="/maintenance" hx-target="#main" hx-swap="innerHTML" hx-include="#activity-filter">
       <input type="hidden" name="enabled" value="{{not .Maintenance}}">
-      <input type="hidden" name="activity" value="{{.ActivityFilter}}">
       <button class="{{if .Maintenance}}danger{{end}}" aria-pressed="{{.Maintenance}}" data-tip="{{if .Maintenance}}Maintenance drain mode is active. Click to resume admitting new inference requests.{{else}}Enable maintenance drain mode: reject new requests with 503 while letting in-flight requests finish cleanly.{{end}}">{{if .Maintenance}}End maintenance{{else}}Maintenance{{end}}</button>
     </form>
-    <form hx-post="/models/refresh">
-      <input type="hidden" name="activity" value="{{.ActivityFilter}}">
+    <form hx-post="/models/refresh" hx-include="#activity-filter">
       <button data-tip="Query the upstream inference server for its current /v1/models list.">Refresh models</button>
     </form>
   </div>
@@ -302,7 +299,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
   <summary>How access works</summary>
   <ul>
     <li><strong>Reserve:</strong> Locks the server to one user for the chosen duration. Everyone else gets HTTP 503 with a retry time.</li>
-    <li><strong>Auto-Reserve ({{.AutoReserveCooldown}}):</strong> When an eligible client sends a request, other users are automatically paused until {{.AutoReserveCooldown}} after the last request finishes.</li>
+    <li><strong>Auto-Reserve (default {{.AutoReserveCooldown}}):</strong> When an eligible client sends a request, other members are paused until that user's cooldown expires after their last request. Member auto-reserves are capped in total duration and admins can always preempt them.</li>
     <li><strong>Pause:</strong> Pauses one member for a duration (or indefinitely with &infin;) without reserving the server for anyone else. Select Off to resume.</li>
     <li><strong>Models:</strong> Controls whether each model is Admin only or also available to Members. Admins can always use every model.</li>
   </ul>
@@ -313,6 +310,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 
 {{define "status"}}
 <div id="status" hx-get="/status?activity={{.ActivityFilter}}" hx-trigger="every 5s [!document.querySelector('#status [data-tip]:hover, #status button:hover, #status input:focus')]" hx-target="this" hx-swap="outerHTML">
+  <input type="hidden" id="activity-filter" name="activity" value="{{.ActivityFilter}}">
   <article class="card banner {{if .Maintenance}}banner-maint{{else if eq .ReservationState 0}}banner-open{{else if eq .ReservationState 1}}banner-auto{{else}}banner-manual{{end}}">
     <div>
       <div class="title">
@@ -331,6 +329,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       {{if and (not .Maintenance) (eq .ReservationState 2)}}
       <form class="reason-form" hx-post="/reservation/reason" hx-target="#main" hx-swap="innerHTML">
         <input type="hidden" name="activity" value="{{.ActivityFilter}}">
+        <input type="hidden" name="start_ns" value="{{.ReservationStartNano}}">
         <input type="text" name="reason" maxlength="120" value="{{.ReservationReason}}" placeholder="Optional reason (shown in 503)..." aria-label="Reservation reason">
         <button class="sm" data-tip="Save an optional short note shown in the banner and 503 denial messages.">Save note</button>
       </form>
@@ -340,6 +339,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       {{if .ReservationCanExtend}}
       <form hx-post="/reservation/extend" hx-target="#main" hx-swap="innerHTML">
         <input type="hidden" name="activity" value="{{.ActivityFilter}}">
+        <input type="hidden" name="start_ns" value="{{.ReservationStartNano}}">
         <button name="delta" value="30m" data-tip="Extend the active reservation by 30 minutes.">+30m</button>
         <button name="delta" value="1h" data-tip="Extend the active reservation by 1 hour.">+1h</button>
       </form>
@@ -347,7 +347,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       {{if gt .TotalActiveInFlight 0}}
       <form hx-post="/streams/abort" hx-target="#main" hx-swap="innerHTML" hx-confirm="Abort active requests?">
         <input type="hidden" name="activity" value="{{.ActivityFilter}}">
-        <button class="danger" data-tip="Cancel currently running requests (excluding the reservation holder when a reservation is active).">Abort active ({{.TotalActiveInFlight}})</button>
+        <button class="danger" data-tip="{{if .Maintenance}}Cancel all currently running requests immediately to finish draining.{{else}}Cancel currently running requests (excluding the reservation holder when a reservation is active).{{end}}">Abort active ({{.TotalActiveInFlight}})</button>
       </form>
       {{end}}
       {{if ne .ReservationState 0}}
@@ -591,4 +591,10 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 
   <footer><span data-tip="The version that is running.">kapi {{.Version}}</span></footer>
 </div>
+{{if .IsPoll}}
+<form id="hdr-maint" hx-swap-oob="outerHTML" hx-post="/maintenance" hx-target="#main" hx-swap="innerHTML" hx-include="#activity-filter">
+  <input type="hidden" name="enabled" value="{{not .Maintenance}}">
+  <button class="{{if .Maintenance}}danger{{end}}" aria-pressed="{{.Maintenance}}" data-tip="{{if .Maintenance}}Maintenance drain mode is active. Click to resume admitting new inference requests.{{else}}Enable maintenance drain mode: reject new requests with 503 while letting in-flight requests finish cleanly.{{end}}">{{if .Maintenance}}End maintenance{{else}}Maintenance{{end}}</button>
+</form>
+{{end}}
 {{end}}

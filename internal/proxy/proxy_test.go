@@ -473,6 +473,40 @@ func TestTrustedHeaderHandlerAndStripping(t *testing.T) {
 	require.Empty(t, seenCookie)
 }
 
+func TestKeyListenerSelfServeStatusEndpoint(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	for _, path := range []string{"/v1/kapi/status", "/openai/v1/kapi/status"} {
+		// Unauthenticated request returns 401.
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "path %s", path)
+
+		// Authenticated request returns 200 with user status JSON.
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer sk-alice")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "path %s", path)
+		require.Contains(t, rec.Body.String(), `"user":"Alice"`)
+		require.Contains(t, rec.Body.String(), `"status":"available"`)
+	}
+}
+
 func FuzzTrustedHeaderProxyHTTP(f *testing.F) {
 	f.Add("POST", "/v1/chat/completions", "alice@example.com", "", "", `{"model":"m1"}`)
 	f.Add("POST", "/v1/chat/completions", "alice@example.com", "bob@example.com", "cross-site", `{"model":"m1"}`)

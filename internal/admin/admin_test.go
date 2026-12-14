@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +191,83 @@ func TestAdminFaviconAssets(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, "path %s", path)
 		require.NotEmpty(t, rec.Body.Bytes(), "path %s", path)
 	}
+}
+
+func TestAdminReviewRegressions(t *testing.T) {
+	now := time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-a", AutoReserve: true},
+		"bob_cli":   {User: "bob", Key: "sk-b"},
+	}
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// 1. GET / has exactly one #hdr-maint, while GET /status emits hx-swap-oob="outerHTML".
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, 1, strings.Count(rec.Body.String(), `id="hdr-maint"`))
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `id="hdr-maint" hx-swap-oob="outerHTML"`)
+
+	// 2. Extending a timed reservation must NOT highlight the indefinite button.
+	require.NoError(t, eng.SetReservation("alice", 2*time.Hour))
+	startNS := eng.Snapshot().ReservationStartNano
+	form := url.Values{"delta": {"30m"}, "start_ns": {strconv.FormatInt(startNS, 10)}}
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/reservation/extend",
+		strings.NewReader(form.Encode()),
+	)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotContains(t, rec.Body.String(), `value="indef" aria-pressed="true"`)
+
+	// 3. Stale start_ns on /reservation/reason is rejected without mutating the active reservation.
+	staleForm := url.Values{"reason": {"wrong"}, "start_ns": {strconv.FormatInt(startNS-1, 10)}}
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/reservation/reason",
+		strings.NewReader(staleForm.Encode()),
+	)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, eng.Snapshot().ReservationReason)
+
+	// 4. During maintenance, POST /streams/abort aborts even the reservation holder's active request.
+	aborted := false
+	dec, lease := eng.Admit("alice", "alice_cli", "m1", func() { aborted = true })
+	require.True(t, dec.Allowed)
+	defer lease.Release()
+	require.NoError(t, eng.SetMaintenance(true, "draining"))
+
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/streams/abort", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.True(t, aborted, "maintenance abort must cancel even the reservation holder's active stream")
+	require.Contains(t, rec.Body.String(), ">MAINTENANCE<")
 }
 
 func FuzzAdminHTTP(f *testing.F) {

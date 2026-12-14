@@ -574,6 +574,79 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	doAdminPost(t, adminTS.URL+"/maintenance", url.Values{"enabled": {"false"}})
 }
 
+func TestEndToEndMaintenanceDrain(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"m-alpha"}]}`))
+			return
+		}
+		close(started)
+		<-release
+		_, _ = w.Write([]byte(`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}`))
+	}))
+	t.Cleanup(up.Close)
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Users = map[string]config.UserConfig{
+		"admin": {Name: "Admin", Role: config.RoleAdmin},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"admin_cli": {User: "admin", Key: "k-admin"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	if err != nil {
+		t.Fatalf("policy.New: %v", err)
+	}
+	reg := prometheus.NewRegistry()
+	col := metrics.New(eng, reg)
+	proxySrv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
+	adminSrv, err := admin.New(eng, proxySrv, reg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("admin.New: %v", err)
+	}
+	proxyTS := httptest.NewServer(proxySrv.Handler())
+	t.Cleanup(proxyTS.Close)
+	adminTS := httptest.NewServer(adminSrv.Handler())
+	t.Cleanup(adminTS.Close)
+
+	// Start an in-flight request.
+	inFlightCode := make(chan int, 1)
+	go func() {
+		resp := doProxyPost(t, proxyTS.URL+"/v1/chat/completions", "k-admin", `{"model":"m-alpha"}`)
+		_ = resp.Body.Close()
+		inFlightCode <- resp.StatusCode
+	}()
+	<-started
+
+	// Enable maintenance while the in-flight request is running.
+	doAdminPost(t, adminTS.URL+"/maintenance", url.Values{"enabled": {"true"}, "reason": {"swap model"}})
+
+	// Concurrent new request must receive 503 with X-Should-Retry: false.
+	newResp := doProxyPost(t, proxyTS.URL+"/v1/chat/completions", "k-admin", `{"model":"m-alpha"}`)
+	_ = newResp.Body.Close()
+	if newResp.StatusCode != http.StatusServiceUnavailable || newResp.Header.Get("X-Should-Retry") != "false" {
+		t.Fatalf(
+			"new request during maintenance = %d (X-Should-Retry=%q), want 503 with false",
+			newResp.StatusCode,
+			newResp.Header.Get("X-Should-Retry"),
+		)
+	}
+
+	// Release the in-flight request: it must finish cleanly with 200.
+	close(release)
+	if code := <-inFlightCode; code != http.StatusOK {
+		t.Fatalf("in-flight request during maintenance = %d, want 200", code)
+	}
+}
+
 func doGetText(t *testing.T, target string) string {
 	t.Helper()
 
