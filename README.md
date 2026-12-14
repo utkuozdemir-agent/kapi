@@ -1,3 +1,5 @@
+<p align="center"><img src="internal/admin/static/logo.png" width="112" alt="kapi logo"></p>
+
 # kapi
 
 `kapi` (*kapı*, Turkish for door) is a lightweight, single-binary Go reverse proxy, access control panel, and Prometheus telemetry exporter for sharing a personal or homelab OpenAI-compatible AI server (`oMLX`, `Ollama`, `vLLM`, `llama.cpp`, `LM Studio`, `SGLang`) with friends or a small team.

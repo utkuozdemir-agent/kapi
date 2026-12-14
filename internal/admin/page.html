@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>kapi</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
+<link rel="icon" type="image/png" sizes="256x256" href="/static/logo.png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <style>
 :root {
   --bg: #0d1117; --card: #161b22; --text: #e6edf3; --muted: #8b949e; --line: #30363d;
@@ -27,7 +30,6 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 sys
 main { max-width: 1180px; margin: 0 auto; padding: 14px 16px 32px; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0 12px; flex-wrap: wrap; }
 h1 { font-size: 20px; margin: 0; display: flex; align-items: center; gap: 9px; }
-.brand-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--info), var(--purple)); display: inline-block; flex: none; }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; box-shadow: 0 0 0 0 rgba(63, 185, 80, .55); animation: pulse 1.8s infinite; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(63, 185, 80, .55); } 70% { box-shadow: 0 0 0 6px rgba(63, 185, 80, 0); } 100% { box-shadow: 0 0 0 0 rgba(63, 185, 80, 0); } }
 h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; display: inline-flex; align-items: center; }
@@ -241,7 +243,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 {{define "main"}}
 <header>
   <h1>
-    <span class="brand-dot" aria-hidden="true"></span>
+    <img src="/static/logo.png" alt="" width="24" height="24">
     kapi
     {{if .UpstreamChecked}}
       {{if .UpstreamHealthy}}

@@ -91,6 +91,43 @@ func TestAdminUIAndMetricsEndpoints(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "kapi_reservation_state 2")
 }
 
+func TestAdminFaviconAssets(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "k1"}}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+
+	reg := prometheus.NewRegistry()
+	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, reg, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	html := rec.Body.String()
+	require.Contains(t, html, `rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png"`)
+	require.Contains(t, html, `rel="icon" type="image/png" sizes="256x256" href="/static/logo.png"`)
+	require.Contains(t, html, `rel="apple-touch-icon" href="/static/apple-touch-icon.png"`)
+	require.Contains(t, html, `<img src="/static/logo.png"`)
+
+	for _, path := range []string{
+		"/static/logo.png",
+		"/static/favicon-32.png",
+		"/static/apple-touch-icon.png",
+		"/apple-touch-icon.png",
+		"/favicon.ico",
+	} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, rec.Code, "path %s", path)
+		require.NotEmpty(t, rec.Body.Bytes(), "path %s", path)
+	}
+}
+
 func FuzzAdminHTTP(f *testing.F) {
 	f.Add(http.MethodGet, "/", "")
 	f.Add(http.MethodGet, "/status", "")

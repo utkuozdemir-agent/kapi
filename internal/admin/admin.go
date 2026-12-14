@@ -20,7 +20,7 @@ import (
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
-//go:embed page.html static/htmx.min.js
+//go:embed page.html static/htmx.min.js static/logo.png static/favicon-32.png static/apple-touch-icon.png
 var assets embed.FS
 
 const lazyRefreshCooldown = 30 * time.Second
@@ -125,6 +125,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /model/prune", s.handleModelPrune)
 	mux.HandleFunc("POST /models/refresh", s.handleRefreshModels)
 	mux.Handle("GET /static/", http.FileServerFS(assets))
+	mux.HandleFunc("GET /apple-touch-icon.png", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "static/apple-touch-icon.png")
+	})
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "static/favicon-32.png")
+	})
 
 	protected := http.NewCrossOriginProtection().Handler(mux)
 
