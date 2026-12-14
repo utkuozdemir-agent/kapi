@@ -48,6 +48,12 @@ func run() error {
 	flags := pflag.NewFlagSet("kapi", pflag.ContinueOnError)
 	flags.StringArrayVar(&configFiles, "config", nil, "YAML config file path (repeatable)")
 	flags.String("proxy-listen", ":8080", "Address for inference proxy listener")
+	flags.String("trusted-proxy-listen", "", "Optional address for trusted-header inference proxy listener")
+	flags.String(
+		"trusted-header",
+		"",
+		"HTTP header carrying the authenticated client identity on --trusted-proxy-listen",
+	)
 	flags.String("admin-listen", ":9090", "Address for control UI and Prometheus /metrics listener")
 	flags.String("state-file", "state.yaml", "Path to persistent runtime state file")
 
@@ -103,36 +109,60 @@ func run() error {
 	}
 	initCancel()
 
-	proxyHTTP := &http.Server{
-		Addr:              cfg.ProxyListen,
-		Handler:           proxySrv.Handler(),
-		ReadHeaderTimeout: readHeaderTimeout,
+	servers := []namedServer{
+		{
+			name: "proxy",
+			srv: &http.Server{
+				Addr:              cfg.ProxyListen,
+				Handler:           proxySrv.Handler(),
+				ReadHeaderTimeout: readHeaderTimeout,
+			},
+			logArgs: []any{"version", ver, "addr", cfg.ProxyListen, "upstream", cfg.Upstream.URL},
+		},
+		{
+			name: "admin",
+			srv: &http.Server{
+				Addr:              cfg.AdminListen,
+				Handler:           adminSrv.Handler(),
+				ReadHeaderTimeout: readHeaderTimeout,
+			},
+			logArgs: []any{"addr", cfg.AdminListen},
+		},
 	}
-	adminHTTP := &http.Server{
-		Addr:              cfg.AdminListen,
-		Handler:           adminSrv.Handler(),
-		ReadHeaderTimeout: readHeaderTimeout,
+	if cfg.TrustedProxyListen != "" {
+		servers = append(servers, namedServer{
+			name: "trusted-header proxy",
+			srv: &http.Server{
+				Addr:              cfg.TrustedProxyListen,
+				Handler:           proxySrv.TrustedHeaderHandler(),
+				ReadHeaderTimeout: readHeaderTimeout,
+			},
+			logArgs: []any{"addr", cfg.TrustedProxyListen, "header", cfg.TrustedHeader},
+		})
 	}
 
+	return serveAndShutdown(ctx, logger, servers)
+}
+
+type namedServer struct {
+	name    string
+	srv     *http.Server
+	logArgs []any
+}
+
+func serveAndShutdown(ctx context.Context, logger *slog.Logger, servers []namedServer) error {
 	g, gCtx := errgroup.WithContext(ctx)
 
-	g.Go(func() error {
-		logger.Info("starting proxy listener", "version", ver, "addr", cfg.ProxyListen, "upstream", cfg.Upstream.URL)
-		if err := proxyHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
+	for _, ns := range servers {
+		g.Go(func() error {
+			logger.Info("starting "+ns.name+" listener", ns.logArgs...)
+			if err := ns.srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return err
+			}
 
-		return nil
-	})
-
-	g.Go(func() error {
-		logger.Info("starting admin listener", "addr", cfg.AdminListen)
-		if err := adminHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-
-		return nil
-	})
+			return nil
+		})
+	}
 
 	g.Go(func() error {
 		<-gCtx.Done()
@@ -142,22 +172,16 @@ func run() error {
 		defer cancel()
 
 		var sg errgroup.Group
-		sg.Go(func() error {
-			if err := proxyHTTP.Shutdown(shutCtx); err != nil {
-				logger.Warn("proxy graceful shutdown failed, closing listener", "error", err)
-				_ = proxyHTTP.Close()
-			}
+		for _, ns := range servers {
+			sg.Go(func() error {
+				if err := ns.srv.Shutdown(shutCtx); err != nil {
+					logger.Warn(ns.name+" graceful shutdown failed, closing listener", "error", err)
+					_ = ns.srv.Close()
+				}
 
-			return nil
-		})
-		sg.Go(func() error {
-			if err := adminHTTP.Shutdown(shutCtx); err != nil {
-				logger.Warn("admin graceful shutdown failed, closing listener", "error", err)
-				_ = adminHTTP.Close()
-			}
-
-			return nil
-		})
+				return nil
+			})
+		}
 
 		return sg.Wait()
 	})

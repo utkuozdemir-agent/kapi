@@ -9,6 +9,11 @@ envFrom: []
 
 config:
   proxy_listen: ":8080"
+  # Optional trusted-header proxy listener for authenticating reverse proxies
+  # (such as Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access).
+  # Binding ":8081" in-cluster requires a NetworkPolicy restricting ingress to the proxy pod.
+  # trusted_proxy_listen: ":8081"
+  # trusted_header: "Tailscale-User-Login"
   admin_listen: ":9090"
   state_file: "/data/state.yaml"
   upstream:
@@ -27,6 +32,7 @@ persistence:
 
 service:
   proxyPort: 8080
+  trustedProxyPort: 8081
   adminPort: 9090
 
 ingress:

@@ -46,6 +46,11 @@ spec:
             - name: proxy
               containerPort: 8080
               protocol: TCP
+            {{- if .Values.config.trusted_proxy_listen }}
+            - name: trusted-proxy
+              containerPort: {{ regexFind "[0-9]+$" .Values.config.trusted_proxy_listen | default "8081" | atoi }}
+              protocol: TCP
+            {{- end }}
             - name: admin
               containerPort: 9090
               protocol: TCP

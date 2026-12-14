@@ -49,14 +49,16 @@ var idPattern = regexp.MustCompile(`^[a-z0-9]+(_[a-z0-9]+)*$`)
 
 // Config holds the full declarative configuration for kapi.
 type Config struct {
-	ProxyListen string                  `koanf:"proxy_listen"`
-	AdminListen string                  `koanf:"admin_listen"`
-	StateFile   string                  `koanf:"state_file"`
-	Upstream    UpstreamConfig          `koanf:"upstream"`
-	Policy      PolicyConfig            `koanf:"policy"`
-	UI          UIConfig                `koanf:"ui"`
-	Users       map[string]UserConfig   `koanf:"users"`
-	Clients     map[string]ClientConfig `koanf:"clients"`
+	ProxyListen        string                  `koanf:"proxy_listen"`
+	TrustedProxyListen string                  `koanf:"trusted_proxy_listen"`
+	TrustedHeader      string                  `koanf:"trusted_header"`
+	AdminListen        string                  `koanf:"admin_listen"`
+	StateFile          string                  `koanf:"state_file"`
+	Upstream           UpstreamConfig          `koanf:"upstream"`
+	Policy             PolicyConfig            `koanf:"policy"`
+	UI                 UIConfig                `koanf:"ui"`
+	Users              map[string]UserConfig   `koanf:"users"`
+	Clients            map[string]ClientConfig `koanf:"clients"`
 }
 
 // UIConfig holds optional display links shown in the admin UI header.
@@ -90,10 +92,11 @@ type UserConfig struct {
 	Role Role   `koanf:"role"`
 }
 
-// ClientConfig declares one API credential belonging to a User.
+// ClientConfig declares one authenticated caller belonging to a User.
 type ClientConfig struct {
 	User        string `koanf:"user"`
 	Key         string `koanf:"key"`
+	Identity    string `koanf:"identity"`
 	AutoReserve bool   `koanf:"auto_reserve"`
 }
 
@@ -201,6 +204,11 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 		return Config{}, fmt.Errorf("unmarshal config: %w", err)
 	}
 
+	cfg.ProxyListen = strings.TrimSpace(cfg.ProxyListen)
+	cfg.TrustedProxyListen = strings.TrimSpace(cfg.TrustedProxyListen)
+	cfg.TrustedHeader = strings.TrimSpace(cfg.TrustedHeader)
+	cfg.AdminListen = strings.TrimSpace(cfg.AdminListen)
+
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -258,6 +266,10 @@ func (c Config) Validate() error {
 
 	if c.ProxyListen == c.AdminListen {
 		return errors.New("proxy_listen and admin_listen must be distinct")
+	}
+
+	if err := c.validateTrustedHeader(); err != nil {
+		return err
 	}
 
 	if err := c.validateUpstream(); err != nil {
@@ -349,12 +361,16 @@ func (c Config) validatePolicy() error {
 }
 
 func (c Config) validateUsersAndClients() error {
-	if len(c.Users) == 0 {
-		return errors.New("at least one user must be configured")
+	if err := c.validateUsers(); err != nil {
+		return err
 	}
 
-	if len(c.Clients) == 0 {
-		return errors.New("at least one client must be configured")
+	return c.validateClients()
+}
+
+func (c Config) validateUsers() error {
+	if len(c.Users) == 0 {
+		return errors.New("at least one user must be configured")
 	}
 
 	seenNames := make(map[string]string, len(c.Users))
@@ -380,7 +396,17 @@ func (c Config) validateUsersAndClients() error {
 		}
 	}
 
+	return nil
+}
+
+func (c Config) validateClients() error {
+	if len(c.Clients) == 0 {
+		return errors.New("at least one client must be configured")
+	}
+
 	seenKeys := make(map[string]string, len(c.Clients))
+	seenIdentities := make(map[string]string, len(c.Clients))
+	trustedEnabled := strings.TrimSpace(c.TrustedProxyListen) != ""
 
 	for id, cl := range c.Clients {
 		if !idPattern.MatchString(id) {
@@ -391,18 +417,117 @@ func (c Config) validateUsersAndClients() error {
 			return fmt.Errorf("client %q references unknown user %q", id, cl.User)
 		}
 
-		if strings.TrimSpace(cl.Key) == "" {
-			return fmt.Errorf("client %q must have a non-empty key", id)
+		trimmedKey := strings.TrimSpace(cl.Key)
+		trimmedIdent := strings.TrimSpace(cl.Identity)
+
+		if trimmedKey == "" && trimmedIdent == "" {
+			return fmt.Errorf("client %q must configure at least one of key or identity", id)
 		}
 
-		if prev, exists := seenKeys[cl.Key]; exists {
-			return fmt.Errorf("client %q shares a duplicate key with %q", id, prev)
+		if trimmedKey == "" && !trustedEnabled {
+			return fmt.Errorf("client %q has no key and requires trusted_proxy_listen to be configured", id)
 		}
 
-		seenKeys[cl.Key] = id
+		if trimmedKey != "" {
+			if prev, exists := seenKeys[trimmedKey]; exists {
+				return fmt.Errorf("client %q shares a duplicate key with %q", id, prev)
+			}
+
+			seenKeys[trimmedKey] = id
+		}
+
+		if trimmedIdent != "" {
+			normIdent := strings.ToLower(trimmedIdent)
+			if prev, exists := seenIdentities[normIdent]; exists {
+				return fmt.Errorf("client %q shares a duplicate identity with %q", id, prev)
+			}
+
+			seenIdentities[normIdent] = id
+		}
 	}
 
 	return nil
+}
+
+func (c Config) validateTrustedHeader() error {
+	listen := strings.TrimSpace(c.TrustedProxyListen)
+	header := strings.TrimSpace(c.TrustedHeader)
+
+	if listen == "" && header == "" {
+		return nil
+	}
+
+	if listen == "" || header == "" {
+		return errors.New("trusted_proxy_listen and trusted_header must both be set or both be empty")
+	}
+
+	if listen == strings.TrimSpace(c.ProxyListen) {
+		return errors.New("trusted_proxy_listen and proxy_listen must be distinct")
+	}
+
+	if listen == strings.TrimSpace(c.AdminListen) {
+		return errors.New("trusted_proxy_listen and admin_listen must be distinct")
+	}
+
+	if !isValidHeaderName(header) {
+		return fmt.Errorf("trusted_header %q is not a valid HTTP header name", header)
+	}
+
+	if isDisallowedTrustedHeader(header) {
+		return fmt.Errorf("trusted_header %q is not allowed as an identity header", header)
+	}
+
+	return nil
+}
+
+func isValidHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+
+	for i := range len(name) {
+		ch := name[i]
+		if !isHTTPHeaderTchar(ch) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isHTTPHeaderTchar(ch byte) bool {
+	if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+		return true
+	}
+
+	switch ch {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	default:
+		return false
+	}
+}
+
+func isDisallowedTrustedHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "authorization",
+		"x-api-key",
+		"host",
+		"content-length",
+		"content-type",
+		"transfer-encoding",
+		"connection",
+		"keep-alive",
+		"proxy-authenticate",
+		"proxy-authorization",
+		"te",
+		"trailer",
+		"upgrade",
+		"cookie":
+		return true
+	default:
+		return false
+	}
 }
 
 // SortedUserIDs returns configured user IDs ordered with admins first, then alphabetically.

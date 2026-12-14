@@ -9,7 +9,7 @@ A person who accesses the **Upstream**, assigned the role `admin` or `member`.
 _Avoid_: owner, guest, customer, person
 
 **Client**:
-One API credential belonging to a **User**, representing a specific tool or device.
+An authenticated caller entry belonging to a **User**, representing a specific tool or device, authenticated by an API key, a trusted proxy identity header, or both.
 _Avoid_: virtual key, token, account
 
 **Upstream**:

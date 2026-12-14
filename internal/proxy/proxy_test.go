@@ -305,3 +305,229 @@ func TestProxyPanicMidStreamReleasesLeaseAndMalformedJSONReturns400(t *testing.T
 	h.ServeHTTP(&panicWriter{ResponseWriter: httptest.NewRecorder()}, req)
 	require.Equal(t, 0, eng.Snapshot().TotalActiveInFlight)
 }
+
+func TestTrustedHeaderHandlerAndStripping(t *testing.T) {
+	var seenTrustedHeader string
+	var seenCookie string
+	up := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenTrustedHeader = r.Header.Get("Tailscale-User-Login")
+		seenCookie = r.Header.Get("Cookie")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}`))
+	})
+
+	upSrv := httptest.NewServer(up)
+	t.Cleanup(upSrv.Close)
+
+	cfg := config.Default()
+	cfg.TrustedProxyListen = "127.0.0.1:8081"
+	cfg.TrustedHeader = "Tailscale-User-Login"
+	cfg.Upstream.URL = upSrv.URL
+	cfg.Upstream.APIKey = "upstream-secret"
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice", Identity: "alice@example.com"},
+		"bob_ts":    {User: "bob", Identity: "bob@example.com"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, err := proxy.New(cfg, eng, col, logger)
+	require.NoError(t, err)
+
+	trustedH := srv.TrustedHeaderHandler()
+	keyH := srv.Handler()
+
+	// 1. Identity-only client works with no Authorization header and strips trusted_header + Cookie.
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req.Header.Set("Tailscale-User-Login", "  Bob@Example.COM  ")
+	req.Header.Set("Cookie", "session=secret")
+	rec := httptest.NewRecorder()
+	trustedH.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, seenTrustedHeader)
+	require.Empty(t, seenCookie)
+
+	// 2. Dummy Bearer token is ignored on trusted listener.
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req.Header.Set("Tailscale-User-Login", "bob@example.com")
+	req.Header.Set("Authorization", "Bearer dummy-sdk-key")
+	rec = httptest.NewRecorder()
+	trustedH.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// 3. Another user's valid API key is ignored on trusted listener (header wins).
+	require.NoError(t, eng.SetModelMemberEnabled("m1", false))
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req.Header.Set("Tailscale-User-Login", "bob@example.com")
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	rec = httptest.NewRecorder()
+	trustedH.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code, "bob must not inherit alice's admin role via alice's key")
+
+	// 4. Missing, blank, multi-value, and unknown identity headers fail closed with 401 and Warn log,
+	// even when a valid API key is also sent, and never log the API key.
+	for _, tc := range []struct {
+		name   string
+		values []string
+		apiKey bool
+		reason string
+	}{
+		{name: "missing", values: nil, apiKey: true, reason: "missing_identity_header"},
+		{name: "blank", values: []string{"   "}, apiKey: true, reason: "missing_identity_header"},
+		{name: "multiple", values: []string{"bob@example.com", "alice@example.com"}, apiKey: true, reason: "multiple_identity_headers"},
+		{name: "unknown", values: []string{"mallory@example.com"}, apiKey: false, reason: "unknown_identity"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logBuf.Reset()
+			r := httptest.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				"/v1/chat/completions",
+				strings.NewReader(`{"model":"m1"}`),
+			)
+			for _, v := range tc.values {
+				r.Header.Add("Tailscale-User-Login", v)
+			}
+			if tc.apiKey {
+				r.Header.Set("Authorization", "Bearer sk-alice")
+			} else {
+				r.Header.Set("X-Api-Key", "sk-alice")
+			}
+			w := httptest.NewRecorder()
+			trustedH.ServeHTTP(w, r)
+			require.Equal(t, http.StatusUnauthorized, w.Code)
+			require.Contains(t, logBuf.String(), tc.reason)
+			require.NotContains(t, logBuf.String(), "sk-alice")
+		})
+	}
+
+	// 5. Cross-origin browser POST is rejected with 403 OpenAI error.
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req.Header.Set("Tailscale-User-Login", "alice@example.com")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	trustedH.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Contains(t, rec.Body.String(), "cross-origin browser requests are not allowed")
+
+	// 6. Normal key listener ignores Tailscale-User-Login and never matches empty-key clients.
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req.Header.Set("Tailscale-User-Login", "alice@example.com")
+	rec = httptest.NewRecorder()
+	keyH.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	// 7. Normal key listener also strips configured trusted_header and Cookie before calling upstream.
+	seenTrustedHeader = "dirty"
+	seenCookie = "dirty"
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	req.Header.Set("Tailscale-User-Login", "spoofed@example.com")
+	req.Header.Set("Cookie", "sid=123")
+	rec = httptest.NewRecorder()
+	keyH.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, seenTrustedHeader)
+	require.Empty(t, seenCookie)
+}
+
+func FuzzTrustedHeaderProxyHTTP(f *testing.F) {
+	f.Add("POST", "/v1/chat/completions", "alice@example.com", "", "", `{"model":"m1"}`)
+	f.Add("POST", "/v1/chat/completions", "alice@example.com", "bob@example.com", "cross-site", `{"model":"m1"}`)
+	f.Add("GET", "/v1/models", "unknown@example.com", "", "", "")
+
+	up := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+	})
+
+	upSrv := httptest.NewServer(up)
+	defer upSrv.Close()
+
+	cfg := config.Default()
+	cfg.TrustedProxyListen = "127.0.0.1:8081"
+	cfg.TrustedHeader = "Tailscale-User-Login"
+	cfg.Upstream.URL = upSrv.URL
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_ts": {User: "alice", Identity: "alice@example.com"}}
+	eng, _ := policy.New(cfg, "", time.Now)
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, _ := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	h := srv.TrustedHeaderHandler()
+
+	f.Fuzz(func(_ *testing.T, method, path, ident1, ident2, secFetchSite, body string) {
+		if method == "" || !strings.HasPrefix(path, "/") {
+			return
+		}
+
+		req, err := http.NewRequestWithContext(
+			context.Background(),
+			method,
+			"http://example.com"+path,
+			strings.NewReader(body),
+		)
+		if err != nil {
+			return
+		}
+
+		if ident1 != "" {
+			req.Header.Add("Tailscale-User-Login", ident1)
+		}
+		if ident2 != "" {
+			req.Header.Add("Tailscale-User-Login", ident2)
+		}
+		if secFetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", secFetchSite)
+		}
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code == http.StatusInternalServerError {
+			panic("unexpected 500 in trusted header fuzz")
+		}
+		if ident1 != "" && ident2 != "" && rec.Code == http.StatusOK && path != "/healthz" {
+			panic("duplicate identity header was accepted")
+		}
+	})
+}

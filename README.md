@@ -48,6 +48,20 @@ export KAPI_CLIENTS__BOB_DEFAULT__KEY="client-secret-bob"
 kapi --config config.yaml --state-file state.yaml
 ```
 
+### Optional Trusted-Header Authentication
+
+Behind an authenticating reverse proxy (Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access), enable a separate trusted-header listener so callers need no API key. Bind it to loopback on a single host, or isolate it with a Kubernetes `NetworkPolicy` so only the trusted proxy can reach it:
+
+```yaml
+trusted_proxy_listen: "127.0.0.1:8081"
+trusted_header: "Tailscale-User-Login"
+
+clients:
+  bob_default:
+    user: bob
+    identity: bob@example.com
+```
+
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md): Canonical domain vocabulary.

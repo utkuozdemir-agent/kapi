@@ -1,6 +1,9 @@
 kapi has been deployed.
 
 Proxy Service: {{ include "kapi.fullname" . }}:{{ .Values.service.proxyPort }}
+{{- if .Values.config.trusted_proxy_listen }}
+Trusted-Header Proxy Service: {{ include "kapi.fullname" . }}-trusted:{{ .Values.service.trustedProxyPort | default 8081 }} (restrict ingress to your auth proxy pod with a NetworkPolicy)
+{{- end }}
 Admin & Metrics Service: {{ include "kapi.fullname" . }}-admin:{{ .Values.service.adminPort }}
 
 Pass client API keys and upstream credentials via envFrom (for example KAPI_UPSTREAM__API_KEY and KAPI_CLIENTS__<id>__KEY).

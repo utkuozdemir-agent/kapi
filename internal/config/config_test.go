@@ -156,10 +156,285 @@ clients:
 	}
 }
 
+func TestLoadTrustedHeaderConfig(t *testing.T) {
+	t.Run("valid yaml with key, identity, and dual clients", func(t *testing.T) {
+		raw := `
+trusted_proxy_listen: "127.0.0.1:8081"
+trusted_header: "Tailscale-User-Login"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+  bob:
+    name: Bob
+    role: member
+clients:
+  alice_cli:
+    user: alice
+    key: sk-alice
+    identity: alice@example.com
+  bob_ts:
+    user: bob
+    identity: bob@example.com
+  bob_key:
+    user: bob
+    key: sk-bob
+`
+		cfg, err := config.LoadBytes([]byte(raw))
+		require.NoError(t, err)
+		require.Equal(t, "127.0.0.1:8081", cfg.TrustedProxyListen)
+		require.Equal(t, "Tailscale-User-Login", cfg.TrustedHeader)
+		require.Equal(t, "bob@example.com", cfg.Clients["bob_ts"].Identity)
+	})
+
+	t.Run("whitespace-only trusted listen is normalized to empty", func(t *testing.T) {
+		raw := `
+trusted_proxy_listen: "   "
+trusted_header: "   "
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  alice_cli:
+    user: alice
+    key: sk-alice
+`
+		cfg, err := config.LoadBytes([]byte(raw))
+		require.NoError(t, err)
+		require.Empty(t, cfg.TrustedProxyListen)
+		require.Empty(t, cfg.TrustedHeader)
+	})
+
+	t.Run("cli flags and env vars", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(`
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  alice_cli:
+    user: alice
+`), 0o600))
+
+		t.Setenv("KAPI_CLIENTS__ALICE_CLI__IDENTITY", "alice@example.com")
+
+		flags := pflag.NewFlagSet("kapi", pflag.ContinueOnError)
+		flags.String("trusted-proxy-listen", "", "")
+		flags.String("trusted-header", "", "")
+		require.NoError(t, flags.Parse([]string{
+			"--trusted-proxy-listen=127.0.0.1:8081",
+			"--trusted-header=Tailscale-User-Login",
+		}))
+
+		cfg, err := config.Load([]string{cfgPath}, flags)
+		require.NoError(t, err)
+		require.Equal(t, "127.0.0.1:8081", cfg.TrustedProxyListen)
+		require.Equal(t, "Tailscale-User-Login", cfg.TrustedHeader)
+		require.Equal(t, "alice@example.com", cfg.Clients["alice_cli"].Identity)
+	})
+
+	invalidCases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "listen without header",
+			yaml: `
+trusted_proxy_listen: "127.0.0.1:8081"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    key: k1
+`,
+		},
+		{
+			name: "header without listen",
+			yaml: `
+trusted_header: "Tailscale-User-Login"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    key: k1
+`,
+		},
+		{
+			name: "trusted listen matches proxy listen",
+			yaml: `
+proxy_listen: ":8080"
+trusted_proxy_listen: ":8080"
+trusted_header: "Tailscale-User-Login"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    key: k1
+`,
+		},
+		{
+			name: "trusted listen matches admin listen",
+			yaml: `
+admin_listen: ":9090"
+trusted_proxy_listen: ":9090"
+trusted_header: "Tailscale-User-Login"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    key: k1
+`,
+		},
+		{
+			name: "invalid header name with space",
+			yaml: `
+trusted_proxy_listen: ":8081"
+trusted_header: "Bad Header"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    key: k1
+`,
+		},
+		{
+			name: "disallowed header Authorization",
+			yaml: `
+trusted_proxy_listen: ":8081"
+trusted_header: "Authorization"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    key: k1
+`,
+		},
+		{
+			name: "disallowed header Cookie",
+			yaml: `
+trusted_proxy_listen: ":8081"
+trusted_header: "Cookie"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    key: k1
+`,
+		},
+		{
+			name: "identity-only client without trusted listener",
+			yaml: `
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    identity: alice@example.com
+`,
+		},
+		{
+			name: "client with neither key nor identity",
+			yaml: `
+trusted_proxy_listen: ":8081"
+trusted_header: "Tailscale-User-Login"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+`,
+		},
+		{
+			name: "duplicate identity case-insensitive",
+			yaml: `
+trusted_proxy_listen: ":8081"
+trusted_header: "Tailscale-User-Login"
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  c1:
+    user: alice
+    identity: Alice@Example.com
+  c2:
+    user: alice
+    identity: alice@example.com
+`,
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadBytes([]byte(tc.yaml))
+			require.Error(t, err)
+		})
+	}
+}
+
 func FuzzLoadBytes(f *testing.F) {
 	f.Add(
 		[]byte(
 			"upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n",
+		),
+	)
+	f.Add(
+		[]byte(
+			"trusted_proxy_listen: \"127.0.0.1:8081\"\ntrusted_header: \"Tailscale-User-Login\"\nupstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    identity: a@example.com\n",
 		),
 	)
 	f.Add([]byte("not: [valid: yaml"))

@@ -419,6 +419,105 @@ func doAdminPost(t *testing.T, target string, form url.Values) {
 	}
 }
 
+func TestEndToEndTrustedHeaderListener(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"m-alpha"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+	}))
+	t.Cleanup(up.Close)
+
+	cfg := config.Default()
+	cfg.TrustedProxyListen = "127.0.0.1:8081"
+	cfg.TrustedHeader = "Tailscale-User-Login"
+	cfg.Upstream.URL = up.URL
+	cfg.Users = map[string]config.UserConfig{
+		"admin": {Name: "Admin", Role: config.RoleAdmin},
+		"carol": {Name: "Carol", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"admin_cli": {User: "admin", Key: "k-admin"},
+		"carol_ts":  {User: "carol", Identity: "carol@example.com"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	if err != nil {
+		t.Fatalf("policy.New: %v", err)
+	}
+	reg := prometheus.NewRegistry()
+	col := metrics.New(eng, reg)
+	proxySrv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
+	adminSrv, err := admin.New(eng, proxySrv, reg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("admin.New: %v", err)
+	}
+	if _, err := proxySrv.RefreshModels(context.Background()); err != nil {
+		t.Fatalf("RefreshModels: %v", err)
+	}
+	if err := eng.SetModelMemberEnabled("m-alpha", true); err != nil {
+		t.Fatalf("SetModelMemberEnabled: %v", err)
+	}
+
+	trustedTS := httptest.NewServer(proxySrv.TrustedHeaderHandler())
+	t.Cleanup(trustedTS.Close)
+	adminTS := httptest.NewServer(adminSrv.Handler())
+	t.Cleanup(adminTS.Close)
+
+	// Carol succeeds via trusted header without any API key.
+	req, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodPost,
+		trustedTS.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"m-alpha"}`),
+	)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Tailscale-User-Login", "carol@example.com")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("trusted post: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("carol trusted status = %d, want 200", resp.StatusCode)
+	}
+
+	// Admin reserves via admin UI; Carol is then denied with 503 on the trusted listener.
+	doAdminPost(t, adminTS.URL+"/reserve", url.Values{"user": {"admin"}, "duration": {"2h"}})
+	req2, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodPost,
+		trustedTS.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"m-alpha"}`),
+	)
+	if err != nil {
+		t.Fatalf("new request 2: %v", err)
+	}
+	req2.Header.Set("Tailscale-User-Login", "carol@example.com")
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("trusted post 2: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("carol during reservation status = %d, want 503", resp2.StatusCode)
+	}
+
+	metricsText := doGetText(t, adminTS.URL+"/metrics")
+	if !strings.Contains(metricsText, `client="carol_ts"`) || !strings.Contains(metricsText, `user="Carol"`) {
+		t.Fatalf("expected carol_ts / Carol metrics in /metrics output")
+	}
+}
+
 func doGetText(t *testing.T, target string) string {
 	t.Helper()
 

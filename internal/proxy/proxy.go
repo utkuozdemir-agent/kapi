@@ -37,15 +37,18 @@ type clientEntry struct {
 	autoReserve bool
 }
 
-// Server is the OpenAI-compatible inference reverse proxy served on --proxy-listen.
+// Server is the OpenAI-compatible inference reverse proxy served on --proxy-listen
+// and optionally on --trusted-proxy-listen.
 type Server struct {
-	cfg         config.Config
-	upstreamURL *url.URL
-	httpClient  *http.Client
-	engine      *policy.Engine
-	metrics     *metrics.Collector
-	logger      *slog.Logger
-	clients     []clientEntry
+	cfg           config.Config
+	upstreamURL   *url.URL
+	httpClient    *http.Client
+	engine        *policy.Engine
+	metrics       *metrics.Collector
+	logger        *slog.Logger
+	clients       []clientEntry
+	trustedHeader string
+	identities    map[string]clientEntry
 }
 
 // New creates a proxy Server.
@@ -73,16 +76,27 @@ func New(
 	transport.ResponseHeaderTimeout = cfg.Upstream.HeaderTimeout
 
 	entries := make([]clientEntry, 0, len(cfg.Clients))
+	identities := make(map[string]clientEntry, len(cfg.Clients))
 	for cid, cl := range cfg.Clients {
 		usr := cfg.Users[cl.User]
-		entries = append(entries, clientEntry{
+		normIdent := strings.ToLower(strings.TrimSpace(cl.Identity))
+		entry := clientEntry{
 			id:          cid,
 			userID:      cl.User,
 			userName:    usr.Name,
 			role:        usr.Role,
-			key:         []byte(cl.Key),
+			key:         []byte(strings.TrimSpace(cl.Key)),
 			autoReserve: cl.AutoReserve,
-		})
+		}
+		entries = append(entries, entry)
+		if normIdent != "" {
+			identities[normIdent] = entry
+		}
+	}
+
+	var trustedHeader string
+	if h := strings.TrimSpace(cfg.TrustedHeader); h != "" {
+		trustedHeader = http.CanonicalHeaderKey(h)
 	}
 
 	return &Server{
@@ -92,10 +106,12 @@ func New(
 			Transport: transport,
 			Timeout:   0, // Never cap long streaming responses; per-chunk write deadlines apply.
 		},
-		engine:  engine,
-		metrics: col,
-		logger:  logger,
-		clients: entries,
+		engine:        engine,
+		metrics:       col,
+		logger:        logger,
+		clients:       entries,
+		trustedHeader: trustedHeader,
+		identities:    identities,
 	}, nil
 }
 
@@ -122,6 +138,28 @@ func (w *statusTrackWriter) Unwrap() http.ResponseWriter {
 
 // Handler returns the HTTP handler for --proxy-listen with panic recovery.
 func (s *Server) Handler() http.Handler {
+	return s.wrapPanicRecovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.serveHTTP(w, r, s.authenticateKeyRequest)
+	}))
+}
+
+// TrustedHeaderHandler returns the HTTP handler for --trusted-proxy-listen.
+// It authenticates strictly via the configured trusted identity header (ignoring
+// API keys), blocks cross-origin browser requests, and recovers panics.
+func (s *Server) TrustedHeaderHandler() http.Handler {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.serveHTTP(w, r, s.authenticateHeaderRequest)
+	})
+
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeOpenAIError(w, http.StatusForbidden, "forbidden", "cross-origin browser requests are not allowed", false)
+	}))
+
+	return s.wrapPanicRecovery(cop.Handler(inner))
+}
+
+func (s *Server) wrapPanicRecovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tw := &statusTrackWriter{ResponseWriter: w}
 		defer func() {
@@ -149,11 +187,13 @@ func (s *Server) Handler() http.Handler {
 			}
 		}()
 
-		s.serveHTTP(tw, r)
+		next.ServeHTTP(tw, r)
 	})
 }
 
-func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+type authFunc func(w http.ResponseWriter, r *http.Request) (clientEntry, bool)
+
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, auth authFunc) {
 	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
@@ -178,10 +218,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cl, ok := s.authenticate(r)
+	cl, ok := auth(w, r)
 	if !ok {
-		writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or missing API key", false)
-
 		return
 	}
 
@@ -192,6 +230,35 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.handleInference(w, r, cl, usage.Endpoint(canonicalPath))
+}
+
+func (s *Server) authenticateKeyRequest(w http.ResponseWriter, r *http.Request) (clientEntry, bool) {
+	cl, ok := s.authenticate(r)
+	if !ok {
+		writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or missing API key", false)
+
+		return clientEntry{}, false
+	}
+
+	return cl, true
+}
+
+func (s *Server) authenticateHeaderRequest(w http.ResponseWriter, r *http.Request) (clientEntry, bool) {
+	cl, reason, received, ok := s.authenticateHeader(r)
+	if !ok {
+		s.logger.Warn("rejected trusted-header proxy request",
+			"reason", reason,
+			"header", s.trustedHeader,
+			"identity", received,
+			"method", r.Method,
+			"path", r.URL.Path,
+		)
+		writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or missing credentials", false)
+
+		return clientEntry{}, false
+	}
+
+	return cl, true
 }
 
 func isAllowedRoute(method, path string) bool {
@@ -222,12 +289,43 @@ func (s *Server) authenticate(r *http.Request) (clientEntry, bool) {
 	}
 
 	for _, cl := range s.clients {
+		if len(cl.key) == 0 {
+			continue
+		}
+
 		if subtle.ConstantTimeCompare(rawKey, cl.key) == 1 {
 			return cl, true
 		}
 	}
 
 	return clientEntry{}, false
+}
+
+func (s *Server) authenticateHeader(r *http.Request) (clientEntry, string, string, bool) {
+	if s.trustedHeader == "" {
+		return clientEntry{}, "missing_identity_header", "", false
+	}
+
+	vals := r.Header.Values(s.trustedHeader)
+	if len(vals) == 0 {
+		return clientEntry{}, "missing_identity_header", "", false
+	}
+
+	if len(vals) > 1 {
+		return clientEntry{}, "multiple_identity_headers", "", false
+	}
+
+	raw := strings.TrimSpace(vals[0])
+	if raw == "" {
+		return clientEntry{}, "missing_identity_header", "", false
+	}
+
+	cl, ok := s.identities[strings.ToLower(raw)]
+	if !ok {
+		return clientEntry{}, "unknown_identity", raw, false
+	}
+
+	return cl, "", "", true
 }
 
 func extractKey(r *http.Request) []byte {
@@ -689,6 +787,10 @@ func (s *Server) doUpstream(
 	copyHeaders(req.Header, in.Header)
 	req.Header.Del("Authorization")
 	req.Header.Del("X-Api-Key")
+	req.Header.Del("Cookie")
+	if s.trustedHeader != "" {
+		req.Header.Del(s.trustedHeader)
+	}
 	req.Header.Del("Content-Length")
 	req.Header.Del("Accept-Encoding")
 

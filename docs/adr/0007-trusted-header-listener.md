@@ -1,0 +1,14 @@
+# Optional Trusted-Header Proxy Listener
+
+`kapi` supports an optional second inference listener (`--trusted-proxy-listen`, paired with `--trusted-header`) for deployments behind an authenticating reverse proxy such as Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access. The trusted listener is strictly header-only: it resolves the configured identity header to a **Client** and ignores `Authorization` and `X-Api-Key` completely, while `--proxy-listen` remains strictly API-key authenticated and ignores identity headers. The trusted listener rejects cross-origin browser `POST` requests using `http.NewCrossOriginProtection()`.
+
+## Considered Options
+
+- **Trusting identity headers on `--proxy-listen` (`:8080`) with reverse-proxy stripping:** Rejected because in Kubernetes clusters, in-cluster callers and ingress proxies share the same dynamic pod CIDR, so any misconfigured proxy or direct caller to `:8080` could spoof identity headers. A dedicated port lets a `NetworkPolicy` (or `127.0.0.1` binding on a single host) enforce the trust boundary fail-closed.
+- **Mixing API-key and identity-header precedence on the trusted listener:** Rejected because placeholder API keys sent by OpenAI SDKs, cross-user key mismatches, and partial revocations create complex precedence rules. Keeping the trusted listener strictly header-only eliminates precedence logic while letting existing clients continue sending whatever key header their SDK requires.
+- **Embedding `tsnet` directly in `kapi`:** Rejected because it ties `kapi` to Tailscale, enlarges the binary and state surface, and prevents sharing a single Tailscale gateway node across multiple services.
+
+## Consequences
+
+- Callers that need keyless reverse-proxy auth connect to the trusted listener, isolated by a `NetworkPolicy` in Kubernetes or `127.0.0.1` binding on a single host.
+- Outbound upstream requests strip the configured trusted header and `Cookie` on both listeners so proxy credentials never leak upstream.
