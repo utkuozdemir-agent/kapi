@@ -470,3 +470,28 @@ func TestConfigurableActivityBufferSize(t *testing.T) {
 	snap := eng.Snapshot()
 	require.Len(t, snap.RecentActivity, 5)
 }
+
+func TestStatusForUserIncludesModelInfoForAllowedModelsOnly(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 45, 0, 0, time.UTC)
+	overall := 84
+	cfg := testConfig()
+	cfg.Models = map[string]config.ModelConfig{
+		"m1": {URL: "https://example.com/m1", Tags: []string{"fast"}, Scores: config.ModelScores{Overall: &overall}},
+		"m2": {URL: "https://example.com/m2", Tags: []string{"admin-only"}},
+	}
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1", "m2"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	bobSt := eng.StatusForUser("bob", "bob_cli")
+	require.Equal(t, []string{"m1"}, bobSt.Models)
+	require.Contains(t, bobSt.ModelInfo, "m1")
+	require.NotContains(t, bobSt.ModelInfo, "m2")
+	require.Equal(t, 84, *bobSt.ModelInfo["m1"].Scores.Overall)
+
+	aliceSt := eng.StatusForUser("alice", "alice_cli")
+	require.Contains(t, aliceSt.ModelInfo, "m1")
+	require.Contains(t, aliceSt.ModelInfo, "m2")
+}

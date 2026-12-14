@@ -205,18 +205,26 @@ type UserSnapshot struct {
 	SessionTokens       int64
 }
 
+// ModelInfo holds optional display metadata for a model returned by GET /v1/kapi/status.
+type ModelInfo struct {
+	URL    string              `json:"url,omitempty"`
+	Tags   []string            `json:"tags,omitempty"`
+	Scores *config.ModelScores `json:"scores,omitempty"`
+}
+
 // UserStatus is the self-serve availability view returned by GET /v1/kapi/status.
 type UserStatus struct {
-	User        string   `json:"user"`
-	Client      string   `json:"client"`
-	Role        string   `json:"role"`
-	Status      string   `json:"status"`
-	Available   bool     `json:"available"`
-	Holder      string   `json:"holder,omitempty"`
-	Reason      string   `json:"reason,omitempty"`
-	AvailableAt *string  `json:"available_at,omitempty"`
-	Indefinite  bool     `json:"indefinite,omitempty"`
-	Models      []string `json:"models"`
+	User        string               `json:"user"`
+	Client      string               `json:"client"`
+	Role        string               `json:"role"`
+	Status      string               `json:"status"`
+	Available   bool                 `json:"available"`
+	Holder      string               `json:"holder,omitempty"`
+	Reason      string               `json:"reason,omitempty"`
+	AvailableAt *string              `json:"available_at,omitempty"`
+	Indefinite  bool                 `json:"indefinite,omitempty"`
+	Models      []string             `json:"models"`
+	ModelInfo   map[string]ModelInfo `json:"model_info,omitempty"`
 }
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
@@ -1687,6 +1695,24 @@ func (e *Engine) userAccessStateLocked(uid string, snap Snapshot, now time.Time)
 	return AccessAllowed
 }
 
+func buildModelInfo(mc config.ModelConfig) (ModelInfo, bool) {
+	if mc.URL == "" && len(mc.Tags) == 0 && !mc.Scores.HasAny() {
+		return ModelInfo{}, false
+	}
+
+	mi := ModelInfo{URL: mc.URL}
+	if len(mc.Tags) > 0 {
+		mi.Tags = slices.Clone(mc.Tags)
+	}
+
+	if mc.Scores.HasAny() {
+		sc := mc.Scores
+		mi.Scores = &sc
+	}
+
+	return mi, true
+}
+
 // StatusForUser returns the caller's own effective availability and allowed models.
 func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 	e.mu.Lock()
@@ -1702,17 +1728,28 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 	availUnix := e.earliestAvailableLocked(userID, now)
 
 	models := make([]string, 0, len(e.discoveredModels))
+	var modelInfo map[string]ModelInfo
 	for _, m := range e.discoveredModels {
-		if u.Role == config.RoleAdmin || e.isModelEnabledForMemberLocked(m) {
-			models = append(models, m)
+		if u.Role != config.RoleAdmin && !e.isModelEnabledForMemberLocked(m) {
+			continue
+		}
+
+		models = append(models, m)
+		if mi, ok := buildModelInfo(e.cfg.Models[m]); ok {
+			if modelInfo == nil {
+				modelInfo = make(map[string]ModelInfo)
+			}
+
+			modelInfo[m] = mi
 		}
 	}
 
 	out := UserStatus{
-		User:   u.Name,
-		Client: clientID,
-		Role:   string(u.Role),
-		Models: models,
+		User:      u.Name,
+		Client:    clientID,
+		Role:      string(u.Role),
+		Models:    models,
+		ModelInfo: modelInfo,
 	}
 
 	if e.state.Maintenance {

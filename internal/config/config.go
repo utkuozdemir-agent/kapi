@@ -66,9 +66,24 @@ type Config struct {
 	Models             map[string]ModelConfig  `koanf:"models"`
 }
 
+// ModelScores holds optional 0-100 capability and benchmark scores for display.
+type ModelScores struct {
+	Overall *int   `json:"overall,omitempty" koanf:"overall"`
+	Coding  *int   `json:"coding,omitempty"  koanf:"coding"`
+	General *int   `json:"general,omitempty" koanf:"general"`
+	Source  string `json:"source,omitempty"  koanf:"source"`
+}
+
+// HasAny reports whether at least one numeric score is configured.
+func (s ModelScores) HasAny() bool {
+	return s.Overall != nil || s.Coding != nil || s.General != nil
+}
+
 // ModelConfig holds optional per-model display metadata.
 type ModelConfig struct {
-	URL string `koanf:"url"`
+	URL    string      `koanf:"url"`
+	Tags   []string    `koanf:"tags"`
+	Scores ModelScores `koanf:"scores"`
 }
 
 // UIConfig holds optional display links shown in the admin UI header.
@@ -337,6 +352,13 @@ func (c Config) validateUI() error {
 	return nil
 }
 
+const (
+	maxModelTags   = 6
+	maxModelTagLen = 24
+	maxScoreSource = 60
+	maxModelScore  = 100
+)
+
 func (c Config) validateModels() error {
 	for id, mc := range c.Models {
 		if strings.TrimSpace(id) == "" {
@@ -346,6 +368,57 @@ func (c Config) validateModels() error {
 		if err := validateOptionalHTTPURL(fmt.Sprintf("models.%s.url", id), mc.URL); err != nil {
 			return err
 		}
+
+		if err := validateModelMetadata(id, mc); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func validateModelMetadata(id string, mc ModelConfig) error {
+	if err := validateOptionalScore(fmt.Sprintf("models.%s.scores.overall", id), mc.Scores.Overall); err != nil {
+		return err
+	}
+
+	if err := validateOptionalScore(fmt.Sprintf("models.%s.scores.coding", id), mc.Scores.Coding); err != nil {
+		return err
+	}
+
+	if err := validateOptionalScore(fmt.Sprintf("models.%s.scores.general", id), mc.Scores.General); err != nil {
+		return err
+	}
+
+	if len([]rune(strings.TrimSpace(mc.Scores.Source))) > maxScoreSource {
+		return fmt.Errorf("models.%s.scores.source must be at most %d characters", id, maxScoreSource)
+	}
+
+	if len(mc.Tags) > maxModelTags {
+		return fmt.Errorf("models.%s.tags must have at most %d entries", id, maxModelTags)
+	}
+
+	for i, raw := range mc.Tags {
+		tag := strings.TrimSpace(raw)
+		if tag == "" {
+			return fmt.Errorf("models.%s.tags[%d] must not be empty", id, i)
+		}
+
+		if len([]rune(tag)) > maxModelTagLen {
+			return fmt.Errorf("models.%s.tags[%d] must be at most %d characters", id, i, maxModelTagLen)
+		}
+	}
+
+	return nil
+}
+
+func validateOptionalScore(field string, v *int) error {
+	if v == nil {
+		return nil
+	}
+
+	if *v < 0 || *v > maxModelScore {
+		return fmt.Errorf("%s must be between 0 and %d", field, maxModelScore)
 	}
 
 	return nil

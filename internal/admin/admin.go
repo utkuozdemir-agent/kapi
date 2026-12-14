@@ -22,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
@@ -51,6 +52,7 @@ type Meta struct {
 	ProxyURL         string
 	ModelURLTemplate string
 	ModelURLs        map[string]string
+	Models           map[string]config.ModelConfig
 }
 
 // Server serves the loginless control UI, Prometheus /metrics, and /healthz on --admin-listen.
@@ -218,6 +220,17 @@ type modelView struct {
 	Enabled      bool
 	LastUsedUnix int64
 	LastUsedText string
+	HasOverall   bool
+	OverallScore int
+	OverallTone  string
+	HasCoding    bool
+	CodingScore  int
+	CodingTone   string
+	HasGeneral   bool
+	GeneralScore int
+	GeneralTone  string
+	ScoreTooltip string
+	Tags         []string
 }
 
 type activeReqView struct {
@@ -354,7 +367,7 @@ func (s *Server) buildView(f flash, activityFilter string, activityLimit int, is
 	data.BannerDetail = formatBannerDetail(snap, cooldownStr)
 	data.ActiveRequests = buildActiveReqViews(snap)
 	data.Users = buildUserViews(snap)
-	data.Models = buildModelViews(snap, s.meta.ModelURLs, s.meta.ModelURLTemplate)
+	data.Models = buildModelViews(snap, s.meta.Models, s.meta.ModelURLs, s.meta.ModelURLTemplate)
 	data.ShowUserFilter = len(data.Users) >= filterShowThreshold
 	data.ShowModelFilter = len(data.Models) >= filterShowThreshold
 	data.Activity, data.TotalActivityCount, data.DeniedActivityCount, data.ActivityFilteredCount = buildActivityViews(
@@ -572,14 +585,130 @@ func resolveModelURL(id string, explicit map[string]string, tmpl string) string 
 	return ""
 }
 
-func buildModelViews(snap policy.Snapshot, explicit map[string]string, tmpl string) []modelView {
+func scoreTone(score int) string {
+	switch {
+	case score >= 80:
+		return "ok"
+	case score >= 65:
+		return "info"
+	case score >= 50:
+		return "warn"
+	default:
+		return "muted"
+	}
+}
+
+func buildScoreTooltip(sc config.ModelScores, rank, scoredTotal int) string {
+	var parts []string
+	if sc.Overall != nil {
+		parts = append(parts, fmt.Sprintf("Overall %d/100", *sc.Overall))
+	}
+
+	if sc.Coding != nil {
+		parts = append(parts, fmt.Sprintf("Coding %d/100", *sc.Coding))
+	}
+
+	if sc.General != nil {
+		parts = append(parts, fmt.Sprintf("General %d/100", *sc.General))
+	}
+
+	if rank > 0 && scoredTotal >= 2 {
+		parts = append(parts, fmt.Sprintf("Rank #%d of %d served models", rank, scoredTotal))
+	}
+
+	if src := strings.TrimSpace(sc.Source); src != "" {
+		parts = append(parts, "Source: "+src)
+	}
+
+	return strings.Join(parts, " · ")
+}
+
+func computeOverallRanks(discovered []string, models map[string]config.ModelConfig) (map[string]int, int) {
+	if len(models) == 0 {
+		return nil, 0
+	}
+
+	var scored []struct {
+		id    string
+		score int
+	}
+	for _, m := range discovered {
+		if mc, ok := models[m]; ok && mc.Scores.Overall != nil {
+			scored = append(scored, struct {
+				id    string
+				score int
+			}{id: m, score: *mc.Scores.Overall})
+		}
+	}
+
+	if len(scored) < 2 {
+		return nil, len(scored)
+	}
+
+	ranks := make(map[string]int, len(scored))
+	for _, cur := range scored {
+		rank := 1
+		for _, other := range scored {
+			if other.score > cur.score {
+				rank++
+			}
+		}
+
+		ranks[cur.id] = rank
+	}
+
+	return ranks, len(scored)
+}
+
+func buildModelViews(
+	snap policy.Snapshot,
+	models map[string]config.ModelConfig,
+	explicitURLs map[string]string,
+	tmpl string,
+) []modelView {
+	ranks, scoredTotal := computeOverallRanks(snap.DiscoveredModels, models)
+
 	out := make([]modelView, 0, len(snap.DiscoveredModels))
 	for _, m := range snap.DiscoveredModels {
+		mc := models[m]
+		explicit := mc.URL
+		if explicit == "" && explicitURLs != nil {
+			explicit = explicitURLs[m]
+		}
+
+		var urlMap map[string]string
+		if explicit != "" {
+			urlMap = map[string]string{m: explicit}
+		}
+
 		mv := modelView{
 			ID:      m,
-			URL:     resolveModelURL(m, explicit, tmpl),
+			URL:     resolveModelURL(m, urlMap, tmpl),
 			Enabled: snap.ModelMemberEnabled[m],
+			Tags:    mc.Tags,
 		}
+		if mc.Scores.Overall != nil {
+			mv.HasOverall = true
+			mv.OverallScore = *mc.Scores.Overall
+			mv.OverallTone = scoreTone(*mc.Scores.Overall)
+		}
+
+		if mc.Scores.Coding != nil {
+			mv.HasCoding = true
+			mv.CodingScore = *mc.Scores.Coding
+			mv.CodingTone = scoreTone(*mc.Scores.Coding)
+		}
+
+		if mc.Scores.General != nil {
+			mv.HasGeneral = true
+			mv.GeneralScore = *mc.Scores.General
+			mv.GeneralTone = scoreTone(*mc.Scores.General)
+		}
+
+		if mc.Scores.HasAny() {
+			mv.ScoreTooltip = buildScoreTooltip(mc.Scores, ranks[m], scoredTotal)
+		}
+
 		if t, ok := snap.ModelLastUsed[m]; ok && !t.IsZero() {
 			mv.LastUsedUnix = t.Unix()
 			mv.LastUsedText = formatAge(t, snap.Now)

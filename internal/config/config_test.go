@@ -482,6 +482,35 @@ func TestActivityBufferSizeValidation(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestModelScoresAndTagsValidation(t *testing.T) {
+	base := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n"
+	valid := base + `models:
+  m1:
+    url: https://huggingface.co/org/m1
+    tags: ["coding", "128k"]
+    scores:
+      overall: 84
+      coding: 88
+      general: 80
+      source: Artificial Analysis
+`
+	cfg, err := config.LoadBytes([]byte(valid))
+	require.NoError(t, err)
+	require.Equal(t, []string{"coding", "128k"}, cfg.Models["m1"].Tags)
+	require.NotNil(t, cfg.Models["m1"].Scores.Overall)
+	require.Equal(t, 84, *cfg.Models["m1"].Scores.Overall)
+
+	// Out-of-range score rejected.
+	_, err = config.LoadBytes([]byte(base + "models:\n  m1:\n    scores:\n      overall: 101\n"))
+	require.Error(t, err)
+	_, err = config.LoadBytes([]byte(base + "models:\n  m1:\n    scores:\n      coding: -1\n"))
+	require.Error(t, err)
+
+	// Too many tags rejected.
+	_, err = config.LoadBytes([]byte(base + "models:\n  m1:\n    tags: [a, b, c, d, e, f, g]\n"))
+	require.Error(t, err)
+}
+
 func FuzzLoadBytes(f *testing.F) {
 	f.Add(
 		[]byte(
@@ -494,6 +523,11 @@ func FuzzLoadBytes(f *testing.F) {
 		),
 	)
 	f.Add([]byte("not: [valid: yaml"))
+	f.Add(
+		[]byte(
+			"upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\nmodels:\n  m1:\n    tags: [fast]\n    scores:\n      overall: 80\n",
+		),
+	)
 	f.Add([]byte(""))
 
 	f.Fuzz(func(_ *testing.T, data []byte) {

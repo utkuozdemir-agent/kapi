@@ -357,6 +357,51 @@ func TestAdminCollapsibleSectionsSearchAndPagination(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "Show more (showing 20 of 25)")
 }
 
+func TestAdminModelScoreBadgesAndTags(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"c1": {User: "alice", Key: "sk-1"}}
+
+	s88, s90, s68 := 88, 90, 68
+	cfg.Models = map[string]config.ModelConfig{
+		"m-top": {
+			Tags:   []string{"reasoning"},
+			Scores: config.ModelScores{Overall: &s88, Coding: &s90, Source: "LiveBench"},
+		},
+		"m-fast": {
+			Tags:   []string{"fast"},
+			Scores: config.ModelScores{Overall: &s68},
+		},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m-top", "m-fast"})
+
+	srv, err := admin.New(
+		eng,
+		&fakeRefresher{eng: eng, models: []string{"m-top", "m-fast"}},
+		nil,
+		slog.New(slog.DiscardHandler),
+	)
+	require.NoError(t, err)
+	srv.SetMeta(admin.Meta{Models: cfg.Models})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	require.Contains(t, body, `class="score-pill ok"`)
+	require.Contains(t, body, `Score 88`)
+	require.Contains(t, body, `Code 90`)
+	require.Contains(t, body, `class="score-pill info"`)
+	require.Contains(t, body, `Score 68`)
+	require.Contains(t, body, `Rank #1 of 2 served models`)
+	require.Contains(t, body, `Source: LiveBench`)
+	require.Contains(t, body, `<span class="tag-pill">reasoning</span>`)
+}
+
 func FuzzAdminHTTP(f *testing.F) {
 	f.Add(http.MethodGet, "/", "")
 	f.Add(http.MethodGet, "/status", "")
