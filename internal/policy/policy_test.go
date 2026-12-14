@@ -447,3 +447,26 @@ func TestLegacyStateMigrationAndMaintenancePersistence(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigurableActivityBufferSize(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 30, 0, 0, time.UTC)
+	cfg := testConfig()
+	cfg.Policy.ActivityBufferSize = 5
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+
+	for i := range 8 {
+		eng.RecordActivity(policy.ActivityEvent{
+			At:       now.Add(time.Duration(i) * time.Second),
+			UserID:   "alice",
+			UserName: "Alice",
+			ClientID: "alice_cli",
+			Model:    "m1",
+			Status:   http.StatusOK,
+		})
+	}
+
+	snap := eng.Snapshot()
+	require.Len(t, snap.RecentActivity, 5)
+}

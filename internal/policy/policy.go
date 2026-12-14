@@ -265,6 +265,7 @@ type Engine struct {
 	drainCh                 chan struct{}
 
 	activity        []ActivityEvent
+	activityCap     int
 	userLastActive  map[string]time.Time
 	userSessionReqs map[string]int64
 	userSessionToks map[string]int64
@@ -278,10 +279,16 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		now = time.Now
 	}
 
+	activityCap := cfg.Policy.ActivityBufferSize
+	if activityCap <= 0 {
+		activityCap = maxActivityEvents
+	}
+
 	e := &Engine{
 		cfg:                     cfg,
 		stateFile:               stateFile,
 		now:                     now,
+		activityCap:             activityCap,
 		memberAutoCooldownUntil: make(map[string]time.Time),
 		active:                  make(map[uint64]*activeReq),
 		completedSeconds:        make(map[ActiveKey]float64),
@@ -905,7 +912,7 @@ func (e *Engine) RecordActivity(ev ActivityEvent) {
 		ev.At = e.now()
 	}
 
-	if len(e.activity) >= maxActivityEvents {
+	if len(e.activity) >= e.activityCap {
 		copy(e.activity, e.activity[1:])
 		e.activity[len(e.activity)-1] = ev
 	} else {

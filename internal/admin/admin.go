@@ -28,7 +28,13 @@ import (
 //go:embed page.html static/htmx.min.js static/idiomorph-ext.min.js static/logo.png static/favicon-32.png static/apple-touch-icon.png
 var assets embed.FS
 
-const lazyRefreshCooldown = 30 * time.Second
+const (
+	lazyRefreshCooldown  = 30 * time.Second
+	defaultActivityLimit = 20
+	activityPageStep     = 20
+	maxActivityLimit     = 10000
+	filterShowThreshold  = 6
+)
 
 // ModelRefresher refreshes the discovered model catalog from the upstream server.
 type ModelRefresher interface {
@@ -237,37 +243,43 @@ type activityView struct {
 }
 
 type viewData struct {
-	Flash                flash
-	Version              string
-	UpstreamName         string
-	UpstreamType         string
-	UpstreamTypeLabel    string
-	UpstreamURL          string
-	UpstreamHealthy      bool
-	UpstreamChecked      bool
-	UpstreamError        string
-	UpstreamModelCount   int
-	DashboardURL         string
-	ProxyURL             string
-	Maintenance          bool
-	MaintenanceReason    string
-	ReservationState     int
-	ReservationHolder    string
-	ReservationReason    string
-	ReservationCanExtend bool
-	ReservationStartNano int64
-	BannerDetail         string
-	AutoReserveCooldown  string
-	TotalActiveInFlight  int
-	ActiveRequests       []activeReqView
-	Users                []userView
-	Models               []modelView
-	StaleModels          []string
-	ActivityFilter       string
-	Activity             []activityView
-	TotalActivityCount   int
-	DeniedActivityCount  int
-	IsPoll               bool
+	Flash                 flash
+	Version               string
+	UpstreamName          string
+	UpstreamType          string
+	UpstreamTypeLabel     string
+	UpstreamURL           string
+	UpstreamHealthy       bool
+	UpstreamChecked       bool
+	UpstreamError         string
+	UpstreamModelCount    int
+	DashboardURL          string
+	ProxyURL              string
+	Maintenance           bool
+	MaintenanceReason     string
+	ReservationState      int
+	ReservationHolder     string
+	ReservationReason     string
+	ReservationCanExtend  bool
+	ReservationStartNano  int64
+	BannerDetail          string
+	AutoReserveCooldown   string
+	TotalActiveInFlight   int
+	ActiveRequests        []activeReqView
+	Users                 []userView
+	Models                []modelView
+	StaleModels           []string
+	ActivityFilter        string
+	ActivityLimit         int
+	ActivityFilteredCount int
+	HasMoreActivity       bool
+	NextActivityLimit     int
+	Activity              []activityView
+	TotalActivityCount    int
+	DeniedActivityCount   int
+	ShowUserFilter        bool
+	ShowModelFilter       bool
+	IsPoll                bool
 }
 
 func formatCooldown(d time.Duration) string {
@@ -282,9 +294,26 @@ func formatCooldown(d time.Duration) string {
 	return d.String()
 }
 
-func (s *Server) buildView(f flash, activityFilter string, isPoll bool) viewData {
+func parseActivityLimit(raw string) int {
+	if raw == "" {
+		return defaultActivityLimit
+	}
+
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return defaultActivityLimit
+	}
+
+	return min(n, maxActivityLimit)
+}
+
+func (s *Server) buildView(f flash, activityFilter string, activityLimit int, isPoll bool) viewData {
 	if activityFilter != "denied" {
 		activityFilter = "all"
+	}
+
+	if activityLimit <= 0 {
+		activityLimit = defaultActivityLimit
 	}
 
 	snap := s.engine.Snapshot()
@@ -318,6 +347,7 @@ func (s *Server) buildView(f flash, activityFilter string, isPoll bool) viewData
 		TotalActiveInFlight:  snap.TotalActiveInFlight,
 		StaleModels:          snap.StaleModels,
 		ActivityFilter:       activityFilter,
+		ActivityLimit:        activityLimit,
 		IsPoll:               isPoll,
 	}
 
@@ -325,7 +355,15 @@ func (s *Server) buildView(f flash, activityFilter string, isPoll bool) viewData
 	data.ActiveRequests = buildActiveReqViews(snap)
 	data.Users = buildUserViews(snap)
 	data.Models = buildModelViews(snap, s.meta.ModelURLs, s.meta.ModelURLTemplate)
-	data.Activity, data.TotalActivityCount, data.DeniedActivityCount = buildActivityViews(snap, activityFilter)
+	data.ShowUserFilter = len(data.Users) >= filterShowThreshold
+	data.ShowModelFilter = len(data.Models) >= filterShowThreshold
+	data.Activity, data.TotalActivityCount, data.DeniedActivityCount, data.ActivityFilteredCount = buildActivityViews(
+		snap,
+		activityFilter,
+		activityLimit,
+	)
+	data.HasMoreActivity = len(data.Activity) < data.ActivityFilteredCount
+	data.NextActivityLimit = min(activityLimit+activityPageStep, maxActivityLimit)
 
 	return data
 }
@@ -553,10 +591,11 @@ func buildModelViews(snap policy.Snapshot, explicit map[string]string, tmpl stri
 	return out
 }
 
-func buildActivityViews(snap policy.Snapshot, filter string) ([]activityView, int, int) {
+func buildActivityViews(snap policy.Snapshot, filter string, limit int) ([]activityView, int, int, int) {
 	total := len(snap.RecentActivity)
 	denied := 0
-	out := make([]activityView, 0, total)
+	filteredTotal := 0
+	out := make([]activityView, 0, min(total, limit))
 
 	for _, ev := range snap.RecentActivity {
 		if ev.Denied {
@@ -564,6 +603,11 @@ func buildActivityViews(snap policy.Snapshot, filter string) ([]activityView, in
 		}
 
 		if filter == "denied" && !ev.Denied {
+			continue
+		}
+
+		filteredTotal++
+		if len(out) >= limit {
 			continue
 		}
 
@@ -591,7 +635,7 @@ func buildActivityViews(snap policy.Snapshot, filter string) ([]activityView, in
 		})
 	}
 
-	return out, total, denied
+	return out, total, denied, filteredTotal
 }
 
 func formatTokens(n int64) string {
@@ -704,11 +748,13 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, f f
 	}
 
 	filter := ""
+	limit := defaultActivityLimit
 	if r != nil {
 		filter = r.FormValue("activity")
+		limit = parseActivityLimit(r.FormValue("activity_limit"))
 	}
 
-	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f, filter, name == "status")); err != nil {
+	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f, filter, limit, name == "status")); err != nil {
 		s.logger.Error("render admin template failed", "template", name, "error", err)
 	}
 }
@@ -720,9 +766,10 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	filter := r.FormValue("activity")
+	limit := parseActivityLimit(r.FormValue("activity_limit"))
 
 	var buf bytes.Buffer
-	if err := s.tmpl.ExecuteTemplate(&buf, "status", s.buildView(flash{}, filter, true)); err != nil {
+	if err := s.tmpl.ExecuteTemplate(&buf, "status", s.buildView(flash{}, filter, limit, true)); err != nil {
 		s.logger.Error("render admin status template failed", "error", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 

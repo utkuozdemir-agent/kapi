@@ -469,6 +469,19 @@ clients:
 	}
 }
 
+func TestActivityBufferSizeValidation(t *testing.T) {
+	base := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n"
+	cfg, err := config.LoadBytes([]byte(base + "policy:\n  activity_buffer_size: 500\n"))
+	require.NoError(t, err)
+	require.Equal(t, 500, cfg.Policy.ActivityBufferSize)
+
+	_, err = config.LoadBytes([]byte(base + "policy:\n  activity_buffer_size: -1\n"))
+	require.Error(t, err)
+
+	_, err = config.LoadBytes([]byte(base + "policy:\n  activity_buffer_size: 10001\n"))
+	require.Error(t, err)
+}
+
 func FuzzLoadBytes(f *testing.F) {
 	f.Add(
 		[]byte(

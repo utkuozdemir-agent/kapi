@@ -297,6 +297,66 @@ func TestAdminReviewRegressions(t *testing.T) {
 	require.Contains(t, rec.Body.String(), ">MAINTENANCE<")
 }
 
+func TestAdminCollapsibleSectionsSearchAndPagination(t *testing.T) {
+	now := time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC)
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{
+		"u1": {Name: "User 1", Role: config.RoleAdmin},
+		"u2": {Name: "User 2", Role: config.RoleMember},
+		"u3": {Name: "User 3", Role: config.RoleMember},
+		"u4": {Name: "User 4", Role: config.RoleMember},
+		"u5": {Name: "User 5", Role: config.RoleMember},
+		"u6": {Name: "User 6", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"c1": {User: "u1", Key: "sk-1"},
+	}
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	for i := range 25 {
+		eng.RecordActivity(policy.ActivityEvent{
+			At:       now.Add(time.Duration(i) * time.Second),
+			UserID:   "u1",
+			UserName: "User 1",
+			ClientID: "c1",
+			Model:    "m1",
+			Status:   http.StatusOK,
+		})
+	}
+
+	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// Default page shows 20 of 25 rows with Show more button, collapsible sections, and user filter (>= 6 users).
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	require.Contains(t, body, `data-section="users"`)
+	require.Contains(t, body, `data-section="models"`)
+	require.Contains(t, body, `data-section="activity"`)
+	require.Contains(t, body, `data-filter-list="users"`)
+	require.NotContains(t, body, `data-filter-list="models"`)
+	require.Contains(t, body, "Show more (showing 20 of 25)")
+
+	// Requesting activity_limit=40 shows all 25 rows with no Show more button.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status?activity_limit=40", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotContains(t, rec.Body.String(), "Show more")
+
+	// Invalid activity_limit falls back to default 20.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status?activity_limit=-5", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "Show more (showing 20 of 25)")
+}
+
 func FuzzAdminHTTP(f *testing.F) {
 	f.Add(http.MethodGet, "/", "")
 	f.Add(http.MethodGet, "/status", "")

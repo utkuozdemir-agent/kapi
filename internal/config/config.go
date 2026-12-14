@@ -29,6 +29,8 @@ const (
 	defaultDrainRetryTimeout          = 60 * time.Second
 	defaultMemberAutoReserveMax       = time.Hour
 	defaultMemberAutoReserveReacquire = 15 * time.Minute
+	defaultActivityBufferSize         = 100
+	maxActivityBufferSize             = 10000
 )
 
 // Role defines a User's permission level.
@@ -97,6 +99,7 @@ type PolicyConfig struct {
 	DrainRetryTimeout                  time.Duration `koanf:"drain_retry_timeout"`
 	MemberAutoReserveMaxDuration       time.Duration `koanf:"member_auto_reserve_max_duration"`
 	MemberAutoReserveReacquireCooldown time.Duration `koanf:"member_auto_reserve_reacquire_cooldown"`
+	ActivityBufferSize                 int           `koanf:"activity_buffer_size"`
 }
 
 // UserConfig declares one User.
@@ -132,6 +135,7 @@ func Default() Config {
 			DrainRetryTimeout:                  defaultDrainRetryTimeout,
 			MemberAutoReserveMaxDuration:       defaultMemberAutoReserveMax,
 			MemberAutoReserveReacquireCooldown: defaultMemberAutoReserveReacquire,
+			ActivityBufferSize:                 defaultActivityBufferSize,
 		},
 	}
 }
@@ -418,6 +422,10 @@ func (c Config) validatePolicy() error {
 
 	if c.Policy.MemberAutoReserveReacquireCooldown < 0 {
 		return errors.New("policy.member_auto_reserve_reacquire_cooldown must not be negative")
+	}
+
+	if c.Policy.ActivityBufferSize < 0 || c.Policy.ActivityBufferSize > maxActivityBufferSize {
+		return fmt.Errorf("policy.activity_buffer_size must be between 0 and %d", maxActivityBufferSize)
 	}
 
 	return nil

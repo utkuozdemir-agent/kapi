@@ -35,6 +35,16 @@ h1 { font-size: 20px; margin: 0; display: flex; align-items: center; gap: 9px; }
 h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; display: inline-flex; align-items: center; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; min-height: 28px; flex-wrap: wrap; }
 .section-head form { margin: 0; display: inline-flex; gap: 6px; }
+.section-box { margin-bottom: 4px; }
+.section-box > summary { list-style: none; cursor: pointer; user-select: none; }
+.section-box > summary::-webkit-details-marker { display: none; }
+.section-title { display: inline-flex; align-items: center; gap: 6px; }
+.section-title::before { content: "\25BE"; font-size: 11px; color: var(--muted); transition: transform .15s ease; }
+.section-box:not([open]) .section-title::before { transform: rotate(-90deg); }
+.section-controls { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.section-search { font: inherit; font-size: 12px; min-height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 160px; max-width: 100%; }
+.section-search:focus { outline: none; border-color: var(--info); }
+.show-more-wrap { display: flex; justify-content: center; padding: 10px 0 2px; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .head-actions form { margin: 0; }
 .help { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: var(--muted); }
@@ -208,12 +218,54 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
   document.addEventListener("scroll", hideTip, true);
 
   var helpOpen = false;
-  document.addEventListener("toggle", function(e) {
-    if (e.target && e.target.id === "help") helpOpen = e.target.open;
-  }, true);
-  document.addEventListener("htmx:afterSwap", function() {
+  var collapsedSections = {};
+  try {
+    collapsedSections = JSON.parse(localStorage.getItem("kapi:collapsed") || "{}") || {};
+  } catch (_) {}
+  function saveCollapsed() {
+    try { localStorage.setItem("kapi:collapsed", JSON.stringify(collapsedSections)); } catch (_) {}
+  }
+  function syncSections() {
     var h = document.getElementById("help");
     if (h) h.open = helpOpen;
+    document.querySelectorAll("details[data-section]").forEach(function(d) {
+      var name = d.getAttribute("data-section");
+      d.open = !collapsedSections[name];
+    });
+  }
+  var filterQueries = {};
+  function applyFilters() {
+    document.querySelectorAll("input[data-filter-list]").forEach(function(inp) {
+      var list = inp.getAttribute("data-filter-list");
+      var q = filterQueries[list] || "";
+      if (document.activeElement !== inp && inp.value !== q) inp.value = q;
+      var needle = q.trim().toLowerCase();
+      document.querySelectorAll("[data-filter-item='" + list + "']").forEach(function(card) {
+        var hay = (card.getAttribute("data-search") || "").toLowerCase();
+        card.hidden = needle !== "" && hay.indexOf(needle) === -1;
+      });
+    });
+  }
+  document.addEventListener("toggle", function(e) {
+    if (!e.target) return;
+    if (e.target.id === "help") helpOpen = e.target.open;
+    var sec = e.target.getAttribute && e.target.getAttribute("data-section");
+    if (sec) {
+      if (e.target.open) delete collapsedSections[sec];
+      else collapsedSections[sec] = true;
+      saveCollapsed();
+    }
+  }, true);
+  document.addEventListener("input", function(e) {
+    var inp = e.target && e.target.closest && e.target.closest("input[data-filter-list]");
+    if (!inp) return;
+    filterQueries[inp.getAttribute("data-filter-list")] = inp.value;
+    applyFilters();
+  });
+  syncSections();
+  document.addEventListener("htmx:afterSwap", function() {
+    syncSections();
+    applyFilters();
     if (activeTipEl) {
       if (!activeTipEl.isConnected) hideTip();
       else showTip(activeTipEl);
@@ -307,11 +359,11 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     {{if .DashboardURL}}
       <a class="btn btn-grafana" href="{{.DashboardURL}}" target="_blank" rel="noopener noreferrer" data-tip="Open the Grafana usage dashboard in a new tab.">Grafana</a>
     {{end}}
-    <form id="hdr-maint" hx-post="/maintenance" hx-include="#activity-filter">
+    <form id="hdr-maint" hx-post="/maintenance" hx-include="#activity-filter, #activity-limit">
       <input type="hidden" name="enabled" value="{{not .Maintenance}}">
       <button class="{{if .Maintenance}}danger{{end}}" aria-pressed="{{.Maintenance}}" data-tip="{{if .Maintenance}}Maintenance drain mode is active. Click to resume admitting new inference requests.{{else}}Enable maintenance drain mode: reject new requests with 503 while letting in-flight requests finish cleanly.{{end}}">{{if .Maintenance}}End maintenance{{else}}Maintenance{{end}}</button>
     </form>
-    <form hx-post="/models/refresh" hx-include="#activity-filter">
+    <form hx-post="/models/refresh" hx-include="#activity-filter, #activity-limit">
       <button data-tip="Query the upstream inference server for its current /v1/models list.">Refresh models</button>
     </form>
   </div>
@@ -326,13 +378,14 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
   </ul>
 </details>
 {{if .Flash.Text}}<div id="flash-{{.Flash.ID}}" class="flash{{if .Flash.Err}} err{{end}}" role="status">{{.Flash.Text}}</div>{{end}}
-<div id="status" hx-get="/status" hx-include="#activity-filter" hx-trigger="every 5s [!document.querySelector('#status input:focus')]" hx-target="this" hx-swap="morph:innerHTML">
+<div id="status" hx-get="/status" hx-include="#activity-filter, #activity-limit" hx-trigger="every 5s [!document.querySelector('#status input:focus')]" hx-target="this" hx-swap="morph:innerHTML">
 {{template "status" .}}
 </div>
 {{end}}
 
 {{define "status"}}
   <input type="hidden" id="activity-filter" name="activity" value="{{.ActivityFilter}}">
+  <input type="hidden" id="activity-limit" name="activity_limit" value="{{.ActivityLimit}}">
   <article class="card banner {{if .Maintenance}}banner-maint{{else if eq .ReservationState 0}}banner-open{{else if eq .ReservationState 1}}banner-auto{{else}}banner-manual{{end}}">
     <div>
       <div class="title">
@@ -383,11 +436,17 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 
   <div class="cols">
     <section>
-      <div class="section-head">
-        <h2>Users</h2>
-      </div>
+      <details open class="section-box" data-section="users">
+        <summary class="section-head">
+          <h2 class="section-title">Users ({{len .Users}})</h2>
+          {{if .ShowUserFilter}}
+          <span class="section-controls" onclick="event.stopPropagation()">
+            <input type="search" class="section-search" data-filter-list="users" placeholder="Filter users..." aria-label="Filter users">
+          </span>
+          {{end}}
+        </summary>
       {{range .Users}}
-      <article class="card card-{{.BadgeTone}}">
+      <article class="card card-{{.BadgeTone}}" data-filter-item="users" data-search="{{.Name}} {{.ID}} {{.Role}} {{range .Clients}}{{.ID}} {{end}}">
         <div class="top">
           <div class="title">
             {{.Name}}
@@ -464,21 +523,29 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         </div>
       </article>
       {{end}}
+      </details>
     </section>
 
     <section>
-      <div class="section-head">
-        <h2>Models</h2>
-        {{if .Models}}
-        <form hx-post="/models/bulk">
-          <input type="hidden" name="activity" value="{{.ActivityFilter}}">
-          <button class="sm" name="enabled" value="false" data-tip="Set all discovered models to Admin only.">All admin</button>
-          <button class="sm" name="enabled" value="true" data-tip="Enable all discovered models for Members.">All members</button>
-        </form>
-        {{end}}
-      </div>
+      <details open class="section-box" data-section="models">
+        <summary class="section-head">
+          <h2 class="section-title">Models ({{len .Models}})</h2>
+          <span class="section-controls" onclick="event.stopPropagation()">
+            {{if .ShowModelFilter}}
+            <input type="search" class="section-search" data-filter-list="models" placeholder="Filter models..." aria-label="Filter models">
+            {{end}}
+            {{if .Models}}
+            <form hx-post="/models/bulk">
+              <input type="hidden" name="activity" value="{{.ActivityFilter}}">
+              <input type="hidden" name="activity_limit" value="{{.ActivityLimit}}">
+              <button class="sm" name="enabled" value="false" data-tip="Set all discovered models to Admin only.">All admin</button>
+              <button class="sm" name="enabled" value="true" data-tip="Enable all discovered models for Members.">All members</button>
+            </form>
+            {{end}}
+          </span>
+        </summary>
       {{range .Models}}
-      <article class="card {{if .Enabled}}card-ok{{else}}card-purple{{end}}">
+      <article class="card {{if .Enabled}}card-ok{{else}}card-purple{{end}}" data-filter-item="models" data-search="{{.ID}}">
         <div class="top">
           <div>
             <div class="title">{{if .URL}}<a class="model-link" href="{{.URL}}" target="_blank" rel="noopener noreferrer" data-tip="Open model page in a new tab.">{{.ID}} &#8599;</a>{{else}}{{.ID}}{{end}}</div>
@@ -520,14 +587,16 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       </article>
       {{end}}
       {{end}}
+      </details>
     </section>
   </div>
 
   {{if .ActiveRequests}}
   <section class="panel">
-    <div class="section-head">
-      <h2><span class="live-dot" aria-hidden="true"></span>Live Requests ({{len .ActiveRequests}})</h2>
-    </div>
+    <details open class="section-box" data-section="live">
+      <summary class="section-head">
+        <h2 class="section-title"><span class="live-dot" aria-hidden="true"></span>Live Requests ({{len .ActiveRequests}})</h2>
+      </summary>
     <article class="card card-ok table-wrap">
       <table>
         <thead>
@@ -558,17 +627,21 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         </tbody>
       </table>
     </article>
+    </details>
   </section>
   {{end}}
 
   <section class="panel">
-    <div class="section-head">
-      <h2>Recent Activity ({{.TotalActivityCount}})</h2>
-      <span class="seg">
-        <button hx-get="/status?activity=all" hx-target="#status" hx-swap="morph:innerHTML" aria-pressed="{{eq .ActivityFilter "all"}}" data-tip="Show all recent requests and denials.">All ({{.TotalActivityCount}})</button>
-        <button class="seg-warn" hx-get="/status?activity=denied" hx-target="#status" hx-swap="morph:innerHTML" aria-pressed="{{eq .ActivityFilter "denied"}}" data-tip="Show only denied requests.">Denials ({{.DeniedActivityCount}})</button>
-      </span>
-    </div>
+    <details open class="section-box" data-section="activity">
+      <summary class="section-head">
+        <h2 class="section-title">Recent Activity ({{.TotalActivityCount}})</h2>
+        <span class="section-controls" onclick="event.stopPropagation()">
+          <span class="seg">
+            <button hx-get="/status?activity=all&activity_limit={{.ActivityLimit}}" hx-target="#status" hx-swap="morph:innerHTML" aria-pressed="{{eq .ActivityFilter "all"}}" data-tip="Show all recent requests and denials.">All ({{.TotalActivityCount}})</button>
+            <button class="seg-warn" hx-get="/status?activity=denied&activity_limit={{.ActivityLimit}}" hx-target="#status" hx-swap="morph:innerHTML" aria-pressed="{{eq .ActivityFilter "denied"}}" data-tip="Show only denied requests.">Denials ({{.DeniedActivityCount}})</button>
+          </span>
+        </span>
+      </summary>
     <article class="card table-wrap">
       {{if .Activity}}
       <table>
@@ -608,7 +681,13 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       {{else}}
       <div class="empty">No activity recorded in this session yet.</div>
       {{end}}
+      {{if .HasMoreActivity}}
+      <div class="show-more-wrap">
+        <button class="sm" hx-get="/status?activity={{.ActivityFilter}}&activity_limit={{.NextActivityLimit}}" hx-target="#status" hx-swap="morph:innerHTML">Show more (showing {{len .Activity}} of {{.ActivityFilteredCount}})</button>
+      </div>
+      {{end}}
     </article>
+    </details>
   </section>
 
   <footer><span data-tip="The version that is running.">kapi {{.Version}}</span></footer>
@@ -622,7 +701,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 {{else}}
   <span id="hdr-upstream" hx-swap-oob="morph" class="badge muted" data-tip="Upstream {{.UpstreamURL}} has not been checked yet.">UPSTREAM UNKNOWN</span>
 {{end}}
-<form id="hdr-maint" hx-swap-oob="morph" hx-post="/maintenance" hx-include="#activity-filter">
+<form id="hdr-maint" hx-swap-oob="morph" hx-post="/maintenance" hx-include="#activity-filter, #activity-limit">
   <input type="hidden" name="enabled" value="{{not .Maintenance}}">
   <button class="{{if .Maintenance}}danger{{end}}" aria-pressed="{{.Maintenance}}" data-tip="{{if .Maintenance}}Maintenance drain mode is active. Click to resume admitting new inference requests.{{else}}Enable maintenance drain mode: reject new requests with 503 while letting in-flight requests finish cleanly.{{end}}">{{if .Maintenance}}End maintenance{{else}}Maintenance{{end}}</button>
 </form>
