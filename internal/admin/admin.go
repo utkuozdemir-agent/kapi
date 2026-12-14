@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,7 +25,7 @@ import (
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
-//go:embed page.html static/htmx.min.js static/logo.png static/favicon-32.png static/apple-touch-icon.png
+//go:embed page.html static/htmx.min.js static/idiomorph-ext.min.js static/logo.png static/favicon-32.png static/apple-touch-icon.png
 var assets embed.FS
 
 const lazyRefreshCooldown = 30 * time.Second
@@ -52,6 +55,7 @@ type Server struct {
 	logger      *slog.Logger
 	tmpl        *template.Template
 	meta        Meta
+	flashSeq    atomic.Uint64
 	refreshMu   sync.Mutex
 	lastRefresh time.Time
 }
@@ -169,6 +173,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 type flash struct {
+	ID   uint64
 	Text string
 	Err  bool
 }
@@ -694,6 +699,10 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, f f
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 
+	if f.Text != "" && f.ID == 0 {
+		f.ID = s.flashSeq.Add(1)
+	}
+
 	filter := ""
 	if r != nil {
 		filter = r.FormValue("activity")
@@ -710,7 +719,30 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, "status", flash{})
+	filter := r.FormValue("activity")
+
+	var buf bytes.Buffer
+	if err := s.tmpl.ExecuteTemplate(&buf, "status", s.buildView(flash{}, filter, true)); err != nil {
+		s.logger.Error("render admin status template failed", "error", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+
+		return
+	}
+
+	sum := sha256.Sum256(buf.Bytes())
+	etag := fmt.Sprintf(`"%x"`, sum[:8])
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("ETag", etag)
+
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNoContent)
+
+		return
+	}
+
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {

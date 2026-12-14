@@ -214,19 +214,46 @@ func TestAdminReviewRegressions(t *testing.T) {
 	require.NoError(t, err)
 	h := srv.Handler()
 
-	// 1. GET / has exactly one #hdr-maint, while GET /status emits hx-swap-oob="outerHTML".
+	// 1. GET / has exactly one #hdr-maint and #hdr-upstream, scoped loading CSS, and idiomorph served.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, 1, strings.Count(rec.Body.String(), `id="hdr-maint"`))
+	pageBody := rec.Body.String()
+	require.Equal(t, 1, strings.Count(pageBody, `id="hdr-maint"`))
+	require.Equal(t, 1, strings.Count(pageBody, `id="hdr-upstream"`))
+	require.Contains(t, pageBody, "form.htmx-request button")
+	require.NotContains(t, pageBody, "\n.htmx-request button")
 
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/static/idiomorph-ext.min.js", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotEmpty(t, rec.Body.Bytes())
+
+	// 2. GET /status returns ETag, morph OOB header updates, and 204 No Content when If-None-Match matches.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), `id="hdr-maint" hx-swap-oob="outerHTML"`)
+	etag := rec.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+	require.Contains(t, rec.Body.String(), `id="hdr-maint" hx-swap-oob="morph"`)
+	require.Contains(t, rec.Body.String(), `id="hdr-upstream" hx-swap-oob="morph"`)
 
-	// 2. Extending a timed reservation must NOT highlight the indefinite button.
+	reqStatus := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil)
+	reqStatus.Header.Set("If-None-Match", etag)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqStatus)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	require.Empty(t, rec.Body.Bytes())
+
+	// 3. Extending a timed reservation changes ETag and must NOT highlight the indefinite button.
 	require.NoError(t, eng.SetReservation("alice", 2*time.Hour))
+	reqStatus = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil)
+	reqStatus.Header.Set("If-None-Match", etag)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqStatus)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotEqual(t, etag, rec.Header().Get("ETag"))
+
 	startNS := eng.Snapshot().ReservationStartNano
 	form := url.Values{"delta": {"30m"}, "start_ns": {strconv.FormatInt(startNS, 10)}}
 	req := httptest.NewRequestWithContext(
