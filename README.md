@@ -4,6 +4,8 @@
 
 `kapi` (*kapı*, Turkish for door) is a lightweight, single-binary Go reverse proxy, access control panel, and Prometheus telemetry exporter for sharing a personal or homelab OpenAI-compatible AI server (`oMLX`, `Ollama`, `vLLM`, `llama.cpp`, `LM Studio`, `SGLang`) with friends or a small team.
 
+![kapi control UI](docs/screenshots/admin-ui.png)
+
 ## Features
 
 - **Reliable zero-buffering proxy:** Proxies `/v1/models`, `/v1/kapi/status` (self-serve caller availability), `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, and `/v1/messages` (with optional `/openai` prefix strip), preserving request JSON verbatim and cancelling upstream work immediately on client disconnect.

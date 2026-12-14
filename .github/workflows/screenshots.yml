@@ -1,0 +1,43 @@
+name: screenshots
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.3
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Regenerate screenshots
+        run: go run ./scripts/screenshot -out docs/screenshots/admin-ui.png
+
+      - name: Open pull request if changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet docs/screenshots/admin-ui.png; then
+            echo "Screenshot unchanged."
+            exit 0
+          fi
+
+          branch="chore/update-screenshots-$(date +%Y%m%d-%H%M%S)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add docs/screenshots/admin-ui.png
+          git commit -s -m "docs: regenerate README admin UI screenshot"
+          git push origin "$branch"
+          gh pr create \
+            --title "docs: regenerate README admin UI screenshot" \
+            --body "Regenerated \`docs/screenshots/admin-ui.png\` from the current control UI."

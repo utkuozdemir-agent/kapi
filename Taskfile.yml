@@ -54,3 +54,8 @@ tasks:
     desc: rebuild the shared Grafana dashboard from the admin dashboard
     cmds:
       - ./monitoring/generate-shared.sh
+
+  screenshots:
+    desc: regenerate the README admin UI screenshot using headless Chrome
+    cmds:
+      - go run ./scripts/screenshot -out docs/screenshots/admin-ui.png
