@@ -58,4 +58,4 @@ tasks:
   screenshots:
     desc: regenerate the README admin UI screenshot using headless Chrome
     cmds:
-      - go run ./scripts/screenshot -out docs/screenshots/admin-ui.png
+      - TZ=UTC go run ./scripts/screenshot -out docs/screenshots/admin-ui.png

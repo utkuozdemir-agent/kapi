@@ -369,15 +369,17 @@ func (c Config) validateModels() error {
 			return err
 		}
 
-		if err := validateModelMetadata(id, mc); err != nil {
+		if err := validateModelMetadata(id, &mc); err != nil {
 			return err
 		}
+
+		c.Models[id] = mc
 	}
 
 	return nil
 }
 
-func validateModelMetadata(id string, mc ModelConfig) error {
+func validateModelMetadata(id string, mc *ModelConfig) error {
 	if err := validateOptionalScore(fmt.Sprintf("models.%s.scores.overall", id), mc.Scores.Overall); err != nil {
 		return err
 	}
@@ -390,7 +392,8 @@ func validateModelMetadata(id string, mc ModelConfig) error {
 		return err
 	}
 
-	if len([]rune(strings.TrimSpace(mc.Scores.Source))) > maxScoreSource {
+	mc.Scores.Source = strings.TrimSpace(mc.Scores.Source)
+	if len([]rune(mc.Scores.Source)) > maxScoreSource {
 		return fmt.Errorf("models.%s.scores.source must be at most %d characters", id, maxScoreSource)
 	}
 
@@ -407,6 +410,8 @@ func validateModelMetadata(id string, mc ModelConfig) error {
 		if len([]rune(tag)) > maxModelTagLen {
 			return fmt.Errorf("models.%s.tags[%d] must be at most %d characters", id, i, maxModelTagLen)
 		}
+
+		mc.Tags[i] = tag
 	}
 
 	return nil

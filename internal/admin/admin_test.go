@@ -115,7 +115,7 @@ func TestAdminMaintenanceModelLinksAndUpstreamChip(t *testing.T) {
 		UpstreamType:     "omlx",
 		UpstreamURL:      "http://127.0.0.1:8000",
 		ModelURLTemplate: "https://huggingface.co/models?search={{.ID}}",
-		ModelURLs:        map[string]string{"custom-model": "https://example.com/custom"},
+		Models:           map[string]config.ModelConfig{"custom-model": {URL: "https://example.com/custom"}},
 	})
 	h := srv.Handler()
 
@@ -355,6 +355,16 @@ func TestAdminCollapsibleSectionsSearchAndPagination(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status?activity_limit=-5", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), "Show more (showing 20 of 25)")
+
+	// POST /reserve with activity_limit=40 preserves the expanded page size.
+	form := url.Values{"user": {"u1"}, "duration": {"2h"}, "activity_limit": {"40"}}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/reserve", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `id="activity-limit" name="activity_limit" value="40"`)
+	require.NotContains(t, rec.Body.String(), "Show more")
 }
 
 func TestAdminModelScoreBadgesAndTags(t *testing.T) {
@@ -377,11 +387,11 @@ func TestAdminModelScoreBadgesAndTags(t *testing.T) {
 
 	eng, err := policy.New(cfg, "", time.Now)
 	require.NoError(t, err)
-	eng.UpdateDiscoveredModels([]string{"m-top", "m-fast"})
+	eng.UpdateDiscoveredModels([]string{"m-top", "m-fast", "m-unscored"})
 
 	srv, err := admin.New(
 		eng,
-		&fakeRefresher{eng: eng, models: []string{"m-top", "m-fast"}},
+		&fakeRefresher{eng: eng, models: []string{"m-top", "m-fast", "m-unscored"}},
 		nil,
 		slog.New(slog.DiscardHandler),
 	)
@@ -397,7 +407,7 @@ func TestAdminModelScoreBadgesAndTags(t *testing.T) {
 	require.Contains(t, body, `Code 90`)
 	require.Contains(t, body, `class="score-pill info"`)
 	require.Contains(t, body, `Score 68`)
-	require.Contains(t, body, `Rank #1 of 2 served models`)
+	require.Contains(t, body, `Rank #1 of 2 scored models`)
 	require.Contains(t, body, `Source: LiveBench`)
 	require.Contains(t, body, `<span class="tag-pill">reasoning</span>`)
 }

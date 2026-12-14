@@ -13,13 +13,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-
 	"github.com/utkuozdemir/kapi/internal/admin"
 	"github.com/utkuozdemir/kapi/internal/config"
-	"github.com/utkuozdemir/kapi/internal/metrics"
 	"github.com/utkuozdemir/kapi/internal/policy"
-	"github.com/utkuozdemir/kapi/internal/proxy"
 )
 
 const chromeTimeout = 30 * time.Second
@@ -36,11 +32,11 @@ func main() {
 	}
 }
 
-func buildDemoConfig(upstreamURL string) config.Config {
+func buildDemoConfig() config.Config {
 	cfg := config.Default()
-	cfg.Upstream.Name = "homelab-studio"
+	cfg.Upstream.Name = "local-studio"
 	cfg.Upstream.Type = "omlx"
-	cfg.Upstream.URL = upstreamURL
+	cfg.Upstream.URL = "http://upstream.example.com:8000"
 	cfg.UI.DashboardURL = "https://grafana.example.com/d/kapi"
 	cfg.UI.ProxyURL = "https://kapi.example.com/v1"
 	cfg.Users = map[string]config.UserConfig{
@@ -63,7 +59,7 @@ func buildDemoConfig(upstreamURL string) config.Config {
 				Overall: new(84),
 				Coding:  new(86),
 				General: new(82),
-				Source:  "Artificial Analysis",
+				Source:  "Example Benchmark",
 			},
 		},
 		"deepseek-ai/DeepSeek-R1-Distill-32B": {
@@ -72,7 +68,7 @@ func buildDemoConfig(upstreamURL string) config.Config {
 				Overall: new(88),
 				Coding:  new(90),
 				General: new(85),
-				Source:  "Artificial Analysis",
+				Source:  "Example Benchmark",
 			},
 		},
 		"meta-llama/Llama-3.3-8B-Instruct": {
@@ -81,7 +77,7 @@ func buildDemoConfig(upstreamURL string) config.Config {
 				Overall: new(68),
 				Coding:  new(64),
 				General: new(71),
-				Source:  "Artificial Analysis",
+				Source:  "Example Benchmark",
 			},
 		},
 	}
@@ -209,16 +205,14 @@ func findChrome() (string, error) {
 		if path, err := exec.LookPath(c); err == nil {
 			return path, nil
 		}
-
-		if st, err := os.Stat(c); err == nil && !st.IsDir() {
-			return c, nil
-		}
 	}
 
 	return "", errors.New("no Chrome or Chromium binary found (set CHROME_BIN to override)")
 }
 
 func run(outPath string, width, height int) error {
+	time.Local = time.UTC
+
 	chromeBin, err := findChrome()
 	if err != nil {
 		return err
@@ -233,49 +227,32 @@ func run(outPath string, width, height int) error {
 		return fmt.Errorf("create output directory: %w", err)
 	}
 
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(
-			[]byte(
-				`{"data":[{"id":"Qwen/Qwen3-32B"},{"id":"deepseek-ai/DeepSeek-R1-Distill-32B"},{"id":"meta-llama/Llama-3.3-8B-Instruct"}]}`,
-			),
-		)
-	}))
-	defer up.Close()
+	clock := time.Date(2026, 6, 15, 14, 0, 0, 0, time.UTC)
+	cfg := buildDemoConfig()
 
-	now := time.Now()
-	cfg := buildDemoConfig(up.URL)
-
-	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	eng, err := policy.New(cfg, "", func() time.Time { return clock })
 	if err != nil {
 		return fmt.Errorf("init policy engine: %w", err)
 	}
 
-	lease, err := seedDemoState(eng, now)
+	lease, err := seedDemoState(eng, clock)
 	if err != nil {
 		return fmt.Errorf("seed demo state: %w", err)
 	}
 	defer lease.Release()
 
-	reg := prometheus.NewRegistry()
-	col := metrics.New(eng, reg)
-	logger := slog.New(slog.DiscardHandler)
+	clock = clock.Add(12 * time.Second)
 
-	proxySrv, err := proxy.New(cfg, eng, col, logger)
-	if err != nil {
-		return fmt.Errorf("init proxy: %w", err)
-	}
-
-	adminSrv, err := admin.New(eng, proxySrv, reg, logger)
+	adminSrv, err := admin.New(eng, nil, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return fmt.Errorf("init admin: %w", err)
 	}
 
 	adminSrv.SetMeta(admin.Meta{
-		Version:      "v0.4.0",
+		Version:      "v0.5.0",
 		UpstreamName: cfg.Upstream.Name,
 		UpstreamType: cfg.Upstream.Type,
-		UpstreamURL:  "http://192.168.1.50:8000",
+		UpstreamURL:  cfg.Upstream.URL,
 		DashboardURL: cfg.UI.DashboardURL,
 		ProxyURL:     cfg.UI.ProxyURL,
 		Models:       cfg.Models,
@@ -298,7 +275,6 @@ func run(outPath string, width, height int) error {
 		"--force-device-scale-factor=2",
 		fmt.Sprintf("--window-size=%d,%d", width, height),
 		"--default-background-color=0d1117",
-		"--virtual-time-budget=2000",
 		"--screenshot="+absOut,
 		adminTS.URL+"/",
 	)

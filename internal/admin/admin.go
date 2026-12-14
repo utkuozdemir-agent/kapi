@@ -51,7 +51,6 @@ type Meta struct {
 	DashboardURL     string
 	ProxyURL         string
 	ModelURLTemplate string
-	ModelURLs        map[string]string
 	Models           map[string]config.ModelConfig
 }
 
@@ -367,7 +366,7 @@ func (s *Server) buildView(f flash, activityFilter string, activityLimit int, is
 	data.BannerDetail = formatBannerDetail(snap, cooldownStr)
 	data.ActiveRequests = buildActiveReqViews(snap)
 	data.Users = buildUserViews(snap)
-	data.Models = buildModelViews(snap, s.meta.Models, s.meta.ModelURLs, s.meta.ModelURLTemplate)
+	data.Models = buildModelViews(snap, s.meta.Models, s.meta.ModelURLTemplate)
 	data.ShowUserFilter = len(data.Users) >= filterShowThreshold
 	data.ShowModelFilter = len(data.Models) >= filterShowThreshold
 	data.Activity, data.TotalActivityCount, data.DeniedActivityCount, data.ActivityFilteredCount = buildActivityViews(
@@ -560,11 +559,9 @@ func userBadge(state policy.AccessState, holder string) (string, string) {
 
 var hfRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 
-func resolveModelURL(id string, explicit map[string]string, tmpl string) string {
-	if explicit != nil {
-		if u := strings.TrimSpace(explicit[id]); u != "" {
-			return u
-		}
+func resolveModelURL(id, explicitURL, tmpl string) string {
+	if u := strings.TrimSpace(explicitURL); u != "" {
+		return u
 	}
 
 	if hfRepoPattern.MatchString(id) && !strings.Contains(id, "..") {
@@ -613,7 +610,7 @@ func buildScoreTooltip(sc config.ModelScores, rank, scoredTotal int) string {
 	}
 
 	if rank > 0 && scoredTotal >= 2 {
-		parts = append(parts, fmt.Sprintf("Rank #%d of %d served models", rank, scoredTotal))
+		parts = append(parts, fmt.Sprintf("Rank #%d of %d scored models", rank, scoredTotal))
 	}
 
 	if src := strings.TrimSpace(sc.Source); src != "" {
@@ -663,7 +660,6 @@ func computeOverallRanks(discovered []string, models map[string]config.ModelConf
 func buildModelViews(
 	snap policy.Snapshot,
 	models map[string]config.ModelConfig,
-	explicitURLs map[string]string,
 	tmpl string,
 ) []modelView {
 	ranks, scoredTotal := computeOverallRanks(snap.DiscoveredModels, models)
@@ -671,21 +667,18 @@ func buildModelViews(
 	out := make([]modelView, 0, len(snap.DiscoveredModels))
 	for _, m := range snap.DiscoveredModels {
 		mc := models[m]
-		explicit := mc.URL
-		if explicit == "" && explicitURLs != nil {
-			explicit = explicitURLs[m]
-		}
-
-		var urlMap map[string]string
-		if explicit != "" {
-			urlMap = map[string]string{m: explicit}
+		tags := make([]string, 0, len(mc.Tags))
+		for _, raw := range mc.Tags {
+			if t := strings.TrimSpace(raw); t != "" {
+				tags = append(tags, t)
+			}
 		}
 
 		mv := modelView{
 			ID:      m,
-			URL:     resolveModelURL(m, urlMap, tmpl),
+			URL:     resolveModelURL(m, mc.URL, tmpl),
 			Enabled: snap.ModelMemberEnabled[m],
-			Tags:    mc.Tags,
+			Tags:    tags,
 		}
 		if mc.Scores.Overall != nil {
 			mv.HasOverall = true
@@ -883,7 +876,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, f f
 		limit = parseActivityLimit(r.FormValue("activity_limit"))
 	}
 
-	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f, filter, limit, name == "status")); err != nil {
+	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f, filter, limit, false)); err != nil {
 		s.logger.Error("render admin template failed", "template", name, "error", err)
 	}
 }

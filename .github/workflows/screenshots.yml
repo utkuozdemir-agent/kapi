@@ -20,6 +20,8 @@ jobs:
           go-version-file: go.mod
 
       - name: Regenerate screenshots
+        env:
+          TZ: UTC
         run: go run ./scripts/screenshot -out docs/screenshots/admin-ui.png
 
       - name: Open pull request if changed
