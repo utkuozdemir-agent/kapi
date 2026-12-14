@@ -90,6 +90,10 @@ button.danger[aria-pressed="true"] { background: var(--fail); border-color: var(
 .seg button:hover:not(:disabled) { color: var(--text); }
 .seg button[aria-pressed="true"] { background: var(--on); color: var(--on-text); font-weight: 600; }
 .seg button.seg-neutral[aria-pressed="true"] { background: var(--sel); color: var(--text); }
+.seg button.seg-info[aria-pressed="true"] { background: var(--info-bg); color: var(--info); font-weight: 600; }
+.reason-form { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.reason-form input { font: inherit; font-size: 12px; min-height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 250px; max-width: 100%; }
+.reason-form input:focus { outline: none; border-color: var(--info); }
 .seg button.seg-warn[aria-pressed="true"] { background: var(--warn); color: var(--warn-text); }
 .seg button.seg-fail[aria-pressed="true"] { background: var(--fail); color: #fff; }
 .seg button.seg-ok[aria-pressed="true"] { background: var(--ok); color: var(--warn-text); }
@@ -282,7 +286,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 {{end}}
 
 {{define "status"}}
-<div id="status" hx-get="/status?activity={{.ActivityFilter}}" hx-trigger="every 5s [!document.querySelector('#status [data-tip]:hover, #status button:hover')]" hx-target="this" hx-swap="outerHTML">
+<div id="status" hx-get="/status?activity={{.ActivityFilter}}" hx-trigger="every 5s [!document.querySelector('#status [data-tip]:hover, #status button:hover, #status input:focus')]" hx-target="this" hx-swap="outerHTML">
   <article class="card banner {{if eq .ReservationState 0}}banner-open{{else if eq .ReservationState 1}}banner-auto{{else}}banner-manual{{end}}">
     <div>
       <div class="title">
@@ -291,9 +295,23 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         {{if eq .ReservationState 1}}<span class="badge info" data-tip="Server is auto-reserved because an auto-reserve client was recently active.">AUTO-RESERVED · {{.ReservationHolder}}</span>{{end}}
         {{if eq .ReservationState 2}}<span class="badge purple" data-tip="Server is manually reserved for one user.">RESERVED · {{.ReservationHolder}}</span>{{end}}
       </div>
-      <div class="sub">{{.BannerDetail}}</div>
+      <div class="sub">{{.BannerDetail}}{{if .ReservationReason}} &middot; Note: <span class="mono-text">{{.ReservationReason}}</span>{{end}}</div>
+      {{if eq .ReservationState 2}}
+      <form class="reason-form" hx-post="/reservation/reason" hx-target="#main" hx-swap="innerHTML">
+        <input type="hidden" name="activity" value="{{.ActivityFilter}}">
+        <input type="text" name="reason" maxlength="120" value="{{.ReservationReason}}" placeholder="Optional reason (shown in 503)..." aria-label="Reservation reason">
+        <button class="sm" data-tip="Save an optional short note shown in the banner and 503 denial messages.">Save note</button>
+      </form>
+      {{end}}
     </div>
     <div class="banner-actions">
+      {{if .ReservationCanExtend}}
+      <form hx-post="/reservation/extend" hx-target="#main" hx-swap="innerHTML">
+        <input type="hidden" name="activity" value="{{.ActivityFilter}}">
+        <button name="delta" value="30m" data-tip="Extend the active reservation by 30 minutes.">+30m</button>
+        <button name="delta" value="1h" data-tip="Extend the active reservation by 1 hour.">+1h</button>
+      </form>
+      {{end}}
       {{if gt .TotalActiveInFlight 0}}
       <form hx-post="/streams/abort" hx-target="#main" hx-swap="innerHTML" hx-confirm="Abort active requests?">
         <input type="hidden" name="activity" value="{{.ActivityFilter}}">
@@ -330,8 +348,12 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         </div>
         <div class="meta-row">
           {{$autoOn := .AutoReserveEnabled}}
+          {{$autoPreset := .AutoReservePreset}}
           {{if .Clients}}
-            <span>Clients: {{range $i, $c := .Clients}}{{if $i}}, {{end}}<span class="mono-text">{{$c.ID}}</span>{{if $c.AutoReserve}} {{if $autoOn}}<span class="info">(auto-reserve)</span>{{else}}<span class="muted">(auto-reserve off)</span>{{end}}{{end}}{{end}}</span>
+            <span>Clients: {{range $i, $c := .Clients}}{{if $i}}, {{end}}<span class="mono-text">{{$c.ID}}</span>{{if $c.AutoReserve}} {{if $autoOn}}<span class="info">(auto-reserve &middot; {{$autoPreset}})</span>{{else}}<span class="muted">(auto-reserve off)</span>{{end}}{{end}}{{end}}</span>
+          {{end}}
+          {{if .PauseReason}}
+            <span>Note: <span class="mono-text">{{.PauseReason}}</span></span>
           {{end}}
           {{if gt .LastActiveUnix 0}}
             <span>Last active <span data-age="{{.LastActiveUnix}}">{{.LastActiveText}}</span></span>
@@ -358,9 +380,15 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
           {{if .HasAutoReserve}}
           <form hx-post="/user/auto-reserve" hx-target="#main" hx-swap="innerHTML">
             <input type="hidden" name="user" value="{{.ID}}">
-            <input type="hidden" name="enabled" value="{{not .AutoReserveEnabled}}">
             <input type="hidden" name="activity" value="{{$.ActivityFilter}}">
-            <button class="auto-btn" aria-pressed="{{.AutoReserveEnabled}}" data-tip="{{if .AutoReserveEnabled}}Active for {{.AutoReserveClients}}. Requests from {{.AutoReserveClients}} pause other users for {{$.AutoReserveCooldown}} after finishing. Click to turn off.{{else}}Off for {{.AutoReserveClients}}. Click to re-enable auto-reserve.{{end}}">Auto-Reserve ({{$.AutoReserveCooldown}}): {{if .AutoReserveEnabled}}on{{else}}off{{end}}</button>
+            <span class="group-label">Auto-Reserve:</span>
+            <span class="seg">
+              <button class="seg-neutral" name="duration" value="off" aria-pressed="{{eq .AutoReservePreset "off"}}" data-tip="Disable auto-reserve for {{.AutoReserveClients}}.">Off</button>
+              <button class="seg-info" name="duration" value="10m" aria-pressed="{{eq .AutoReservePreset "10m"}}" data-tip="Auto-reserve for 10m after requests from {{.AutoReserveClients}} finish.">10m</button>
+              <button class="seg-info" name="duration" value="20m" aria-pressed="{{eq .AutoReservePreset "20m"}}" data-tip="Auto-reserve for 20m after requests from {{.AutoReserveClients}} finish.">20m</button>
+              <button class="seg-info" name="duration" value="30m" aria-pressed="{{eq .AutoReservePreset "30m"}}" data-tip="Auto-reserve for 30m after requests from {{.AutoReserveClients}} finish.">30m</button>
+              <button class="seg-info" name="duration" value="1h" aria-pressed="{{eq .AutoReservePreset "1h"}}" data-tip="Auto-reserve for 1h after requests from {{.AutoReserveClients}} finish.">1h</button>
+            </span>
           </form>
           {{end}}
 

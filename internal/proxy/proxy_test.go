@@ -207,6 +207,7 @@ func TestProxy507DrainAndRetry(t *testing.T) {
 func FuzzProxyHTTP(f *testing.F) {
 	f.Add("POST", "/v1/chat/completions", `{"model":"m1","stream":true}`)
 	f.Add("GET", "/v1/models", "")
+	f.Add("GET", "/v1/kapi/status", "")
 	f.Add("POST", "/v1/admin/hack", "{}")
 
 	up := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -476,6 +477,7 @@ func FuzzTrustedHeaderProxyHTTP(f *testing.F) {
 	f.Add("POST", "/v1/chat/completions", "alice@example.com", "", "", `{"model":"m1"}`)
 	f.Add("POST", "/v1/chat/completions", "alice@example.com", "bob@example.com", "cross-site", `{"model":"m1"}`)
 	f.Add("GET", "/v1/models", "unknown@example.com", "", "", "")
+	f.Add("GET", "/v1/kapi/status", "alice@example.com", "", "", "")
 
 	up := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

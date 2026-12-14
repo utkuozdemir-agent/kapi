@@ -490,8 +490,40 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 		t.Fatalf("carol trusted status = %d, want 200", resp.StatusCode)
 	}
 
-	// Admin reserves via admin UI; Carol is then denied with 503 on the trusted listener.
-	doAdminPost(t, adminTS.URL+"/reserve", url.Values{"user": {"admin"}, "duration": {"2h"}})
+	// Admin reserves via admin UI with a reason, extends +30m, and Carol checks /v1/kapi/status.
+	doAdminPost(t, adminTS.URL+"/reserve", url.Values{
+		"user":     {"admin"},
+		"duration": {"2h"},
+		"reason":   {"coding sprint"},
+	})
+	doAdminPost(t, adminTS.URL+"/reservation/extend", url.Values{"delta": {"30m"}})
+	doAdminPost(t, adminTS.URL+"/user/auto-reserve", url.Values{"user": {"admin"}, "duration": {"30m"}})
+
+	statusReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		trustedTS.URL+"/v1/kapi/status",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("new status request: %v", err)
+	}
+	statusReq.Header.Set("Tailscale-User-Login", "carol@example.com")
+	statusResp, err := http.DefaultClient.Do(statusReq)
+	if err != nil {
+		t.Fatalf("trusted status: %v", err)
+	}
+	statusBody, _ := io.ReadAll(statusResp.Body)
+	_ = statusResp.Body.Close()
+	if statusResp.StatusCode != http.StatusOK {
+		t.Fatalf("carol /v1/kapi/status = %d, want 200", statusResp.StatusCode)
+	}
+	if !strings.Contains(string(statusBody), `"status":"reserved"`) ||
+		!strings.Contains(string(statusBody), `"reason":"coding sprint"`) ||
+		!strings.Contains(string(statusBody), `"m-alpha"`) {
+		t.Fatalf("unexpected /v1/kapi/status body: %s", string(statusBody))
+	}
+
 	req2, err := http.NewRequestWithContext(
 		context.Background(),
 		http.MethodPost,

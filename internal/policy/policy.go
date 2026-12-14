@@ -49,20 +49,23 @@ type Reservation struct {
 	StartAt time.Time  `yaml:"start_at"`
 	EndAt   *time.Time `yaml:"end_at,omitempty"`
 	Preset  string     `yaml:"preset,omitempty"`
+	Reason  string     `yaml:"reason,omitempty"`
 }
 
 // UserPause holds a member User's pause state (timed or indefinite when Until is nil).
 type UserPause struct {
 	Until  *time.Time `yaml:"until,omitempty"`
 	Preset string     `yaml:"preset,omitempty"`
+	Reason string     `yaml:"reason,omitempty"`
 }
 
 // PersistedState is atomically written to state.yaml.
 type PersistedState struct {
-	Reservation            *Reservation          `yaml:"reservation,omitempty"`
-	UserPauses             map[string]*UserPause `yaml:"user_pauses,omitempty"`
-	ModelMemberEnabled     map[string]bool       `yaml:"model_member_enabled,omitempty"`
-	UserAutoReserveEnabled map[string]bool       `yaml:"user_auto_reserve_enabled,omitempty"`
+	Reservation             *Reservation          `yaml:"reservation,omitempty"`
+	UserPauses              map[string]*UserPause `yaml:"user_pauses,omitempty"`
+	ModelMemberEnabled      map[string]bool       `yaml:"model_member_enabled,omitempty"`
+	UserAutoReserveEnabled  map[string]bool       `yaml:"user_auto_reserve_enabled,omitempty"`
+	UserAutoReserveCooldown map[string]string     `yaml:"user_auto_reserve_cooldown,omitempty"`
 }
 
 type autoReserveState struct {
@@ -177,43 +180,62 @@ type UpstreamHealth struct {
 
 // UserSnapshot is the evaluated state of one User at snapshot time.
 type UserSnapshot struct {
-	ID                 string
-	Name               string
-	Role               config.Role
-	AccessState        AccessState
-	AvailableAt        int64 // 0 = now, -1 = indefinite, >0 = unix seconds
-	PausePreset        string
-	PauseUntil         *time.Time
-	HasAutoReserve     bool
-	AutoReserveEnabled bool
-	ActiveModels       []string
-	Clients            []ClientSummary
-	LastActive         time.Time
-	SessionRequests    int64
-	SessionTokens      int64
+	ID                  string
+	Name                string
+	Role                config.Role
+	AccessState         AccessState
+	AvailableAt         int64 // 0 = now, -1 = indefinite, >0 = unix seconds
+	PausePreset         string
+	PauseUntil          *time.Time
+	PauseReason         string
+	HasAutoReserve      bool
+	AutoReserveEnabled  bool
+	AutoReserveCooldown time.Duration
+	AutoReservePreset   string
+	ActiveModels        []string
+	Clients             []ClientSummary
+	LastActive          time.Time
+	SessionRequests     int64
+	SessionTokens       int64
+}
+
+// UserStatus is the self-serve availability view returned by GET /v1/kapi/status.
+type UserStatus struct {
+	User        string   `json:"user"`
+	Client      string   `json:"client"`
+	Role        string   `json:"role"`
+	Status      string   `json:"status"`
+	Available   bool     `json:"available"`
+	Holder      string   `json:"holder,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
+	AvailableAt *string  `json:"available_at,omitempty"`
+	Indefinite  bool     `json:"indefinite,omitempty"`
+	Models      []string `json:"models"`
 }
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
 type Snapshot struct {
-	Now                 time.Time
-	ReservationState    ReservationState
-	ReservationHolderID string
-	ReservationHolder   string
-	ReservationUntil    int64 // 0 = open, -1 = indefinite, >0 = unix seconds
-	ReservationPreset   string
-	AutoReserveActive   bool
-	AutoReserveCooldown time.Duration
-	Users               []UserSnapshot
-	DiscoveredModels    []string
-	StaleModels         []string
-	ModelMemberEnabled  map[string]bool
-	ModelLastUsed       map[string]time.Time
-	ActiveRequests      map[ActiveKey]int
-	ActiveRequestList   []ActiveRequestSnapshot
-	ActiveSecondsTotal  map[ActiveKey]float64
-	TotalActiveInFlight int
-	RecentActivity      []ActivityEvent
-	Upstream            UpstreamHealth
+	Now                  time.Time
+	ReservationState     ReservationState
+	ReservationHolderID  string
+	ReservationHolder    string
+	ReservationUntil     int64 // 0 = open, -1 = indefinite, >0 = unix seconds
+	ReservationPreset    string
+	ReservationReason    string
+	ReservationCanExtend bool
+	AutoReserveActive    bool
+	AutoReserveCooldown  time.Duration
+	Users                []UserSnapshot
+	DiscoveredModels     []string
+	StaleModels          []string
+	ModelMemberEnabled   map[string]bool
+	ModelLastUsed        map[string]time.Time
+	ActiveRequests       map[ActiveKey]int
+	ActiveRequestList    []ActiveRequestSnapshot
+	ActiveSecondsTotal   map[ActiveKey]float64
+	TotalActiveInFlight  int
+	RecentActivity       []ActivityEvent
+	Upstream             UpstreamHealth
 }
 
 // Engine enforces all kapi access policies, persists runtime state, and tracks in-flight requests.
@@ -257,9 +279,10 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		userSessionToks:  make(map[string]int64),
 		modelLastUsed:    make(map[string]time.Time),
 		state: PersistedState{
-			UserPauses:             make(map[string]*UserPause),
-			ModelMemberEnabled:     make(map[string]bool),
-			UserAutoReserveEnabled: make(map[string]bool),
+			UserPauses:              make(map[string]*UserPause),
+			ModelMemberEnabled:      make(map[string]bool),
+			UserAutoReserveEnabled:  make(map[string]bool),
+			UserAutoReserveCooldown: make(map[string]string),
 		},
 	}
 
@@ -287,11 +310,70 @@ func (e *Engine) ensureDefaults() {
 		e.state.UserAutoReserveEnabled = make(map[string]bool)
 	}
 
+	if e.state.UserAutoReserveCooldown == nil {
+		e.state.UserAutoReserveCooldown = make(map[string]string)
+	}
+
+	defaultPreset := formatDurationPreset(e.cfg.Policy.AutoReserveCooldown)
 	for id := range e.cfg.Users {
-		if _, ok := e.state.UserAutoReserveEnabled[id]; !ok {
+		if raw, ok := e.state.UserAutoReserveCooldown[id]; ok {
+			if strings.EqualFold(strings.TrimSpace(raw), "off") {
+				e.state.UserAutoReserveCooldown[id] = "off"
+				e.state.UserAutoReserveEnabled[id] = false
+			} else if d, err := time.ParseDuration(strings.TrimSpace(raw)); err == nil && d > 0 {
+				e.state.UserAutoReserveCooldown[id] = formatDurationPreset(d)
+				e.state.UserAutoReserveEnabled[id] = true
+			} else {
+				e.state.UserAutoReserveCooldown[id] = defaultPreset
+				e.state.UserAutoReserveEnabled[id] = true
+			}
+
+			continue
+		}
+
+		if enabled, ok := e.state.UserAutoReserveEnabled[id]; ok && !enabled {
+			e.state.UserAutoReserveCooldown[id] = "off"
+			e.state.UserAutoReserveEnabled[id] = false
+		} else {
+			e.state.UserAutoReserveCooldown[id] = defaultPreset
 			e.state.UserAutoReserveEnabled[id] = true
 		}
 	}
+}
+
+func formatDurationPreset(d time.Duration) string {
+	if d <= 0 {
+		return "off"
+	}
+
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+
+	if d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+
+	return d.String()
+}
+
+func (e *Engine) userAutoReserveCooldownLocked(userID string) time.Duration {
+	raw := strings.TrimSpace(e.state.UserAutoReserveCooldown[userID])
+	if strings.EqualFold(raw, "off") {
+		return 0
+	}
+
+	if raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+
+	if !e.state.UserAutoReserveEnabled[userID] {
+		return 0
+	}
+
+	return e.cfg.Policy.AutoReserveCooldown
 }
 
 func (e *Engine) loadState() error {
@@ -455,7 +537,7 @@ func (e *Engine) Admit(
 			return Decision{
 				HTTPStatus:  http.StatusServiceUnavailable,
 				Reason:      "reservation",
-				Message:     formatReservationDenied(holderName, res.EndAt),
+				Message:     formatReservationDenied(holderName, res.EndAt, res.Reason),
 				AvailableAt: avail,
 			}, nil
 		}
@@ -480,11 +562,15 @@ func (e *Engine) Admit(
 	if !holdsManual {
 		if blocked, until := e.isUserBlockedLocked(userID, now); blocked {
 			avail := e.earliestAvailableLocked(userID, now)
+			var pauseReason string
+			if p := e.state.UserPauses[userID]; p != nil {
+				pauseReason = p.Reason
+			}
 
 			return Decision{
 				HTTPStatus:  http.StatusServiceUnavailable,
 				Reason:      "blocked",
-				Message:     formatBlockedDenied(until),
+				Message:     formatBlockedDenied(until, pauseReason),
 				AvailableAt: avail,
 			}, nil
 		}
@@ -500,7 +586,8 @@ func (e *Engine) Admit(
 	}
 
 	// Step 5: Post-admission Auto-Reserve acquisition / extension (only for auto_reserve: true Clients).
-	isAutoClient := client.AutoReserve && e.state.UserAutoReserveEnabled[userID]
+	cooldown := e.userAutoReserveCooldownLocked(userID)
+	isAutoClient := client.AutoReserve && cooldown > 0
 	var acquiredAuto *autoReserveState
 	if !holdsManual && isAutoClient {
 		if e.autoReserve == nil || e.autoReserve.userID != userID {
@@ -508,7 +595,7 @@ func (e *Engine) Admit(
 		}
 
 		e.autoReserve.activeClients++
-		e.autoReserve.until = now.Add(e.cfg.Policy.AutoReserveCooldown)
+		e.autoReserve.until = now.Add(cooldown)
 		acquiredAuto = e.autoReserve
 	}
 
@@ -558,7 +645,12 @@ func (e *Engine) release(reqID uint64) {
 			e.autoReserve.activeClients--
 		}
 
-		e.autoReserve.until = now.Add(e.cfg.Policy.AutoReserveCooldown)
+		cooldown := e.userAutoReserveCooldownLocked(req.userID)
+		if cooldown <= 0 {
+			cooldown = e.cfg.Policy.AutoReserveCooldown
+		}
+
+		e.autoReserve.until = now.Add(cooldown)
 	}
 
 	e.notifyDrainLocked()
@@ -724,6 +816,11 @@ func (e *Engine) RecordUpstreamHealth(healthy bool, modelCount int, errMsg strin
 // SetReservation creates or replaces a manual Reservation and clears any active Auto-Reserve.
 // Pass duration <= 0 for an indefinite Reservation.
 func (e *Engine) SetReservation(userID string, duration time.Duration) error {
+	return e.SetReservationWithReason(userID, duration, "")
+}
+
+// SetReservationWithReason creates or replaces a manual Reservation with an optional reason note.
+func (e *Engine) SetReservationWithReason(userID string, duration time.Duration, reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -733,7 +830,11 @@ func (e *Engine) SetReservation(userID string, duration time.Duration) error {
 
 	now := e.now()
 	preset := "indef"
-	res := &Reservation{UserID: userID, StartAt: now}
+	res := &Reservation{
+		UserID:  userID,
+		StartAt: now,
+		Reason:  sanitizeReason(reason),
+	}
 	if duration > 0 {
 		end := now.Add(duration)
 		res.EndAt = &end
@@ -749,6 +850,68 @@ func (e *Engine) SetReservation(userID string, duration time.Duration) error {
 	if err := e.saveStateLocked(); err != nil {
 		e.state.Reservation = prevRes
 		e.autoReserve = prevAuto
+
+		return err
+	}
+
+	return nil
+}
+
+// ExtendReservation adds delta to the active timed manual Reservation's EndAt.
+func (e *Engine) ExtendReservation(delta time.Duration) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if delta <= 0 {
+		return errors.New("extension duration must be positive")
+	}
+
+	now := e.now()
+	e.expireLocked(now)
+
+	res := e.state.Reservation
+	if res == nil || now.Before(res.StartAt) {
+		return errors.New("no active manual reservation to extend")
+	}
+
+	if res.EndAt == nil {
+		return errors.New("indefinite reservation cannot be extended")
+	}
+
+	prevEnd := *res.EndAt
+	prevPreset := res.Preset
+	nextEnd := prevEnd.Add(delta)
+	res.EndAt = &nextEnd
+	res.Preset = ""
+
+	if err := e.saveStateLocked(); err != nil {
+		res.EndAt = &prevEnd
+		res.Preset = prevPreset
+
+		return err
+	}
+
+	return nil
+}
+
+// SetReservationReason updates the optional reason note on the active manual Reservation.
+func (e *Engine) SetReservationReason(reason string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.now()
+	e.expireLocked(now)
+
+	res := e.state.Reservation
+	if res == nil || now.Before(res.StartAt) {
+		return errors.New("no active manual reservation")
+	}
+
+	prev := res.Reason
+	res.Reason = sanitizeReason(reason)
+
+	if err := e.saveStateLocked(); err != nil {
+		res.Reason = prev
 
 		return err
 	}
@@ -822,6 +985,11 @@ func (e *Engine) CancelReservationForUser(userID string) error {
 // Pass preset == "off" to resume immediately, duration > 0 for a timed pause,
 // or duration <= 0 for an indefinite pause (block).
 func (e *Engine) SetUserPause(userID string, duration time.Duration, preset string) error {
+	return e.SetUserPauseWithReason(userID, duration, preset, "")
+}
+
+// SetUserPauseWithReason sets or clears a member's pause state with an optional reason note.
+func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, preset, reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -834,6 +1002,7 @@ func (e *Engine) SetUserPause(userID string, duration time.Duration, preset stri
 		return errors.New("admin users cannot be paused")
 	}
 
+	cleanReason := sanitizeReason(reason)
 	prev, existed := e.state.UserPauses[userID]
 	switch {
 	case preset == "off":
@@ -844,9 +1013,9 @@ func (e *Engine) SetUserPause(userID string, duration time.Duration, preset stri
 		if p == "" {
 			p = formatPreset(duration)
 		}
-		e.state.UserPauses[userID] = &UserPause{Until: &until, Preset: p}
+		e.state.UserPauses[userID] = &UserPause{Until: &until, Preset: p, Reason: cleanReason}
 	default:
-		e.state.UserPauses[userID] = &UserPause{Preset: "indef"}
+		e.state.UserPauses[userID] = &UserPause{Preset: "indef", Reason: cleanReason}
 	}
 
 	if err := e.saveStateLocked(); err != nil {
@@ -864,6 +1033,15 @@ func (e *Engine) SetUserPause(userID string, duration time.Duration, preset stri
 
 // SetUserAutoReserve toggles Auto-Reserve for a User, clearing any active Auto-Reserve if turned off.
 func (e *Engine) SetUserAutoReserve(userID string, enabled bool) error {
+	if !enabled {
+		return e.SetUserAutoReserveCooldown(userID, 0)
+	}
+
+	return e.SetUserAutoReserveCooldown(userID, e.cfg.Policy.AutoReserveCooldown)
+}
+
+// SetUserAutoReserveCooldown sets a User's Auto-Reserve cooldown duration (<= 0 disables Auto-Reserve).
+func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duration) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -871,19 +1049,35 @@ func (e *Engine) SetUserAutoReserve(userID string, enabled bool) error {
 		return fmt.Errorf("unknown user %q", userID)
 	}
 
-	prevEnabled, existed := e.state.UserAutoReserveEnabled[userID]
+	prevEnabled, existedEnabled := e.state.UserAutoReserveEnabled[userID]
+	prevCooldown, existedCooldown := e.state.UserAutoReserveCooldown[userID]
 	prevAuto := e.autoReserve
 
-	e.state.UserAutoReserveEnabled[userID] = enabled
-	if !enabled && e.autoReserve != nil && e.autoReserve.userID == userID {
-		e.autoReserve = nil
+	if cooldown <= 0 {
+		e.state.UserAutoReserveEnabled[userID] = false
+		e.state.UserAutoReserveCooldown[userID] = "off"
+		if e.autoReserve != nil && e.autoReserve.userID == userID {
+			e.autoReserve = nil
+		}
+	} else {
+		e.state.UserAutoReserveEnabled[userID] = true
+		e.state.UserAutoReserveCooldown[userID] = formatDurationPreset(cooldown)
+		if e.autoReserve != nil && e.autoReserve.userID == userID {
+			e.autoReserve.until = e.now().Add(cooldown)
+		}
 	}
 
 	if err := e.saveStateLocked(); err != nil {
-		if existed {
+		if existedEnabled {
 			e.state.UserAutoReserveEnabled[userID] = prevEnabled
 		} else {
 			delete(e.state.UserAutoReserveEnabled, userID)
+		}
+
+		if existedCooldown {
+			e.state.UserAutoReserveCooldown[userID] = prevCooldown
+		} else {
+			delete(e.state.UserAutoReserveCooldown, userID)
 		}
 
 		e.autoReserve = prevAuto
@@ -1192,25 +1386,35 @@ func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 		snap.ReservationHolderID = res.UserID
 		snap.ReservationHolder = e.cfg.Users[res.UserID].Name
 		snap.ReservationPreset = res.Preset
-
-		if res.EndAt == nil {
-			snap.ReservationUntil = -1
-		} else {
+		snap.ReservationReason = res.Reason
+		snap.ReservationUntil = -1
+		if res.EndAt != nil {
 			snap.ReservationUntil = res.EndAt.Unix()
-		}
-	} else if e.autoReserve != nil {
-		snap.ReservationState = ReservationAutoReserve
-		snap.ReservationHolderID = e.autoReserve.userID
-		snap.ReservationHolder = e.cfg.Users[e.autoReserve.userID].Name
-		snap.AutoReserveActive = e.autoReserve.activeClients > 0
-
-		est := e.autoReserve.until
-		if e.autoReserve.activeClients > 0 {
-			est = now.Add(e.cfg.Policy.AutoReserveCooldown)
+			snap.ReservationCanExtend = true
 		}
 
-		snap.ReservationUntil = est.Unix()
+		return
 	}
+
+	if e.autoReserve == nil {
+		return
+	}
+
+	snap.ReservationState = ReservationAutoReserve
+	snap.ReservationHolderID = e.autoReserve.userID
+	snap.ReservationHolder = e.cfg.Users[e.autoReserve.userID].Name
+	snap.AutoReserveActive = e.autoReserve.activeClients > 0
+
+	est := e.autoReserve.until
+	if e.autoReserve.activeClients > 0 {
+		cooldown := e.userAutoReserveCooldownLocked(e.autoReserve.userID)
+		if cooldown <= 0 {
+			cooldown = e.cfg.Policy.AutoReserveCooldown
+		}
+		est = now.Add(cooldown)
+	}
+
+	snap.ReservationUntil = est.Unix()
 }
 
 func (e *Engine) populateUsersLocked(
@@ -1246,26 +1450,32 @@ func (e *Engine) populateUsersLocked(
 
 		var pausePreset string
 		var pauseUntil *time.Time
+		var pauseReason string
 		if p != nil {
 			pausePreset = p.Preset
 			pauseUntil = p.Until
+			pauseReason = p.Reason
 		}
 
+		cooldown := e.userAutoReserveCooldownLocked(uid)
 		snap.Users = append(snap.Users, UserSnapshot{
-			ID:                 uid,
-			Name:               u.Name,
-			Role:               u.Role,
-			AccessState:        state,
-			AvailableAt:        e.earliestAvailableLocked(uid, now),
-			PausePreset:        pausePreset,
-			PauseUntil:         pauseUntil,
-			HasAutoReserve:     e.userHasAutoReserveClientLocked(uid),
-			AutoReserveEnabled: e.state.UserAutoReserveEnabled[uid],
-			ActiveModels:       models,
-			Clients:            clientsByUser[uid],
-			LastActive:         e.userLastActive[uid],
-			SessionRequests:    e.userSessionReqs[uid],
-			SessionTokens:      e.userSessionToks[uid],
+			ID:                  uid,
+			Name:                u.Name,
+			Role:                u.Role,
+			AccessState:         state,
+			AvailableAt:         e.earliestAvailableLocked(uid, now),
+			PausePreset:         pausePreset,
+			PauseUntil:          pauseUntil,
+			PauseReason:         pauseReason,
+			HasAutoReserve:      e.userHasAutoReserveClientLocked(uid),
+			AutoReserveEnabled:  cooldown > 0,
+			AutoReserveCooldown: cooldown,
+			AutoReservePreset:   formatDurationPreset(cooldown),
+			ActiveModels:        models,
+			Clients:             clientsByUser[uid],
+			LastActive:          e.userLastActive[uid],
+			SessionRequests:     e.userSessionReqs[uid],
+			SessionTokens:       e.userSessionToks[uid],
 		})
 	}
 }
@@ -1293,18 +1503,136 @@ func (e *Engine) userAccessStateLocked(uid string, snap Snapshot, now time.Time)
 	return AccessAllowed
 }
 
-func formatReservationDenied(holder string, endAt *time.Time) string {
-	if endAt == nil {
-		return fmt.Sprintf("Server is reserved for %s indefinitely", holder)
+// StatusForUser returns the caller's own effective availability and allowed models.
+func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.now()
+	e.expireLocked(now)
+
+	u := e.cfg.Users[userID]
+	var snap Snapshot
+	e.populateReservationLocked(&snap, now)
+	access := e.userAccessStateLocked(userID, snap, now)
+	availUnix := e.earliestAvailableLocked(userID, now)
+
+	models := make([]string, 0, len(e.discoveredModels))
+	for _, m := range e.discoveredModels {
+		if u.Role == config.RoleAdmin || e.isModelEnabledForMemberLocked(m) {
+			models = append(models, m)
+		}
 	}
 
-	return fmt.Sprintf("Server is reserved for %s until %s", holder, endAt.UTC().Format(time.RFC3339))
+	out := UserStatus{
+		User:   u.Name,
+		Client: clientID,
+		Role:   string(u.Role),
+		Models: models,
+	}
+
+	switch access {
+	case AccessAllowed:
+		out.Status = "available"
+		out.Available = true
+	case AccessHoldingReservation:
+		out.Status = "holding_reservation"
+		out.Available = true
+		out.Holder = snap.ReservationHolder
+		out.Reason = snap.ReservationReason
+	case AccessHoldingAutoReserve:
+		out.Status = "holding_auto_reserve"
+		out.Available = true
+		out.Holder = snap.ReservationHolder
+	case AccessDeniedReservation:
+		out.Status = "reserved"
+		out.Holder = snap.ReservationHolder
+		out.Reason = snap.ReservationReason
+	case AccessDeniedAutoReserve:
+		out.Status = "auto_reserved"
+		out.Holder = snap.ReservationHolder
+	case AccessDeniedBlocked:
+		out.Status = "paused"
+		if p := e.state.UserPauses[userID]; p != nil {
+			out.Reason = p.Reason
+		}
+	case AccessDeniedBlockedIndef:
+		out.Status = "blocked"
+		if p := e.state.UserPauses[userID]; p != nil {
+			out.Reason = p.Reason
+		}
+	}
+
+	if !out.Available {
+		switch {
+		case availUnix < 0:
+			out.Indefinite = true
+		case availUnix > 0:
+			ts := time.Unix(availUnix, 0).UTC().Format(time.RFC3339)
+			out.AvailableAt = &ts
+		}
+	}
+
+	return out
 }
 
-func formatBlockedDenied(until *time.Time) string {
-	if until == nil {
-		return "Access is currently paused"
+func sanitizeReason(raw string) string {
+	var b strings.Builder
+	prevSpace := true
+	runes := 0
+
+	for _, r := range strings.TrimSpace(raw) {
+		if r < 0x20 || r == 0x7f || r == '\t' || r == '\n' || r == '\r' {
+			r = ' '
+		}
+
+		if r == ' ' {
+			if prevSpace {
+				continue
+			}
+
+			prevSpace = true
+		} else {
+			prevSpace = false
+		}
+
+		if runes >= 120 {
+			break
+		}
+
+		b.WriteRune(r)
+		runes++
 	}
 
-	return "Access is paused until " + until.UTC().Format(time.RFC3339)
+	return strings.TrimSpace(b.String())
+}
+
+func formatReservationDenied(holder string, endAt *time.Time, reason string) string {
+	var base string
+	if endAt == nil {
+		base = fmt.Sprintf("Server is reserved for %s indefinitely", holder)
+	} else {
+		base = fmt.Sprintf("Server is reserved for %s until %s", holder, endAt.UTC().Format(time.RFC3339))
+	}
+
+	if reason != "" {
+		return fmt.Sprintf("%s (%s)", base, reason)
+	}
+
+	return base
+}
+
+func formatBlockedDenied(until *time.Time, reason string) string {
+	var base string
+	if until == nil {
+		base = "Access is currently paused"
+	} else {
+		base = "Access is paused until " + until.UTC().Format(time.RFC3339)
+	}
+
+	if reason != "" {
+		return fmt.Sprintf("%s (%s)", base, reason)
+	}
+
+	return base
 }

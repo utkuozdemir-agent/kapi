@@ -118,13 +118,13 @@ func FuzzPolicyActions(f *testing.F) {
 		eng.UpdateDiscoveredModels([]string{"m1"})
 
 		dur := time.Duration(secs%86400) * time.Second
-		switch action % 5 {
+		switch action % 8 {
 		case 0:
-			_ = eng.SetReservation("alice", dur)
+			_ = eng.SetReservationWithReason("alice", dur, "fuzz\nnote")
 		case 1:
 			_ = eng.CancelReservation()
 		case 2:
-			_ = eng.SetUserPause("bob", dur, "2h")
+			_ = eng.SetUserPauseWithReason("bob", dur, "2h", "pause note")
 		case 3:
 			_ = eng.SetModelMemberEnabled("m1", secs%2 == 0)
 		case 4:
@@ -132,10 +132,80 @@ func FuzzPolicyActions(f *testing.F) {
 			if dec.Allowed {
 				lease.Release()
 			}
+		case 5:
+			_ = eng.ExtendReservation(dur)
+		case 6:
+			_ = eng.SetUserAutoReserveCooldown("alice", dur)
+		case 7:
+			_ = eng.StatusForUser("bob", "bob_cli")
 		}
 
 		_ = eng.Snapshot()
 	})
+}
+
+func TestAutoReserveCooldownExtendReasonAndSelfStatus(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	statePath := t.TempDir() + "/state.yaml"
+	eng, err := policy.New(testConfig(), statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	// #24: Set per-user Auto-Reserve cooldown to 30m and verify persistence.
+	require.NoError(t, eng.SetUserAutoReserveCooldown("alice", 30*time.Minute))
+	dec, lease := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, lease.AutoReserved())
+	lease.Release()
+
+	now = now.Add(20 * time.Minute)
+	dec, _ = eng.Admit("bob", "bob_cli", "m1", nil)
+	require.False(t, dec.Allowed, "bob should still be denied 20m into 30m auto-reserve")
+
+	reloaded, err := policy.New(testConfig(), statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	var aliceSnap policy.UserSnapshot
+	for _, u := range reloaded.Snapshot().Users {
+		if u.ID == "alice" {
+			aliceSnap = u
+		}
+	}
+	require.Equal(t, "30m", aliceSnap.AutoReservePreset)
+	require.Equal(t, 30*time.Minute, aliceSnap.AutoReserveCooldown)
+
+	// #27: Reserve with reason, extend by +30m, verify 503 message and StatusForUser.
+	require.NoError(t, eng.SetReservationWithReason("alice", time.Hour, "running\nbenchmarks"))
+	beforeUntil := eng.Snapshot().ReservationUntil
+	require.NoError(t, eng.ExtendReservation(30*time.Minute))
+	snap := eng.Snapshot()
+	require.Equal(t, beforeUntil+1800, snap.ReservationUntil)
+	require.True(t, snap.ReservationCanExtend)
+	require.Equal(t, "running benchmarks", snap.ReservationReason)
+
+	dec, _ = eng.Admit("bob", "bob_cli", "m1", nil)
+	require.False(t, dec.Allowed)
+	require.Equal(t, http.StatusServiceUnavailable, dec.HTTPStatus)
+	require.Contains(t, dec.Message, "(running benchmarks)")
+
+	// #25: StatusForUser reports caller's own availability and models.
+	bobStatus := eng.StatusForUser("bob", "bob_cli")
+	require.False(t, bobStatus.Available)
+	require.Equal(t, "reserved", bobStatus.Status)
+	require.Equal(t, "Alice", bobStatus.Holder)
+	require.Equal(t, "running benchmarks", bobStatus.Reason)
+	require.NotNil(t, bobStatus.AvailableAt)
+	require.Equal(t, []string{"m1"}, bobStatus.Models)
+
+	aliceStatus := eng.StatusForUser("alice", "alice_cli")
+	require.True(t, aliceStatus.Available)
+	require.Equal(t, "holding_reservation", aliceStatus.Status)
+
+	// Update reason and cancel.
+	require.NoError(t, eng.SetReservationReason("updated note"))
+	require.Equal(t, "updated note", eng.Snapshot().ReservationReason)
+	require.NoError(t, eng.CancelReservation())
+	require.Error(t, eng.ExtendReservation(30*time.Minute))
 }
 
 func TestAutoReservePointerIsolationAndEmptyModelDeniedForMember(t *testing.T) {

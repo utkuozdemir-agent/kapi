@@ -229,7 +229,23 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, auth authFunc
 		return
 	}
 
+	if r.Method == http.MethodGet && canonicalPath == "/v1/kapi/status" {
+		s.handleSelfStatus(w, cl)
+
+		return
+	}
+
 	s.handleInference(w, r, cl, usage.Endpoint(canonicalPath))
+}
+
+func (s *Server) handleSelfStatus(w http.ResponseWriter, cl clientEntry) {
+	st := s.engine.StatusForUser(cl.userID, cl.id)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if err := json.NewEncoder(w).Encode(st); err != nil {
+		s.logger.Warn("write self-status response failed", "error", err)
+	}
 }
 
 func (s *Server) authenticateKeyRequest(w http.ResponseWriter, r *http.Request) (clientEntry, bool) {
@@ -262,7 +278,7 @@ func (s *Server) authenticateHeaderRequest(w http.ResponseWriter, r *http.Reques
 }
 
 func isAllowedRoute(method, path string) bool {
-	if method == http.MethodGet && path == "/v1/models" {
+	if method == http.MethodGet && (path == "/v1/models" || path == "/v1/kapi/status") {
 		return true
 	}
 

@@ -115,6 +115,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.handlePage)
 	mux.HandleFunc("GET /status", s.handleStatus)
 	mux.HandleFunc("POST /reserve", s.handleReserve)
+	mux.HandleFunc("POST /reservation/extend", s.handleExtendReservation)
+	mux.HandleFunc("POST /reservation/reason", s.handleReservationReason)
 	mux.HandleFunc("POST /reservation/cancel", s.handleCancelReservation)
 	mux.HandleFunc("POST /streams/abort", s.handleAbortStreams)
 	mux.HandleFunc("POST /request/cancel", s.handleCancelRequest)
@@ -180,8 +182,10 @@ type userView struct {
 	ReservePreset       string
 	IsReservationHolder bool
 	PausePreset         string
+	PauseReason         string
 	HasAutoReserve      bool
 	AutoReserveEnabled  bool
+	AutoReservePreset   string
 	AutoReserveClients  string
 	Clients             []clientView
 	LastActiveUnix      int64
@@ -220,28 +224,30 @@ type activityView struct {
 }
 
 type viewData struct {
-	Flash               flash
-	Version             string
-	UpstreamURL         string
-	UpstreamHealthy     bool
-	UpstreamChecked     bool
-	UpstreamError       string
-	UpstreamModelCount  int
-	DashboardURL        string
-	ProxyURL            string
-	ReservationState    int
-	ReservationHolder   string
-	BannerDetail        string
-	AutoReserveCooldown string
-	TotalActiveInFlight int
-	ActiveRequests      []activeReqView
-	Users               []userView
-	Models              []modelView
-	StaleModels         []string
-	ActivityFilter      string
-	Activity            []activityView
-	TotalActivityCount  int
-	DeniedActivityCount int
+	Flash                flash
+	Version              string
+	UpstreamURL          string
+	UpstreamHealthy      bool
+	UpstreamChecked      bool
+	UpstreamError        string
+	UpstreamModelCount   int
+	DashboardURL         string
+	ProxyURL             string
+	ReservationState     int
+	ReservationHolder    string
+	ReservationReason    string
+	ReservationCanExtend bool
+	BannerDetail         string
+	AutoReserveCooldown  string
+	TotalActiveInFlight  int
+	ActiveRequests       []activeReqView
+	Users                []userView
+	Models               []modelView
+	StaleModels          []string
+	ActivityFilter       string
+	Activity             []activityView
+	TotalActivityCount   int
+	DeniedActivityCount  int
 }
 
 func formatCooldown(d time.Duration) string {
@@ -269,21 +275,23 @@ func (s *Server) buildView(f flash, activityFilter string) viewData {
 	}
 
 	data := viewData{
-		Flash:               f,
-		Version:             ver,
-		UpstreamURL:         s.meta.UpstreamURL,
-		UpstreamHealthy:     snap.Upstream.Healthy,
-		UpstreamChecked:     !snap.Upstream.LastCheck.IsZero(),
-		UpstreamError:       snap.Upstream.LastError,
-		UpstreamModelCount:  snap.Upstream.ModelCount,
-		DashboardURL:        s.meta.DashboardURL,
-		ProxyURL:            s.meta.ProxyURL,
-		ReservationState:    int(snap.ReservationState),
-		ReservationHolder:   snap.ReservationHolder,
-		AutoReserveCooldown: cooldownStr,
-		TotalActiveInFlight: snap.TotalActiveInFlight,
-		StaleModels:         snap.StaleModels,
-		ActivityFilter:      activityFilter,
+		Flash:                f,
+		Version:              ver,
+		UpstreamURL:          s.meta.UpstreamURL,
+		UpstreamHealthy:      snap.Upstream.Healthy,
+		UpstreamChecked:      !snap.Upstream.LastCheck.IsZero(),
+		UpstreamError:        snap.Upstream.LastError,
+		UpstreamModelCount:   snap.Upstream.ModelCount,
+		DashboardURL:         s.meta.DashboardURL,
+		ProxyURL:             s.meta.ProxyURL,
+		ReservationState:     int(snap.ReservationState),
+		ReservationHolder:    snap.ReservationHolder,
+		ReservationReason:    snap.ReservationReason,
+		ReservationCanExtend: snap.ReservationCanExtend,
+		AutoReserveCooldown:  cooldownStr,
+		TotalActiveInFlight:  snap.TotalActiveInFlight,
+		StaleModels:          snap.StaleModels,
+		ActivityFilter:       activityFilter,
 	}
 
 	data.BannerDetail = formatBannerDetail(snap, cooldownStr)
@@ -379,8 +387,10 @@ func buildUserViews(snap policy.Snapshot) []userView {
 			ReservePreset:       reservePreset,
 			IsReservationHolder: isHolder,
 			PausePreset:         pausePreset,
+			PauseReason:         u.PauseReason,
 			HasAutoReserve:      u.HasAutoReserve,
 			AutoReserveEnabled:  u.AutoReserveEnabled,
+			AutoReservePreset:   u.AutoReservePreset,
 			AutoReserveClients:  strings.Join(autoClients, ", "),
 			Clients:             clients,
 			SessionRequests:     u.SessionRequests,
@@ -640,7 +650,8 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.engine.SetReservation(userID, dur); err != nil {
+	reason := r.FormValue("reason")
+	if err := s.engine.SetReservationWithReason(userID, dur, reason); err != nil {
 		s.logger.Warn("admin action failed", "action", "reserve", "user", userID, "error", err)
 		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
@@ -648,6 +659,37 @@ func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, r, "main", flash{Text: "Reservation updated"})
+}
+
+func (s *Server) handleExtendReservation(w http.ResponseWriter, r *http.Request) {
+	deltaStr := r.FormValue("delta")
+	delta, err := time.ParseDuration(deltaStr)
+	if err != nil || delta <= 0 || delta > 24*time.Hour {
+		s.render(w, r, "main", flash{Text: "Invalid extension duration", Err: true})
+
+		return
+	}
+
+	if err := s.engine.ExtendReservation(delta); err != nil {
+		s.logger.Warn("admin action failed", "action", "extend_reservation", "delta", deltaStr, "error", err)
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
+
+		return
+	}
+
+	s.render(w, r, "main", flash{Text: "Extended reservation by " + deltaStr})
+}
+
+func (s *Server) handleReservationReason(w http.ResponseWriter, r *http.Request) {
+	reason := r.FormValue("reason")
+	if err := s.engine.SetReservationReason(reason); err != nil {
+		s.logger.Warn("admin action failed", "action", "reservation_reason", "error", err)
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
+
+		return
+	}
+
+	s.render(w, r, "main", flash{Text: "Reservation note saved"})
 }
 
 func (s *Server) handleCancelReservation(w http.ResponseWriter, r *http.Request) {
@@ -714,7 +756,8 @@ func (s *Server) handleUserPause(w http.ResponseWriter, r *http.Request) {
 		msg = "Paused for " + durStr
 	}
 
-	if err := s.engine.SetUserPause(userID, dur, durStr); err != nil {
+	reason := r.FormValue("reason")
+	if err := s.engine.SetUserPauseWithReason(userID, dur, durStr, reason); err != nil {
 		s.logger.Warn("admin action failed", "action", "user_pause", "user", userID, "error", err)
 		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
 
@@ -726,6 +769,13 @@ func (s *Server) handleUserPause(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUserAutoReserve(w http.ResponseWriter, r *http.Request) {
 	userID := r.FormValue("user")
+	durStr := strings.TrimSpace(r.FormValue("duration"))
+	if durStr != "" {
+		s.handleUserAutoReserveDuration(w, r, userID, durStr)
+
+		return
+	}
+
 	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
 	if err != nil {
 		s.render(w, r, "main", flash{Text: "Invalid enabled value", Err: true})
@@ -741,6 +791,34 @@ func (s *Server) handleUserAutoReserve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, r, "main", flash{Text: "Auto-Reserve updated"})
+}
+
+func (s *Server) handleUserAutoReserveDuration(w http.ResponseWriter, r *http.Request, userID, durStr string) {
+	var dur time.Duration
+	if durStr != "off" {
+		var err error
+		dur, err = time.ParseDuration(durStr)
+		if err != nil || dur <= 0 {
+			s.render(w, r, "main", flash{Text: "Invalid auto-reserve duration", Err: true})
+
+			return
+		}
+	}
+
+	if err := s.engine.SetUserAutoReserveCooldown(userID, dur); err != nil {
+		s.logger.Warn("admin action failed", "action", "user_auto_reserve", "user", userID, "error", err)
+		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
+
+		return
+	}
+
+	if dur <= 0 {
+		s.render(w, r, "main", flash{Text: "Auto-Reserve turned off"})
+
+		return
+	}
+
+	s.render(w, r, "main", flash{Text: "Auto-Reserve set to " + durStr})
 }
 
 func (s *Server) handleModelToggle(w http.ResponseWriter, r *http.Request) {

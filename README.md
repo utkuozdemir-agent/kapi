@@ -6,7 +6,7 @@
 
 ## Features
 
-- **Reliable zero-buffering proxy:** Proxies `/v1/models`, `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, and `/v1/messages` (with optional `/openai` prefix strip), preserving request JSON verbatim and cancelling upstream work immediately on client disconnect.
+- **Reliable zero-buffering proxy:** Proxies `/v1/models`, `/v1/kapi/status` (self-serve caller availability), `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, and `/v1/messages` (with optional `/openai` prefix strip), preserving request JSON verbatim and cancelling upstream work immediately on client disconnect.
 - **Exclusive Reservations & Auto-Reserve:** Reserve the server for any **User** (`2h`, `4h`, `8h`, `24h`, or indefinite) with one click, or let eligible **Clients** automatically claim an ephemeral reservation while actively sending inference requests (with graceful drain and retry on upstream memory-pressure `507` responses).
 - **Per-User & Per-Model Controls:** Persistent `allowed` / `blocked` baselines with timed opposite overrides, plus dynamic `/v1/models` discovery with per-model `member` toggles.
 - **Clean Control UI:** Embedded Go `html/template` + HTMX dark-theme interface served on a dedicated `--admin-listen` port (`:9090`), isolated from `--proxy-listen` (`:8080`).

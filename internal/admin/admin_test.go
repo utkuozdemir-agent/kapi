@@ -131,7 +131,11 @@ func TestAdminFaviconAssets(t *testing.T) {
 func FuzzAdminHTTP(f *testing.F) {
 	f.Add(http.MethodGet, "/", "")
 	f.Add(http.MethodGet, "/status", "")
-	f.Add(http.MethodPost, "/reserve", "user=alice&duration=2h")
+	f.Add(http.MethodPost, "/reserve", "user=alice&duration=2h&reason=benchmarking")
+	f.Add(http.MethodPost, "/reservation/extend", "delta=30m")
+	f.Add(http.MethodPost, "/reservation/reason", "reason=updated")
+	f.Add(http.MethodPost, "/user/auto-reserve", "user=alice&duration=30m")
+	f.Add(http.MethodPost, "/user/auto-reserve", "user=alice&duration=off")
 	f.Add(http.MethodPost, "/reserve", "user=alice&duration=off")
 	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=2h")
 	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=off")
