@@ -19,7 +19,7 @@ This is the timeless knowledge base for humans and agents working in `kapi`. Kee
 
 ## Tooling and conventions
 
-- Use `Taskfile.yml` (`task fmt`, `task lint`, `task test`, `task test-race`, `task test:fuzz`, `task build`, `task shared-dashboard`).
+- Use `Taskfile.yml` (`task fmt`, `task lint`, `task test`, `task test-race`, `task test:fuzz`, `task build`, `task shared-dashboard`, `task screenshots`).
 - **Fuzz wherever it makes sense:** Whenever adding or changing HTTP handlers, SSE/JSON parsers, request rewriters, config loaders, or policy state transitions, add or extend Go fuzz targets (`func Fuzz...`) and run `task test:fuzz` to catch panics and malformed-input edge cases.
 - Personal repo conventions: MIT license, unsigned DCO commits (`git commit -s`), linear history on `main`, zero AI attribution.
 - Keep `kapi` completely generic: no personal names, private IPs, or homelab-specific details in git.
