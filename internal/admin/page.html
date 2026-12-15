@@ -380,7 +380,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
   <ul>
     <li><strong>Reserve:</strong> Locks the server to one user for the chosen duration. Everyone else gets HTTP 503 with a retry time.</li>
     <li><strong>Auto-Reserve (default {{.AutoReserveCooldown}}):</strong> When an eligible client sends a request, other members are paused until that user's cooldown expires after their last request. Member auto-reserves are capped in total duration and admins can always preempt them.</li>
-    <li><strong>Pause:</strong> Pauses one member for a duration (or indefinitely with &infin;) without reserving the server for anyone else. Select Off to resume.</li>
+    <li><strong>Pause:</strong> Pauses one user (including admins on their inference clients) for a duration (or indefinitely with &infin;) without reserving the server for anyone else. Select Off to resume.</li>
     <li><strong>Models:</strong> Controls whether each model is Admin only or also available to Members. Admins can always use every model.</li>
   </ul>
 </details>
@@ -405,6 +405,9 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
           <span class="badge info" data-tip="Server is auto-reserved because an auto-reserve client was recently active.">AUTO-RESERVED · {{.ReservationHolder}}</span>
         {{else}}
           <span class="badge purple" data-tip="Server is manually reserved for one user.">RESERVED · {{.ReservationHolder}}</span>
+        {{end}}
+        {{if gt .MaxConcurrentRequests 0}}
+          <span class="badge {{if ge .CountedActiveInFlight .MaxConcurrentRequests}}warn{{else}}muted{{end}}" data-tip="In-flight counted inference requests out of the configured upstream concurrency limit.">{{.CountedActiveInFlight}} / {{.MaxConcurrentRequests}} SLOTS</span>
         {{end}}
       </div>
       <div class="sub">{{.BannerDetail}}{{if and .Maintenance .MaintenanceReason}} &middot; Note: <span class="mono-text">{{.MaintenanceReason}}</span>{{else if and (not .Maintenance) .ReservationReason}} &middot; Note: <span class="mono-text">{{.ReservationReason}}</span>{{end}}</div>
@@ -453,7 +456,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         <div class="top">
           <div class="title">
             {{.Name}}
-            {{if eq .Role "admin"}}<span class="badge purple" data-tip="Admin users can always access every model and cannot be paused.">ADMIN</span>{{end}}
+            {{if eq .Role "admin"}}<span class="badge purple" data-tip="Admin users can access every model and preempt member auto-reserves.">ADMIN</span>{{end}}
             <span class="badge {{.BadgeTone}}" data-tip="Current effective access state for {{.Name}}.">{{.BadgeText}}</span>
           </div>
           {{if .ActiveText}}
@@ -465,8 +468,9 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
         <div class="meta-row">
           {{$autoOn := .AutoReserveEnabled}}
           {{$autoPreset := .AutoReservePreset}}
+          {{$hasSubset := .HasClientAutoReserveSubset}}
           {{if .Clients}}
-            <span>Clients: {{range $i, $c := .Clients}}{{if $i}}, {{end}}<span class="mono-text">{{$c.ID}}</span>{{if $c.AutoReserve}} {{if $autoOn}}<span class="info">(auto-reserve &middot; {{$autoPreset}})</span>{{else}}<span class="muted">(auto-reserve off)</span>{{end}}{{end}}{{end}}</span>
+            <span>Clients: {{range $i, $c := .Clients}}{{if $i}}, {{end}}<span class="mono-text">{{$c.ID}}</span>{{if and $autoOn (or $c.AutoReserve (not $hasSubset))}} <span class="info">(auto-reserve &middot; {{$autoPreset}})</span>{{else if and (not $autoOn) $c.AutoReserve}} <span class="muted">(auto-reserve off)</span>{{end}}{{end}}</span>
           {{end}}
           {{if .PauseReason}}
             <span>Note: <span class="mono-text">{{.PauseReason}}</span></span>
@@ -492,7 +496,6 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             </span>
           </form>
 
-          {{if .HasAutoReserve}}
           <form hx-post="/user/auto-reserve" hx-include="#activity-filter, #activity-limit">
             <input type="hidden" name="user" value="{{.ID}}">
             <span class="group-label">Auto-Reserve:</span>
@@ -504,9 +507,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
               <button class="seg-info" name="duration" value="1h" aria-pressed="{{eq .AutoReservePreset "1h"}}" data-tip="Auto-reserve for 1h after requests from {{.AutoReserveClients}} finish.">1h</button>
             </span>
           </form>
-          {{end}}
 
-          {{if eq .Role "member"}}
           <form hx-post="/user/pause" hx-include="#activity-filter, #activity-limit">
             <input type="hidden" name="user" value="{{.ID}}">
             <span class="group-label">Pause:</span>
@@ -519,7 +520,6 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
               <button class="seg-fail" name="duration" value="indef" aria-pressed="{{eq .PausePreset "indef"}}" data-tip="Block {{.Name}} indefinitely until set back to Off.">&infin;</button>
             </span>
           </form>
-          {{end}}
         </div>
       </article>
       {{end}}

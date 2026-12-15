@@ -191,26 +191,26 @@ type clientView struct {
 }
 
 type userView struct {
-	ID                  string
-	Name                string
-	Role                string
-	BadgeTone           string
-	BadgeText           string
-	UntilText           string
-	ActiveText          string
-	ReservePreset       string
-	IsReservationHolder bool
-	PausePreset         string
-	PauseReason         string
-	HasAutoReserve      bool
-	AutoReserveEnabled  bool
-	AutoReservePreset   string
-	AutoReserveClients  string
-	Clients             []clientView
-	LastActiveUnix      int64
-	LastActiveText      string
-	SessionRequests     int64
-	SessionTokensText   string
+	ID                         string
+	Name                       string
+	Role                       string
+	BadgeTone                  string
+	BadgeText                  string
+	UntilText                  string
+	ActiveText                 string
+	ReservePreset              string
+	IsReservationHolder        bool
+	PausePreset                string
+	PauseReason                string
+	HasClientAutoReserveSubset bool
+	AutoReserveEnabled         bool
+	AutoReservePreset          string
+	AutoReserveClients         string
+	Clients                    []clientView
+	LastActiveUnix             int64
+	LastActiveText             string
+	SessionRequests            int64
+	SessionTokensText          string
 }
 
 type modelView struct {
@@ -277,6 +277,8 @@ type viewData struct {
 	BannerDetail          string
 	AutoReserveCooldown   string
 	TotalActiveInFlight   int
+	CountedActiveInFlight int
+	MaxConcurrentRequests int
 	ActiveRequests        []activeReqView
 	Users                 []userView
 	Models                []modelView
@@ -336,31 +338,33 @@ func (s *Server) buildView(f flash, activityFilter string, activityLimit int, is
 	}
 
 	data := viewData{
-		Flash:                f,
-		Version:              ver,
-		UpstreamName:         s.meta.UpstreamName,
-		UpstreamType:         s.meta.UpstreamType,
-		UpstreamTypeLabel:    upstreamTypeLabel(s.meta.UpstreamType),
-		UpstreamURL:          s.meta.UpstreamURL,
-		UpstreamHealthy:      snap.Upstream.Healthy,
-		UpstreamChecked:      !snap.Upstream.LastCheck.IsZero(),
-		UpstreamError:        snap.Upstream.LastError,
-		UpstreamModelCount:   snap.Upstream.ModelCount,
-		DashboardURL:         s.meta.DashboardURL,
-		ProxyURL:             s.meta.ProxyURL,
-		Maintenance:          snap.Maintenance,
-		MaintenanceReason:    snap.MaintenanceReason,
-		ReservationState:     int(snap.ReservationState),
-		ReservationHolder:    snap.ReservationHolder,
-		ReservationReason:    snap.ReservationReason,
-		ReservationCanExtend: snap.ReservationCanExtend,
-		ReservationStartNano: snap.ReservationStartNano,
-		AutoReserveCooldown:  cooldownStr,
-		TotalActiveInFlight:  snap.TotalActiveInFlight,
-		StaleModels:          snap.StaleModels,
-		ActivityFilter:       activityFilter,
-		ActivityLimit:        activityLimit,
-		IsPoll:               isPoll,
+		Flash:                 f,
+		Version:               ver,
+		UpstreamName:          s.meta.UpstreamName,
+		UpstreamType:          s.meta.UpstreamType,
+		UpstreamTypeLabel:     upstreamTypeLabel(s.meta.UpstreamType),
+		UpstreamURL:           s.meta.UpstreamURL,
+		UpstreamHealthy:       snap.Upstream.Healthy,
+		UpstreamChecked:       !snap.Upstream.LastCheck.IsZero(),
+		UpstreamError:         snap.Upstream.LastError,
+		UpstreamModelCount:    snap.Upstream.ModelCount,
+		DashboardURL:          s.meta.DashboardURL,
+		ProxyURL:              s.meta.ProxyURL,
+		Maintenance:           snap.Maintenance,
+		MaintenanceReason:     snap.MaintenanceReason,
+		ReservationState:      int(snap.ReservationState),
+		ReservationHolder:     snap.ReservationHolder,
+		ReservationReason:     snap.ReservationReason,
+		ReservationCanExtend:  snap.ReservationCanExtend,
+		ReservationStartNano:  snap.ReservationStartNano,
+		AutoReserveCooldown:   cooldownStr,
+		TotalActiveInFlight:   snap.TotalActiveInFlight,
+		CountedActiveInFlight: snap.CountedActiveInFlight,
+		MaxConcurrentRequests: snap.MaxConcurrentRequests,
+		StaleModels:           snap.StaleModels,
+		ActivityFilter:        activityFilter,
+		ActivityLimit:         activityLimit,
+		IsPoll:                isPoll,
 	}
 
 	data.BannerDetail = formatBannerDetail(snap, cooldownStr)
@@ -487,28 +491,40 @@ func buildUserViews(snap policy.Snapshot) []userView {
 
 		clients := make([]clientView, 0, len(u.Clients))
 		var autoClients []string
+		allClients := make([]string, 0, len(u.Clients))
 		for _, c := range u.Clients {
 			clients = append(clients, clientView{ID: c.ID, AutoReserve: c.AutoReserve})
+			allClients = append(allClients, c.ID)
 			if c.AutoReserve {
 				autoClients = append(autoClients, c.ID)
 			}
 		}
 
+		hasSubset := len(autoClients) > 0
+		if !hasSubset {
+			autoClients = allClients
+		}
+
+		autoClientsLabel := strings.Join(autoClients, ", ")
+		if autoClientsLabel == "" {
+			autoClientsLabel = u.Name
+		}
+
 		uv := userView{
-			ID:                  u.ID,
-			Name:                u.Name,
-			Role:                string(u.Role),
-			ReservePreset:       reservePreset,
-			IsReservationHolder: isHolder,
-			PausePreset:         pausePreset,
-			PauseReason:         u.PauseReason,
-			HasAutoReserve:      u.HasAutoReserve,
-			AutoReserveEnabled:  u.AutoReserveEnabled,
-			AutoReservePreset:   u.AutoReservePreset,
-			AutoReserveClients:  strings.Join(autoClients, ", "),
-			Clients:             clients,
-			SessionRequests:     u.SessionRequests,
-			SessionTokensText:   formatTokens(u.SessionTokens),
+			ID:                         u.ID,
+			Name:                       u.Name,
+			Role:                       string(u.Role),
+			ReservePreset:              reservePreset,
+			IsReservationHolder:        isHolder,
+			PausePreset:                pausePreset,
+			PauseReason:                u.PauseReason,
+			HasClientAutoReserveSubset: hasSubset,
+			AutoReserveEnabled:         u.AutoReserveEnabled,
+			AutoReservePreset:          u.AutoReservePreset,
+			AutoReserveClients:         autoClientsLabel,
+			Clients:                    clients,
+			SessionRequests:            u.SessionRequests,
+			SessionTokensText:          formatTokens(u.SessionTokens),
 		}
 
 		if !u.LastActive.IsZero() {

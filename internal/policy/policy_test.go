@@ -108,39 +108,65 @@ func TestWaitForDrainAndAbort(t *testing.T) {
 }
 
 func FuzzPolicyActions(f *testing.F) {
-	f.Add(uint8(0), int64(3600))
-	f.Add(uint8(1), int64(0))
-	f.Add(uint8(2), int64(-1))
+	f.Add([]byte{4, 4, 4, 4, 9, 4, 10, 4})
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
 
-	f.Fuzz(func(t *testing.T, action uint8, secs int64) {
+	f.Fuzz(func(t *testing.T, ops []byte) {
 		now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
-		eng, err := policy.New(testConfig(), "", func() time.Time { return now })
+		cfg := testConfig()
+		cfg.Upstream.MaxConcurrentRequests = 3
+		eng, err := policy.New(cfg, "", func() time.Time { return now })
 		require.NoError(t, err)
 		eng.UpdateDiscoveredModels([]string{"m1"})
+		require.NoError(t, eng.SetModelMemberEnabled("m1", true))
 
-		dur := time.Duration(secs%86400) * time.Second
-		switch action % 9 {
-		case 0:
-			_ = eng.SetReservationWithReason("alice", dur, "fuzz\nnote")
-		case 1:
-			_ = eng.CancelReservation()
-		case 2:
-			_ = eng.SetUserPauseWithReason("bob", dur, "2h", "pause note")
-		case 3:
-			_ = eng.SetModelMemberEnabled("m1", secs%2 == 0)
-		case 4:
-			dec, lease := eng.Admit("bob", "bob_cli", "m1", nil)
-			if dec.Allowed {
-				lease.Release()
+		var held []*policy.Lease
+		defer func() {
+			for _, l := range held {
+				l.Release()
 			}
-		case 5:
-			_ = eng.ExtendReservation(dur)
-		case 6:
-			_ = eng.SetUserAutoReserveCooldown("alice", dur)
-		case 7:
-			_ = eng.StatusForUser("bob", "bob_cli")
-		case 8:
-			_ = eng.SetMaintenance(secs%2 == 0, "restarting")
+		}()
+
+		for i, op := range ops {
+			if i >= 32 {
+				break
+			}
+
+			dur := time.Duration(int(op)*60) * time.Second
+			switch op % 12 {
+			case 0:
+				_ = eng.SetReservationWithReason("alice", dur, "fuzz\nnote")
+			case 1:
+				_ = eng.CancelReservation()
+			case 2:
+				_ = eng.SetUserPauseWithReason("bob", dur, "2h", "pause note")
+			case 3:
+				_ = eng.SetModelMemberEnabled("m1", op%2 == 0)
+			case 4:
+				dec, lease := eng.Admit("bob", "bob_cli", "m1", nil)
+				if dec.Allowed {
+					held = append(held, lease)
+				} else if dec.RetryAfterSeconds > 0 {
+					require.Less(t, dec.RetryAfterSeconds, 60)
+				}
+			case 5:
+				if len(held) > 0 {
+					held[0].Release()
+					held = held[1:]
+				}
+			case 6:
+				_ = eng.ExtendReservation(dur)
+			case 7:
+				_ = eng.SetUserAutoReserveCooldown("alice", dur)
+			case 8:
+				_ = eng.StatusForUser("bob", "bob_cli")
+			case 9:
+				_ = eng.SetMaintenance(op%2 == 0, "restarting")
+			case 10:
+				_ = eng.SetUserPauseWithReason("alice", dur, "2h", "admin self-pause")
+			case 11:
+				_ = eng.SetUserAutoReserveCooldown("carol", dur)
+			}
 		}
 
 		_ = eng.Snapshot()
@@ -494,4 +520,169 @@ func TestStatusForUserIncludesModelInfoForAllowedModelsOnly(t *testing.T) {
 	aliceSt := eng.StatusForUser("alice", "alice_cli")
 	require.Contains(t, aliceSt.ModelInfo, "m1")
 	require.Contains(t, aliceSt.ModelInfo, "m2")
+}
+
+func TestConcurrencyCapAndRetryAfterPacing(t *testing.T) {
+	now := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+	cfg := testConfig()
+	cfg.Upstream.MaxConcurrentRequests = 2
+	cfg.Policy.AutoReserveCooldown = 10 * time.Minute
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	// Bob acquires two slots (and member Auto-Reserve via bob_cli).
+	dec1, l1 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec1.Allowed)
+	require.Equal(t, 2, dec1.ConcurrencyLimit)
+	require.Equal(t, 1, dec1.ConcurrencyAvailable)
+
+	dec2, l2 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec2.Allowed)
+	require.Equal(t, 2, dec2.ConcurrencyLimit)
+	require.Equal(t, 0, dec2.ConcurrencyAvailable)
+	require.Equal(t, "bob", eng.Snapshot().ReservationHolderID)
+
+	// StatusForUser reports concurrency capacity when enabled.
+	st := eng.StatusForUser("bob", "bob_cli")
+	require.Equal(t, 2, st.MaxConcurrentRequests)
+	require.NotNil(t, st.ActiveRequests)
+	require.Equal(t, 2, *st.ActiveRequests)
+
+	// Admin capacity rejection must NOT preempt Bob's member Auto-Reserve.
+	decAdmin, lAdmin := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.False(t, decAdmin.Allowed)
+	require.Nil(t, lAdmin)
+	require.Equal(t, http.StatusServiceUnavailable, decAdmin.HTTPStatus)
+	require.Equal(t, "server_busy", decAdmin.Reason)
+	require.GreaterOrEqual(t, decAdmin.RetryAfterSeconds, 3)
+	require.LessOrEqual(t, decAdmin.RetryAfterSeconds, 15)
+	require.Equal(t, 2, decAdmin.ConcurrencyLimit)
+	require.Equal(t, 0, decAdmin.ConcurrencyAvailable)
+	require.Equal(t, "bob", eng.Snapshot().ReservationHolderID)
+
+	// Consecutive capacity rejections stay within [3, 15] seconds.
+	for range 10 {
+		d, _ := eng.Admit("alice", "alice_cli", "m1", nil)
+		require.False(t, d.Allowed)
+		require.GreaterOrEqual(t, d.RetryAfterSeconds, 3)
+		require.LessOrEqual(t, d.RetryAfterSeconds, 15)
+	}
+
+	// Exempt requests (e.g. /v1/embeddings) bypass the concurrency cap and omit RateLimit headers.
+	decEmb, lEmb := eng.AdmitWithOptions("bob", "bob_cli", "m1", nil, policy.AdmitOptions{ExemptConcurrency: true})
+	require.True(t, decEmb.Allowed)
+	require.Equal(t, 0, decEmb.ConcurrencyLimit)
+	lEmb.Release()
+
+	// Releasing a slot admits the next request, and idle status still reports ActiveRequests=0.
+	l1.Release()
+	dec3, l3 := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec3.Allowed)
+	require.Equal(t, 0, dec3.ConcurrencyAvailable)
+	l2.Release()
+	l3.Release()
+
+	stZero := eng.StatusForUser("bob", "bob_cli")
+	require.NotNil(t, stZero.ActiveRequests)
+	require.Equal(t, 0, *stZero.ActiveRequests)
+}
+
+func TestAdminPauseAndPerUserAutoReserve(t *testing.T) {
+	now := time.Date(2026, 12, 15, 19, 0, 0, 0, time.UTC)
+	stateFile := filepath.Join(t.TempDir(), "state.yaml")
+
+	// Simulate an older state.yaml that had user_auto_reserve_enabled: true for unconfigured carol.
+	require.NoError(t, os.WriteFile(stateFile, []byte("user_auto_reserve_enabled:\n  carol: true\n"), 0o600))
+
+	cfg := testConfig()
+	eng, err := policy.New(cfg, stateFile, func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	// Unconfigured carol must remain off after upgrade (not silently enabled by old state.yaml).
+	for _, u := range eng.Snapshot().Users {
+		if u.ID == "carol" {
+			require.False(t, u.AutoReserveEnabled)
+			require.Equal(t, "off", u.AutoReservePreset)
+		}
+	}
+
+	// Admin alice acquires Auto-Reserve, then pauses herself: Auto-Reserve clears and alice is blocked.
+	dec, lAlice := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, lAlice.AutoReserved())
+	lAlice.Release()
+	require.Equal(t, policy.ReservationAutoReserve, eng.Snapshot().ReservationState)
+
+	require.NoError(t, eng.SetUserPause("alice", 2*time.Hour, "2h"))
+	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
+
+	dec, _ = eng.Admit("alice", "alice_cli", "m1", nil)
+	require.False(t, dec.Allowed)
+	require.Equal(t, http.StatusServiceUnavailable, dec.HTTPStatus)
+	require.Equal(t, "blocked", dec.Reason)
+
+	// While paused, admin alice must NOT preempt bob's active member Auto-Reserve.
+	dec, lBob := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, lBob.AutoReserved())
+	dec, _ = eng.Admit("alice", "alice_cli", "m1", nil)
+	require.False(t, dec.Allowed)
+	require.Equal(t, "blocked", dec.Reason)
+	require.Equal(t, "bob", eng.Snapshot().ReservationHolderID)
+	lBob.Release()
+	require.NoError(t, eng.CancelReservation())
+
+	// Manual reservation for paused admin still overrides pause; resuming restores normal access.
+	require.NoError(t, eng.SetReservation("alice", time.Hour))
+	dec, lRes := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	lRes.Release()
+	require.NoError(t, eng.CancelReservation())
+	require.NoError(t, eng.SetUserPause("alice", 0, "off"))
+	dec, lResume := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	lResume.Release()
+	require.NoError(t, eng.CancelReservation())
+
+	// Enabling Auto-Reserve at runtime for carol (who has no client.auto_reserve: true) activates carol_cli and persists.
+	require.NoError(t, eng.SetUserAutoReserveCooldown("carol", 10*time.Minute))
+	dec, lCarol := eng.Admit("carol", "carol_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	require.True(t, lCarol.AutoReserved())
+	require.Equal(t, "carol", eng.Snapshot().ReservationHolderID)
+	lCarol.Release()
+
+	reloaded, err := policy.New(cfg, stateFile, func() time.Time { return now })
+	require.NoError(t, err)
+	for _, u := range reloaded.Snapshot().Users {
+		if u.ID == "carol" {
+			require.True(t, u.AutoReserveEnabled)
+			require.Equal(t, "10m", u.AutoReservePreset)
+		}
+	}
+
+	// Declarative user.auto_reserve: true must work even after state.yaml was saved while carol was unconfigured.
+	persistState := filepath.Join(t.TempDir(), "persist-state.yaml")
+	engUnconf, err := policy.New(testConfig(), persistState, func() time.Time { return now })
+	require.NoError(t, err)
+	engUnconf.UpdateDiscoveredModels([]string{"m1"})
+
+	cfgDecl := testConfig()
+	uCarol := cfgDecl.Users["carol"]
+	uCarol.AutoReserve = true
+	cfgDecl.Users["carol"] = uCarol
+	cfgDecl.Policy.AutoReserveCooldown = 15 * time.Minute
+	engDecl, err := policy.New(cfgDecl, persistState, func() time.Time { return now })
+	require.NoError(t, err)
+	for _, u := range engDecl.Snapshot().Users {
+		if u.ID == "carol" {
+			require.True(t, u.AutoReserveEnabled)
+			require.Equal(t, "15m", u.AutoReservePreset)
+		}
+	}
 }

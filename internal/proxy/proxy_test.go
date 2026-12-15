@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -566,4 +567,164 @@ func FuzzTrustedHeaderProxyHTTP(f *testing.F) {
 			panic("duplicate identity header was accepted")
 		}
 	})
+}
+
+func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
+	gate := make(chan struct{})
+	var closeGateOnce sync.Once
+	releaseGate := func() { closeGateOnce.Do(func() { close(gate) }) }
+	t.Cleanup(releaseGate)
+
+	var blockedFirst atomic.Bool
+	var sseErrorMode atomic.Bool
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+			return
+		}
+		if r.URL.Path == "/v1/embeddings" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":2}}`))
+			return
+		}
+		if sseErrorMode.Load() {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(
+				[]byte(
+					"data: {\"error\":{\"message\":\"Scheduler waiting queue full: 32 >= 32\",\"type\":\"server_error\"}}\n\ndata: [DONE]\n\n",
+				),
+			)
+			return
+		}
+		if blockedFirst.CompareAndSwap(false, true) {
+			<-gate
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(
+			[]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`),
+		)
+	}))
+	defer up.Close()
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Upstream.MaxConcurrentRequests = 1
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice"},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// Hold the single concurrency slot with an in-flight request.
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/v1/chat/completions",
+			strings.NewReader(`{"model":"m1"}`),
+		)
+		req.Header.Set("Authorization", "Bearer sk-alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		firstDone <- rec
+	}()
+
+	require.Eventually(t, func() bool {
+		return len(eng.Snapshot().ActiveRequests) == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Second request hits the concurrency cap: 503 server_busy, Retry-After < 60, no X-Should-Retry, RateLimit headers.
+	req2 := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req2.Header.Set("Authorization", "Bearer sk-bob")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusServiceUnavailable, rec2.Code)
+	require.Empty(t, rec2.Header().Get("X-Should-Retry"))
+	require.NotEmpty(t, rec2.Header().Get("Retry-After"))
+	require.Equal(t, `"inference";q=1;qu="concurrent-requests"`, rec2.Header().Get("Ratelimit-Policy"))
+	require.Equal(t, `"inference";a=0`, rec2.Header().Get("Ratelimit"))
+	body2 := rec2.Body.String()
+	require.Contains(t, body2, `"type":"server_error"`)
+	require.Contains(t, body2, `"code":"server_busy"`)
+	require.NotContains(t, strings.ToLower(body2), "quota")
+	require.NotContains(t, strings.ToLower(body2), "budget")
+
+	// Exempt /v1/embeddings succeeds while at cap and omits RateLimit headers.
+	reqEmb := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/embeddings",
+		strings.NewReader(`{"model":"m1","input":"hi"}`),
+	)
+	reqEmb.Header.Set("Authorization", "Bearer sk-bob")
+	recEmb := httptest.NewRecorder()
+	h.ServeHTTP(recEmb, reqEmb)
+	require.Equal(t, http.StatusOK, recEmb.Code)
+	require.Empty(t, recEmb.Header().Get("Ratelimit-Policy"))
+	require.Empty(t, recEmb.Header().Get("Ratelimit"))
+
+	// Release the first request and verify admitted response also carries RateLimit headers.
+	releaseGate()
+	rec1 := <-firstDone
+	require.Equal(t, http.StatusOK, rec1.Code)
+	require.Equal(t, `"inference";q=1;qu="concurrent-requests"`, rec1.Header().Get("Ratelimit-Policy"))
+	require.Equal(t, `"inference";a=0`, rec1.Header().Get("Ratelimit"))
+
+	// Policy 503 (manual reservation) must still send X-Should-Retry: false and NO Retry-After.
+	require.NoError(t, eng.SetReservation("alice", time.Hour))
+	reqPol := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	reqPol.Header.Set("Authorization", "Bearer sk-bob")
+	recPol := httptest.NewRecorder()
+	h.ServeHTTP(recPol, reqPol)
+	require.Equal(t, http.StatusServiceUnavailable, recPol.Code)
+	require.Equal(t, "false", recPol.Header().Get("X-Should-Retry"))
+	require.Empty(t, recPol.Header().Get("Retry-After"))
+	require.Contains(t, recPol.Body.String(), `"type":"access_denied"`)
+	require.NoError(t, eng.CancelReservation())
+
+	// Mid-stream SSE error event is recorded as 502 upstream_stream_error in activity.
+	sseErrorMode.Store(true)
+	reqSSE := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1","stream":true}`),
+	)
+	reqSSE.Header.Set("Authorization", "Bearer sk-alice")
+	recSSE := httptest.NewRecorder()
+	h.ServeHTTP(recSSE, reqSSE)
+	require.Equal(t, http.StatusOK, recSSE.Code)
+
+	snap := eng.Snapshot()
+	require.NotEmpty(t, snap.RecentActivity)
+	last := snap.RecentActivity[0]
+	require.Equal(t, http.StatusBadGateway, last.Status)
+	require.Equal(t, "upstream_stream_error", last.Reason)
 }

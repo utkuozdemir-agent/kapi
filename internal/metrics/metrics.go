@@ -28,13 +28,14 @@ type Collector struct {
 	requestDurationSecs *prometheus.HistogramVec
 	deniedRequestsTotal *prometheus.CounterVec
 
-	reservationStateDesc   *prometheus.Desc
-	reservationUntilDesc   *prometheus.Desc
-	userAccessStateDesc    *prometheus.Desc
-	userAvailableAtDesc    *prometheus.Desc
-	modelMemberEnabledDesc *prometheus.Desc
-	activeRequestsDesc     *prometheus.Desc
-	activeSecondsTotalDesc *prometheus.Desc
+	reservationStateDesc      *prometheus.Desc
+	reservationUntilDesc      *prometheus.Desc
+	userAccessStateDesc       *prometheus.Desc
+	userAvailableAtDesc       *prometheus.Desc
+	modelMemberEnabledDesc    *prometheus.Desc
+	activeRequestsDesc        *prometheus.Desc
+	activeSecondsTotalDesc    *prometheus.Desc
+	maxConcurrentRequestsDesc *prometheus.Desc
 }
 
 // New constructs a Collector and registers it with reg.
@@ -116,6 +117,11 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			"Cumulative active inference seconds (completed plus elapsed in-flight).",
 			[]string{"user", "client", "model"}, nil,
 		),
+		maxConcurrentRequestsDesc: prometheus.NewDesc(
+			"kapi_max_concurrent_requests",
+			"Configured upstream concurrency limit (0=unlimited).",
+			nil, nil,
+		),
 	}
 
 	if reg != nil {
@@ -145,6 +151,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.modelMemberEnabledDesc
 	ch <- c.activeRequestsDesc
 	ch <- c.activeSecondsTotalDesc
+	ch <- c.maxConcurrentRequestsDesc
 }
 
 // Collect emits fresh policy and active-request metrics on every Prometheus scrape.
@@ -156,6 +163,9 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	)
 	ch <- prometheus.MustNewConstMetric(
 		c.reservationUntilDesc, prometheus.GaugeValue, float64(snap.ReservationUntil),
+	)
+	ch <- prometheus.MustNewConstMetric(
+		c.maxConcurrentRequestsDesc, prometheus.GaugeValue, float64(snap.MaxConcurrentRequests),
 	)
 
 	for _, u := range snap.Users {

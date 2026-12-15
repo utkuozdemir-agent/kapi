@@ -95,16 +95,17 @@ type UIConfig struct {
 
 // UpstreamConfig describes the OpenAI-compatible inference server behind kapi.
 type UpstreamConfig struct {
-	Name               string        `koanf:"name"`
-	Type               string        `koanf:"type"`
-	URL                string        `koanf:"url"`
-	APIKey             string        `koanf:"api_key"`
-	InjectStreamUsage  bool          `koanf:"inject_stream_usage"`
-	StripModelPrefixes []string      `koanf:"strip_model_prefixes"`
-	RetryOnStatus      []int         `koanf:"retry_on_status"`
-	HeaderTimeout      time.Duration `koanf:"header_timeout"`
-	StreamWriteTimeout time.Duration `koanf:"stream_write_timeout"`
-	MaxBodyBytes       int64         `koanf:"max_body_bytes"`
+	Name                  string        `koanf:"name"`
+	Type                  string        `koanf:"type"`
+	URL                   string        `koanf:"url"`
+	APIKey                string        `koanf:"api_key"`
+	InjectStreamUsage     bool          `koanf:"inject_stream_usage"`
+	StripModelPrefixes    []string      `koanf:"strip_model_prefixes"`
+	RetryOnStatus         []int         `koanf:"retry_on_status"`
+	HeaderTimeout         time.Duration `koanf:"header_timeout"`
+	StreamWriteTimeout    time.Duration `koanf:"stream_write_timeout"`
+	MaxBodyBytes          int64         `koanf:"max_body_bytes"`
+	MaxConcurrentRequests int           `koanf:"max_concurrent_requests"`
 }
 
 // PolicyConfig holds default policy timings and member model access behavior.
@@ -119,8 +120,9 @@ type PolicyConfig struct {
 
 // UserConfig declares one User.
 type UserConfig struct {
-	Name string `koanf:"name"`
-	Role Role   `koanf:"role"`
+	Name        string `koanf:"name"`
+	Role        Role   `koanf:"role"`
+	AutoReserve bool   `koanf:"auto_reserve"`
 }
 
 // ClientConfig declares one authenticated caller belonging to a User.
@@ -470,6 +472,10 @@ func (c Config) validateUpstream() error {
 
 	if c.Upstream.MaxBodyBytes <= 0 {
 		return errors.New("upstream.max_body_bytes must be positive")
+	}
+
+	if c.Upstream.MaxConcurrentRequests < 0 {
+		return errors.New("upstream.max_concurrent_requests must not be negative")
 	}
 
 	for _, status := range c.Upstream.RetryOnStatus {

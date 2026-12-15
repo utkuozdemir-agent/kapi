@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,6 +42,9 @@ const (
 	ReservationManual      ReservationState = 2
 
 	maxActivityEvents = 100
+
+	minRetryAfterSecs = 3
+	maxRetryAfterSecs = 15
 )
 
 // Reservation is an exclusive claim on the Upstream held by one User.
@@ -53,7 +57,7 @@ type Reservation struct {
 	Reason  string     `yaml:"reason,omitempty"`
 }
 
-// UserPause holds a member User's pause state (timed or indefinite when Until is nil).
+// UserPause holds a User's pause state (timed or indefinite when Until is nil).
 type UserPause struct {
 	Until  *time.Time `yaml:"until,omitempty"`
 	Preset string     `yaml:"preset,omitempty"`
@@ -81,13 +85,19 @@ type autoReserveState struct {
 }
 
 type activeReq struct {
-	id          uint64
-	userID      string
-	clientID    string
-	model       string
-	autoReserve *autoReserveState
-	startedAt   time.Time
-	cancel      context.CancelFunc
+	id                uint64
+	userID            string
+	clientID          string
+	model             string
+	autoReserve       *autoReserveState
+	startedAt         time.Time
+	cancel            context.CancelFunc
+	exemptConcurrency bool
+}
+
+// AdmitOptions controls per-request admission behavior.
+type AdmitOptions struct {
+	ExemptConcurrency bool
 }
 
 // ActiveKey identifies a (user, client, model) tuple for active metrics.
@@ -97,13 +107,16 @@ type ActiveKey struct {
 	Model  string
 }
 
-// Decision describes why an inference request was denied.
+// Decision describes why an inference request was allowed or denied.
 type Decision struct {
-	Allowed     bool
-	HTTPStatus  int
-	Reason      string
-	Message     string
-	AvailableAt int64 // 0 = now, -1 = indefinite, >0 = unix seconds
+	Allowed              bool
+	HTTPStatus           int
+	Reason               string
+	Message              string
+	AvailableAt          int64 // 0 = now, -1 = indefinite, >0 = unix seconds
+	RetryAfterSeconds    int   // >0 only for retryable capacity denials (always < 60)
+	ConcurrencyLimit     int   // >0 when upstream concurrency cap applies to this request
+	ConcurrencyAvailable int
 }
 
 // Lease tracks an admitted in-flight request. Call Release when upstream work finishes.
@@ -194,7 +207,6 @@ type UserSnapshot struct {
 	PausePreset         string
 	PauseUntil          *time.Time
 	PauseReason         string
-	HasAutoReserve      bool
 	AutoReserveEnabled  bool
 	AutoReserveCooldown time.Duration
 	AutoReservePreset   string
@@ -214,17 +226,19 @@ type ModelInfo struct {
 
 // UserStatus is the self-serve availability view returned by GET /v1/kapi/status.
 type UserStatus struct {
-	User        string               `json:"user"`
-	Client      string               `json:"client"`
-	Role        string               `json:"role"`
-	Status      string               `json:"status"`
-	Available   bool                 `json:"available"`
-	Holder      string               `json:"holder,omitempty"`
-	Reason      string               `json:"reason,omitempty"`
-	AvailableAt *string              `json:"available_at,omitempty"`
-	Indefinite  bool                 `json:"indefinite,omitempty"`
-	Models      []string             `json:"models"`
-	ModelInfo   map[string]ModelInfo `json:"model_info,omitempty"`
+	User                  string               `json:"user"`
+	Client                string               `json:"client"`
+	Role                  string               `json:"role"`
+	Status                string               `json:"status"`
+	Available             bool                 `json:"available"`
+	Holder                string               `json:"holder,omitempty"`
+	Reason                string               `json:"reason,omitempty"`
+	AvailableAt           *string              `json:"available_at,omitempty"`
+	Indefinite            bool                 `json:"indefinite,omitempty"`
+	Models                []string             `json:"models"`
+	ModelInfo             map[string]ModelInfo `json:"model_info,omitempty"`
+	MaxConcurrentRequests int                  `json:"max_concurrent_requests,omitempty"`
+	ActiveRequests        *int                 `json:"active_requests,omitempty"`
 }
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
@@ -252,6 +266,8 @@ type Snapshot struct {
 	ActiveRequestList         []ActiveRequestSnapshot
 	ActiveSecondsTotal        map[ActiveKey]float64
 	TotalActiveInFlight       int
+	CountedActiveInFlight     int
+	MaxConcurrentRequests     int
 	RecentActivity            []ActivityEvent
 	Upstream                  UpstreamHealth
 }
@@ -308,7 +324,6 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		state: PersistedState{
 			UserPauses:              make(map[string]*UserPause),
 			ModelMemberEnabled:      make(map[string]bool),
-			UserAutoReserveEnabled:  make(map[string]bool),
 			UserAutoReserveCooldown: make(map[string]string),
 		},
 	}
@@ -333,10 +348,6 @@ func (e *Engine) ensureDefaults() {
 		e.state.ModelMemberEnabled = make(map[string]bool)
 	}
 
-	if e.state.UserAutoReserveEnabled == nil {
-		e.state.UserAutoReserveEnabled = make(map[string]bool)
-	}
-
 	if e.state.UserAutoReserveCooldown == nil {
 		e.state.UserAutoReserveCooldown = make(map[string]string)
 	}
@@ -345,25 +356,23 @@ func (e *Engine) ensureDefaults() {
 		if raw, ok := e.state.UserAutoReserveCooldown[id]; ok {
 			if strings.EqualFold(strings.TrimSpace(raw), "off") {
 				e.state.UserAutoReserveCooldown[id] = "off"
-				e.state.UserAutoReserveEnabled[id] = false
 			} else if d, err := time.ParseDuration(strings.TrimSpace(raw)); err == nil && d > 0 {
 				e.state.UserAutoReserveCooldown[id] = formatDurationPreset(d)
-				e.state.UserAutoReserveEnabled[id] = true
 			} else {
 				delete(e.state.UserAutoReserveCooldown, id)
-				e.state.UserAutoReserveEnabled[id] = true
 			}
 
 			continue
 		}
 
+		// Migrate legacy v0.3.0 explicit disable entries once; ignore legacy true defaults.
 		if enabled, ok := e.state.UserAutoReserveEnabled[id]; ok && !enabled {
 			e.state.UserAutoReserveCooldown[id] = "off"
-			e.state.UserAutoReserveEnabled[id] = false
-		} else {
-			e.state.UserAutoReserveEnabled[id] = true
 		}
 	}
+
+	// UserAutoReserveCooldown is the single persisted override map; never write defaults back.
+	e.state.UserAutoReserveEnabled = nil
 }
 
 func formatDurationPreset(d time.Duration) string {
@@ -394,7 +403,7 @@ func (e *Engine) userAutoReserveCooldownLocked(userID string) time.Duration {
 		}
 	}
 
-	if !e.state.UserAutoReserveEnabled[userID] {
+	if !e.userConfiguredAutoReserveLocked(userID) {
 		return 0
 	}
 
@@ -561,11 +570,6 @@ func (e *Engine) isModelEnabledForMemberLocked(model string) bool {
 }
 
 func (e *Engine) isUserBlockedLocked(userID string, now time.Time) (bool, *time.Time) {
-	u := e.cfg.Users[userID]
-	if u.Role == config.RoleAdmin {
-		return false, nil
-	}
-
 	p := e.state.UserPauses[userID]
 	if p == nil {
 		return false, nil
@@ -592,11 +596,48 @@ func (e *Engine) userHasAutoReserveClientLocked(userID string) bool {
 	return false
 }
 
-// Admit atomically evaluates Steps 1 to 4 and, only on success, acquires Auto-Reserve
+func (e *Engine) userConfiguredAutoReserveLocked(userID string) bool {
+	return e.cfg.Users[userID].AutoReserve || e.userHasAutoReserveClientLocked(userID)
+}
+
+func (e *Engine) clientTriggersAutoReserveLocked(userID, clientID string) bool {
+	if e.userHasAutoReserveClientLocked(userID) {
+		return e.cfg.Clients[clientID].AutoReserve
+	}
+
+	return true
+}
+
+// Admit atomically evaluates Steps 0 to 4.5 and, only on success, acquires Auto-Reserve
 // (if eligible) and registers the in-flight request.
 func (e *Engine) Admit(
 	userID, clientID, model string,
 	cancel context.CancelFunc,
+) (Decision, *Lease) {
+	return e.AdmitWithOptions(userID, clientID, model, cancel, AdmitOptions{})
+}
+
+func (e *Engine) countedActiveLocked() int {
+	n := 0
+	for _, req := range e.active {
+		if !req.exemptConcurrency {
+			n++
+		}
+	}
+
+	return n
+}
+
+func nextCapacityRetryAfterSecs() int {
+	span := maxRetryAfterSecs - minRetryAfterSecs + 1
+	return minRetryAfterSecs + rand.IntN(span) //nolint:gosec // Non-cryptographic retry jitter.
+}
+
+// AdmitWithOptions atomically evaluates access policy and upstream concurrency limits.
+func (e *Engine) AdmitWithOptions(
+	userID, clientID, model string,
+	cancel context.CancelFunc,
+	opts AdmitOptions,
 ) (Decision, *Lease) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -642,10 +683,11 @@ func (e *Engine) Admit(
 		holdsManual = true
 	}
 
-	// Step 2: Active Auto-Reserve (admins always preempt member-held Auto-Reserve).
+	// Step 2: Active Auto-Reserve (admins always preempt member-held Auto-Reserve once admitted).
+	var preemptMemberAuto bool
 	if !holdsManual && e.autoReserve != nil && e.autoReserve.userID != userID {
 		if user.Role == config.RoleAdmin && e.autoReserve.role != config.RoleAdmin {
-			e.autoReserve = nil
+			preemptMemberAuto = true
 		} else {
 			holderName := e.cfg.Users[e.autoReserve.userID].Name
 			avail := e.earliestAvailableLocked(userID, now)
@@ -659,7 +701,7 @@ func (e *Engine) Admit(
 		}
 	}
 
-	// Step 3: User Access (holder of manual Reservation and admins are exempt).
+	// Step 3: User Access (holder of manual Reservation is exempt).
 	if !holdsManual {
 		if blocked, until := e.isUserBlockedLocked(userID, now); blocked {
 			avail := e.earliestAvailableLocked(userID, now)
@@ -686,22 +728,58 @@ func (e *Engine) Admit(
 		}, nil
 	}
 
-	// Step 5: Post-admission Auto-Reserve acquisition / extension (only for auto_reserve: true Clients).
-	acquiredAuto := e.acquireAutoReserveLocked(holdsManual, userID, user.Role, client.AutoReserve, now)
+	// Step 4.5: Upstream concurrency cap (checked before mutating Auto-Reserve).
+	maxConc := e.cfg.Upstream.MaxConcurrentRequests
+	if !opts.ExemptConcurrency && maxConc > 0 && e.countedActiveLocked() >= maxConc {
+		secs := nextCapacityRetryAfterSecs()
+
+		return Decision{
+			HTTPStatus:        http.StatusServiceUnavailable,
+			Reason:            "server_busy",
+			Message:           fmt.Sprintf("Server is at capacity, retry in %ds", secs),
+			RetryAfterSeconds: secs,
+			ConcurrencyLimit:  maxConc,
+		}, nil
+	}
+
+	if preemptMemberAuto {
+		e.autoReserve = nil
+	}
+
+	// Step 5: Post-admission Auto-Reserve acquisition / extension.
+	acquiredAuto := e.acquireAutoReserveLocked(
+		holdsManual,
+		userID,
+		user.Role,
+		e.clientTriggersAutoReserveLocked(userID, clientID),
+		now,
+	)
 
 	e.nextReqID++
 	reqID := e.nextReqID
 	e.active[reqID] = &activeReq{
-		id:          reqID,
-		userID:      userID,
-		clientID:    clientID,
-		model:       e.normalizeModelLocked(model),
-		autoReserve: acquiredAuto,
-		startedAt:   now,
-		cancel:      cancel,
+		id:                reqID,
+		userID:            userID,
+		clientID:          clientID,
+		model:             e.normalizeModelLocked(model),
+		autoReserve:       acquiredAuto,
+		startedAt:         now,
+		cancel:            cancel,
+		exemptConcurrency: opts.ExemptConcurrency,
 	}
 
-	return Decision{Allowed: true}, &Lease{
+	limit := 0
+	avail := 0
+	if !opts.ExemptConcurrency && maxConc > 0 {
+		limit = maxConc
+		avail = max(maxConc-e.countedActiveLocked(), 0)
+	}
+
+	return Decision{
+		Allowed:              true,
+		ConcurrencyLimit:     limit,
+		ConcurrencyAvailable: avail,
+	}, &Lease{
 		engine:       e,
 		id:           reqID,
 		autoReserved: acquiredAuto != nil,
@@ -1170,29 +1248,25 @@ func (e *Engine) CancelReservationForUser(userID string) error {
 	return nil
 }
 
-// SetUserPause sets or clears a member's pause state.
+// SetUserPause sets or clears a user's pause state.
 // Pass preset == "off" to resume immediately, duration > 0 for a timed pause,
 // or duration <= 0 for an indefinite pause (block).
 func (e *Engine) SetUserPause(userID string, duration time.Duration, preset string) error {
 	return e.SetUserPauseWithReason(userID, duration, preset, "")
 }
 
-// SetUserPauseWithReason sets or clears a member's pause state with an optional reason note.
+// SetUserPauseWithReason sets or clears a user's pause state with an optional reason note.
 func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, preset, reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	u, ok := e.cfg.Users[userID]
-	if !ok {
+	if _, ok := e.cfg.Users[userID]; !ok {
 		return fmt.Errorf("unknown user %q", userID)
-	}
-
-	if u.Role == config.RoleAdmin {
-		return errors.New("admin users cannot be paused")
 	}
 
 	cleanReason := sanitizeReason(reason)
 	prev, existed := e.state.UserPauses[userID]
+	prevAuto := e.autoReserve
 	switch {
 	case preset == "off":
 		delete(e.state.UserPauses, userID)
@@ -1207,12 +1281,17 @@ func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, p
 		e.state.UserPauses[userID] = &UserPause{Preset: "indef", Reason: cleanReason}
 	}
 
+	if preset != "off" && e.autoReserve != nil && e.autoReserve.userID == userID {
+		e.autoReserve = nil
+	}
+
 	if err := e.saveStateLocked(); err != nil {
 		if existed {
 			e.state.UserPauses[userID] = prev
 		} else {
 			delete(e.state.UserPauses, userID)
 		}
+		e.autoReserve = prevAuto
 
 		return err
 	}
@@ -1241,24 +1320,15 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 	now := e.now()
 	e.expireLocked(now)
 
-	prevEnabled, existedEnabled := e.state.UserAutoReserveEnabled[userID]
 	prevCooldown, existedCooldown := e.state.UserAutoReserveCooldown[userID]
 
 	if cooldown <= 0 {
-		e.state.UserAutoReserveEnabled[userID] = false
 		e.state.UserAutoReserveCooldown[userID] = "off"
 	} else {
-		e.state.UserAutoReserveEnabled[userID] = true
 		e.state.UserAutoReserveCooldown[userID] = formatDurationPreset(cooldown)
 	}
 
 	if err := e.saveStateLocked(); err != nil {
-		if existedEnabled {
-			e.state.UserAutoReserveEnabled[userID] = prevEnabled
-		} else {
-			delete(e.state.UserAutoReserveEnabled, userID)
-		}
-
 		if existedCooldown {
 			e.state.UserAutoReserveCooldown[userID] = prevCooldown
 		} else {
@@ -1462,17 +1532,19 @@ func (e *Engine) Snapshot() Snapshot {
 	e.expireLocked(now)
 
 	snap := Snapshot{
-		Now:                 now,
-		AutoReserveCooldown: e.cfg.Policy.AutoReserveCooldown,
-		DiscoveredModels:    slices.Clone(e.discoveredModels),
-		StaleModels:         e.staleModelsLocked(),
-		ModelMemberEnabled:  make(map[string]bool, len(e.discoveredModels)),
-		ModelLastUsed:       maps.Clone(e.modelLastUsed),
-		ActiveRequests:      make(map[ActiveKey]int),
-		ActiveSecondsTotal:  make(map[ActiveKey]float64, len(e.completedSeconds)+len(e.active)),
-		TotalActiveInFlight: len(e.active),
-		RecentActivity:      e.recentActivityNewestFirstLocked(),
-		Upstream:            e.upstream,
+		Now:                   now,
+		AutoReserveCooldown:   e.cfg.Policy.AutoReserveCooldown,
+		DiscoveredModels:      slices.Clone(e.discoveredModels),
+		StaleModels:           e.staleModelsLocked(),
+		ModelMemberEnabled:    make(map[string]bool, len(e.discoveredModels)),
+		ModelLastUsed:         maps.Clone(e.modelLastUsed),
+		ActiveRequests:        make(map[ActiveKey]int),
+		ActiveSecondsTotal:    make(map[ActiveKey]float64, len(e.completedSeconds)+len(e.active)),
+		TotalActiveInFlight:   len(e.active),
+		CountedActiveInFlight: e.countedActiveLocked(),
+		MaxConcurrentRequests: e.cfg.Upstream.MaxConcurrentRequests,
+		RecentActivity:        e.recentActivityNewestFirstLocked(),
+		Upstream:              e.upstream,
 	}
 
 	for _, m := range e.discoveredModels {
@@ -1652,7 +1724,6 @@ func (e *Engine) populateUsersLocked(
 			PausePreset:         pausePreset,
 			PauseUntil:          pauseUntil,
 			PauseReason:         pauseReason,
-			HasAutoReserve:      e.userHasAutoReserveClientLocked(uid),
 			AutoReserveEnabled:  cooldown > 0,
 			AutoReserveCooldown: cooldown,
 			AutoReservePreset:   formatDurationPreset(cooldown),
@@ -1750,6 +1821,11 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 		Role:      string(u.Role),
 		Models:    models,
 		ModelInfo: modelInfo,
+	}
+	if maxConc := e.cfg.Upstream.MaxConcurrentRequests; maxConc > 0 {
+		active := e.countedActiveLocked()
+		out.MaxConcurrentRequests = maxConc
+		out.ActiveRequests = &active
 	}
 
 	if e.state.Maintenance {

@@ -108,6 +108,7 @@ type Summary struct {
 	HasUsage        bool
 	FirstTokenAt    time.Time
 	LastTokenAt     time.Time
+	StreamError     bool
 }
 
 // DecodeSeconds returns the elapsed decode interval between first and last content deltas.
@@ -237,8 +238,17 @@ type openAIUsage struct {
 	} `json:"prompt_tokens_details"`
 }
 
+func hasJSONError(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 &&
+		!bytes.Equal(trimmed, []byte("null")) &&
+		!bytes.Equal(trimmed, []byte(`""`)) &&
+		!bytes.Equal(trimmed, []byte("{}"))
+}
+
 func (o *StreamObserver) parseOpenAIStreamEvent(payload []byte) {
 	var ev struct {
+		Error   json.RawMessage `json:"error"`
 		Choices []struct {
 			Text  string `json:"text"`
 			Delta *struct {
@@ -253,6 +263,10 @@ func (o *StreamObserver) parseOpenAIStreamEvent(payload []byte) {
 
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return
+	}
+
+	if hasJSONError(ev.Error) {
+		o.summary.StreamError = true
 	}
 
 	for _, ch := range ev.Choices {
@@ -287,15 +301,22 @@ type responsesUsage struct {
 
 func (o *StreamObserver) parseResponsesStreamEvent(payload []byte) {
 	var ev struct {
-		Type     string `json:"type"`
-		Delta    string `json:"delta"`
+		Type     string          `json:"type"`
+		Delta    string          `json:"delta"`
+		Error    json.RawMessage `json:"error"`
 		Response *struct {
 			Usage *responsesUsage `json:"usage"`
+			Error json.RawMessage `json:"error"`
 		} `json:"response"`
 	}
 
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return
+	}
+
+	if ev.Type == "error" || ev.Type == "response.failed" || hasJSONError(ev.Error) ||
+		(ev.Response != nil && hasJSONError(ev.Response.Error)) {
+		o.summary.StreamError = true
 	}
 
 	if strings.HasSuffix(ev.Type, ".delta") && ev.Delta != "" {
@@ -348,7 +369,8 @@ func (o *StreamObserver) mergeAnthropicUsage(u *anthropicUsage) {
 
 func (o *StreamObserver) parseAnthropicStreamEvent(payload []byte) {
 	var ev struct {
-		Type    string `json:"type"`
+		Type    string          `json:"type"`
+		Error   json.RawMessage `json:"error"`
 		Message *struct {
 			Usage *anthropicUsage `json:"usage"`
 		} `json:"message"`
@@ -362,6 +384,10 @@ func (o *StreamObserver) parseAnthropicStreamEvent(payload []byte) {
 
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return
+	}
+
+	if ev.Type == "error" || hasJSONError(ev.Error) {
+		o.summary.StreamError = true
 	}
 
 	switch ev.Type {

@@ -16,6 +16,7 @@ import (
 func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Upstream.MaxConcurrentRequests = 8
 	cfg.Users = map[string]config.UserConfig{
 		"alice": {Name: "Alice", Role: config.RoleAdmin},
 		"bob":   {Name: "Bob", Role: config.RoleMember},
@@ -52,8 +53,15 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 	}
 
 	require.Equal(t, 1, names["kapi_reservation_state"])
+	require.Equal(t, 1, names["kapi_max_concurrent_requests"])
 	require.Equal(t, 2, names["kapi_user_access_state"])
 	require.Equal(t, 1, names["kapi_input_tokens_total"])
 	require.Equal(t, 1, names["kapi_stream_output_tokens_total"])
 	require.Equal(t, 1, names["kapi_decode_seconds_total"])
+
+	for _, mf := range mfs {
+		if mf.GetName() == "kapi_max_concurrent_requests" {
+			require.InDelta(t, 8.0, mf.GetMetric()[0].GetGauge().GetValue(), 0.001)
+		}
+	}
 }

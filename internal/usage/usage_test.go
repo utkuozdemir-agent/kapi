@@ -109,6 +109,72 @@ func TestParseJSONUsage(t *testing.T) {
 	require.Equal(t, int64(40), sum.OutputTokens)
 }
 
+func TestStreamObserverDetectsStreamErrors(t *testing.T) {
+	t.Run("openai_omlx_queue_full", func(t *testing.T) {
+		obs := usage.NewStreamObserver(usage.EndpointChatCompletions, time.Now)
+		obs.Feed(
+			[]byte(
+				"data: {\"error\":{\"message\":\"Scheduler waiting queue full: 32 >= 32\",\"type\":\"server_error\"}}\n\ndata: [DONE]\n\n",
+			),
+		)
+		require.True(t, obs.Finish().StreamError)
+	})
+
+	t.Run("openai_string_error", func(t *testing.T) {
+		obs := usage.NewStreamObserver(usage.EndpointChatCompletions, time.Now)
+		obs.Feed([]byte("data: {\"error\":\"queue full\"}\n\n"))
+		require.True(t, obs.Finish().StreamError)
+	})
+
+	t.Run("responses_failed", func(t *testing.T) {
+		obs := usage.NewStreamObserver(usage.EndpointResponses, time.Now)
+		obs.Feed(
+			[]byte(
+				"event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"upstream overloaded\"}}}\n\n",
+			),
+		)
+		require.True(t, obs.Finish().StreamError)
+	})
+
+	t.Run("responses_top_level_error", func(t *testing.T) {
+		obs := usage.NewStreamObserver(usage.EndpointResponses, time.Now)
+		obs.Feed(
+			[]byte(
+				"event: error\ndata: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"Overloaded\",\"sequence_number\":3}\n\n",
+			),
+		)
+		require.True(t, obs.Finish().StreamError)
+	})
+
+	t.Run("anthropic_error", func(t *testing.T) {
+		obs := usage.NewStreamObserver(usage.EndpointMessages, time.Now)
+		obs.Feed(
+			[]byte(
+				"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+			),
+		)
+		require.True(t, obs.Finish().StreamError)
+	})
+
+	t.Run("false_positive_guards", func(t *testing.T) {
+		cases := []struct {
+			ep   usage.Endpoint
+			data string
+		}{
+			{usage.EndpointChatCompletions, "data: {\"error\":null,\"choices\":[]}\n\n"},
+			{usage.EndpointChatCompletions, "data: {\"error\":\"\",\"choices\":[]}\n\n"},
+			{usage.EndpointChatCompletions, "data: {\"error\":{},\"choices\":[]}\n\n"},
+			{usage.EndpointResponses, "data: {\"type\":\"response.created\",\"response\":{\"error\":null}}\n\n"},
+			{usage.EndpointMessages, "data: {\"type\":\"message_delta\",\"error\":null}\n\n"},
+		}
+		for _, tc := range cases {
+			obs := usage.NewStreamObserver(tc.ep, time.Now)
+			obs.Feed([]byte(tc.data))
+			require.False(t, obs.Finish().StreamError)
+		}
+	})
+}
+
 func FuzzExtractRequestMeta(f *testing.F) {
 	f.Add([]byte(`{"model":"a","stream":true}`))
 	f.Add([]byte(`{`))
@@ -137,6 +203,7 @@ func FuzzReplaceModel(f *testing.F) {
 
 func FuzzStreamObserver(f *testing.F) {
 	f.Add([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"))
+	f.Add([]byte("data: {\"error\":{\"message\":\"queue full\",\"type\":\"server_error\"}}\n\n"))
 	f.Add([]byte("data: [DONE]\n"))
 	f.Fuzz(func(_ *testing.T, data []byte) {
 		for _, ep := range []usage.Endpoint{

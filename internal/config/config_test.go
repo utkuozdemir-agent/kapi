@@ -511,6 +511,35 @@ func TestModelScoresAndTagsValidation(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestMaxConcurrentRequestsValidation(t *testing.T) {
+	base := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n"
+	cfg, err := config.LoadBytes([]byte(base))
+	require.NoError(t, err)
+	require.Equal(t, 0, cfg.Upstream.MaxConcurrentRequests)
+
+	cfg, err = config.LoadBytes(
+		[]byte(
+			"upstream:\n  url: http://127.0.0.1:8000\n  max_concurrent_requests: 6\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n",
+		),
+	)
+	require.NoError(t, err)
+	require.Equal(t, 6, cfg.Upstream.MaxConcurrentRequests)
+
+	_, err = config.LoadBytes(
+		[]byte(
+			"upstream:\n  url: http://127.0.0.1:8000\n  max_concurrent_requests: -1\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n",
+		),
+	)
+	require.Error(t, err)
+}
+
+func TestUserAutoReserveConfig(t *testing.T) {
+	raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: true\nclients:\n  c:\n    user: a\n    key: k\n"
+	cfg, err := config.LoadBytes([]byte(raw))
+	require.NoError(t, err)
+	require.True(t, cfg.Users["a"].AutoReserve)
+}
+
 func FuzzLoadBytes(f *testing.F) {
 	f.Add(
 		[]byte(

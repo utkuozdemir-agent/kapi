@@ -471,3 +471,96 @@ func FuzzAdminHTTP(f *testing.F) {
 		h.ServeHTTP(httptest.NewRecorder(), req)
 	})
 }
+
+func TestAdminConcurrencySlotsBadge(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Upstream.MaxConcurrentRequests = 2
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "k1"}}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "0 / 2 SLOTS")
+
+	dec1, l1 := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec1.Allowed)
+	defer l1.Release()
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "1 / 2 SLOTS")
+	require.Contains(t, rec.Body.String(), "Live Requests (1)")
+
+	dec2, l2 := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec2.Allowed)
+	defer l2.Release()
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "badge warn")
+	require.Contains(t, rec.Body.String(), "2 / 2 SLOTS")
+}
+
+func TestAdminCardSupersetPauseAndPerUserAutoReserve(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "k1", AutoReserve: true},
+		"bob_cli":   {User: "bob", Key: "k2"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// Both admin and member cards render Reserve, Auto-Reserve, and Pause controls.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	html := rec.Body.String()
+	require.Equal(t, 2, strings.Count(html, `hx-post="/user/pause"`))
+	require.Equal(t, 2, strings.Count(html, `hx-post="/user/auto-reserve"`))
+
+	// Pausing admin alice via POST /user/pause succeeds.
+	form := url.Values{"user": {"alice"}, "duration": {"2h"}}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/user/pause", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "Paused for 2h")
+
+	// Enabling Auto-Reserve on bob (who has no client.auto_reserve: true) via POST /user/auto-reserve succeeds.
+	form = url.Values{"user": {"bob"}, "duration": {"10m"}}
+	req = httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/user/auto-reserve",
+		strings.NewReader(form.Encode()),
+	)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "Auto-Reserve set to 10m")
+}

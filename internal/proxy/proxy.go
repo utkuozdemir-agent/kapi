@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -594,7 +595,13 @@ func (s *Server) runInferenceAttempt(
 	reqCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	dec, lease := s.engine.Admit(cl.userID, cl.id, model, cancel)
+	dec, lease := s.engine.AdmitWithOptions(
+		cl.userID,
+		cl.id,
+		model,
+		cancel,
+		policy.AdmitOptions{ExemptConcurrency: endpoint == usage.EndpointEmbeddings},
+	)
 	if !dec.Allowed {
 		s.metrics.RecordDenied(cl.userName, cl.id, model, dec.Reason)
 		s.engine.RecordActivity(policy.ActivityEvent{
@@ -615,12 +622,16 @@ func (s *Server) runInferenceAttempt(
 			"status", dec.HTTPStatus,
 			"reason", dec.Reason,
 		)
+		writeRateLimitHeaders(w, dec.ConcurrencyLimit, dec.ConcurrencyAvailable)
+		if dec.RetryAfterSeconds > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(dec.RetryAfterSeconds))
+		}
 		writeOpenAIError(
 			w,
 			dec.HTTPStatus,
 			dec.Reason,
 			dec.Message,
-			dec.HTTPStatus == http.StatusServiceUnavailable,
+			dec.HTTPStatus == http.StatusServiceUnavailable && dec.RetryAfterSeconds == 0,
 		)
 
 		return false
@@ -646,7 +657,7 @@ func (s *Server) runInferenceAttempt(
 		return s.waitForDrainRetry(w, r, cl, endpoint, model, startedAt, deadline)
 	}
 
-	s.relayResponse(w, r, resp, cl, endpoint, model, startedAt)
+	s.relayResponse(w, r, resp, cl, endpoint, model, startedAt, dec.ConcurrencyLimit, dec.ConcurrencyAvailable)
 
 	return false
 }
@@ -830,6 +841,8 @@ func (s *Server) relayResponse(
 	endpoint usage.Endpoint,
 	model string,
 	startedAt time.Time,
+	concLimit int,
+	concAvail int,
 ) {
 	defer func() { _ = resp.Body.Close() }()
 
@@ -838,6 +851,7 @@ func (s *Server) relayResponse(
 
 	if isSSE {
 		copyHeaders(w.Header(), resp.Header)
+		writeRateLimitHeaders(w, concLimit, concAvail)
 		w.WriteHeader(resp.StatusCode)
 		s.relaySSE(w, r, resp, cl, endpoint, model, startedAt)
 
@@ -917,6 +931,7 @@ func (s *Server) relayResponse(
 
 	copyHeaders(w.Header(), resp.Header)
 	w.Header().Del("Content-Length")
+	writeRateLimitHeaders(w, concLimit, concAvail)
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(respBody)
 
@@ -994,6 +1009,15 @@ func isHopByHop(h string) bool {
 	}
 }
 
+func writeRateLimitHeaders(w http.ResponseWriter, limit, avail int) {
+	if limit <= 0 {
+		return
+	}
+
+	w.Header().Set("Ratelimit-Policy", fmt.Sprintf("\"inference\";q=%d;qu=\"concurrent-requests\"", limit))
+	w.Header().Set("Ratelimit", fmt.Sprintf("\"inference\";a=%d", max(avail, 0)))
+}
+
 func writeOpenAIError(w http.ResponseWriter, status int, code, msg string, noRetry bool) {
 	w.Header().Set("Content-Type", "application/json")
 	if noRetry {
@@ -1010,7 +1034,7 @@ func writeOpenAIError(w http.ResponseWriter, status int, code, msg string, noRet
 		} `json:"error"`
 	}{}
 	payload.Error.Message = msg
-	payload.Error.Type = errorTypeForStatus(status)
+	payload.Error.Type = errorTypeForStatus(status, code)
 	payload.Error.Code = code
 
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
@@ -1018,13 +1042,19 @@ func writeOpenAIError(w http.ResponseWriter, status int, code, msg string, noRet
 	}
 }
 
-func errorTypeForStatus(status int) string {
+func errorTypeForStatus(status int, code string) string {
 	switch status {
 	case http.StatusUnauthorized:
 		return "authentication_error"
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge:
 		return "invalid_request_error"
-	case http.StatusForbidden, http.StatusServiceUnavailable:
+	case http.StatusForbidden:
+		return "access_denied"
+	case http.StatusServiceUnavailable:
+		if code == "server_busy" {
+			return "server_error"
+		}
+
 		return "access_denied"
 	default:
 		return "server_error"
@@ -1083,7 +1113,7 @@ func (s *Server) relaySSE(
 		ttftSec = sum.FirstTokenAt.Sub(startedAt).Seconds()
 	}
 
-	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr)
+	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, sum.StreamError)
 	dur := time.Since(startedAt)
 	durSec := dur.Seconds()
 	s.metrics.RecordRequest(
@@ -1122,7 +1152,15 @@ func (s *Server) relaySSE(
 
 		panic(http.ErrAbortHandler)
 	}
-	if status == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
+	if sum.StreamError {
+		s.logger.Warn("upstream SSE error event",
+			"user", cl.userName,
+			"client", cl.id,
+			"model", model,
+			"endpoint", string(endpoint),
+			"reason", "upstream_stream_error",
+		)
+	} else if status == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
 		s.logger.Warn("completed inference response reported zero tokens",
 			"user", cl.userName,
 			"client", cl.id,
@@ -1146,9 +1184,13 @@ func (s *Server) relaySSE(
 	)
 }
 
-func classifySSEOutcome(respStatus int, reqCtxErr, writeErr, upstreamErr error) (int, string) {
+func classifySSEOutcome(respStatus int, reqCtxErr, writeErr, upstreamErr error, streamErr bool) (int, string) {
 	if reqCtxErr != nil || writeErr != nil {
 		return 499, "client_canceled"
+	}
+
+	if respStatus == http.StatusOK && streamErr {
+		return http.StatusBadGateway, "upstream_stream_error"
 	}
 
 	if upstreamErr != nil {

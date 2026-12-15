@@ -37,9 +37,10 @@ Runtime UI state persists atomically (temp file + rename) to `--state-file` (`st
 Evaluated atomically under one lock against `time.Now()`:
 1. Active manual **Reservation** (exclusive to holder, even when an `admin` reserves for a `member`; overrides **Auto-Reserve** and the holder's own block). Non-holders get `503`.
 2. Active **Auto-Reserve**. Non-holders get `503`.
-3. **User Access** (`admin` exempt; persistent baseline `allowed`/`blocked` + timed opposite override). Denied users get `503`.
+3. **User Access** (manual **Reservation** holder exempt; persistent baseline `allowed`/`blocked` + timed opposite override). Denied users get `503`.
 4. **Model** member access (`admin` exempt; `member` users including reservation holders require model enabled). Denied requests get `403`.
-5. Post-admission **Auto-Reserve**: only after Steps 1 to 4 pass for an `auto_reserve: true` **Client** (when no manual **Reservation** is active and the user's UI toggle is on) does it acquire or extend **Auto-Reserve** for `auto_reserve_cooldown` after that client's last active request finishes.
+4.5. **Upstream Concurrency** (`upstream.max_concurrent_requests`, `/v1/embeddings` exempt). Overflow requests get `503` (`server_busy`) with jittered `Retry-After` (`< 60s`) and IETF `RateLimit` headers.
+5. Post-admission **Auto-Reserve**: only after Steps 1 to 4.5 pass for an eligible **User** (via `users.<id>.auto_reserve`, `clients.<id>.auto_reserve`, or runtime UI override, when no manual **Reservation** is active) does it acquire or extend **Auto-Reserve** for `auto_reserve_cooldown` after that client's last active request finishes.
 
 Policy-generated `503` denials include `x-should-retry: false` and omit multi-hour `Retry-After` headers. On configured `retry_on_status` (default `[507]`) before response bytes are forwarded while other users have active requests, an `auto_reserve` client waits up to `drain_retry_timeout` (aborting on client disconnect) for conflicting requests to finish, rechecks admission, and retries with brief 250ms backoff.
 
