@@ -2,12 +2,12 @@
 
 `kapi` is a standalone, single-binary Go reverse proxy, access control panel, and Prometheus telemetry exporter for sharing a personal or homelab OpenAI-compatible AI server (`oMLX`, `Ollama`, `vLLM`, `llama.cpp`, `LM Studio`, `SGLang`) with a small group of people.
 
-Domain terms (**User**, **Client**, **Upstream**, **Model**, **Reservation**, **Auto-Reserve**, **User Access**) are defined in [GLOSSARY.md](../GLOSSARY.md). Rationale for major decisions lives in [docs/adr/](adr/).
+Domain terms (**User**, **Client**, **Upstream**, **Model**, **Reservation**, **Auto-Reserve**, **Pause**) are defined in [GLOSSARY.md](../GLOSSARY.md). Rationale for major decisions lives in [docs/adr/](adr/).
 
 ## 1. Listeners
 
 - `--proxy-listen :8080`: Inference routes (`/v1/*`, `/openai/v1/*`) and `/healthz` only.
-- `--admin-listen :9090`: Loginless control UI (`/`), Prometheus `/metrics`, and `/healthz`.
+- `--admin-listen :9090`: Loginless control UI (`/`), the Control API (`/api/v1`, spec in `api/openapi.yaml`, ADR 0008), Prometheus `/metrics`, and `/healthz`.
 
 Admin routes are never mounted on the proxy listener.
 
@@ -21,7 +21,7 @@ Declarative configuration uses pure `koanf/v2` layering:
 
 `users` and `clients` are maps keyed by lowercase underscore-safe IDs (`^[a-z0-9]+(_[a-z0-9]+)*$`). `Validate()` fails fast if `upstream.url` is missing, if any `user.name` is empty or duplicated, if any client key is empty or duplicated, or if any client references an unknown user. `upstream.api_key` is optional so keyless local servers (`Ollama`, `llama.cpp`) work out of the box.
 
-Runtime UI state persists atomically (temp file + rename) to `--state-file` (`state.yaml`): manual **Reservation** `(user_id, start_at, end_at)` (absent `end_at` means indefinite), per-**User** **User Access** `(baseline, override_until)`, per-**Model** `member_enabled` map, optional `default_member_access` override (seeded from `config.yaml` when absent), and per-**User** UI switch to toggle **Auto-Reserve** on/off. Active **Auto-Reserve** timers stay ephemeral in memory.
+Runtime UI state persists atomically (temp file + rename) to `--state-file` (`state.yaml`): manual **Reservation** `(user_id, start_at, end_at)` (absent `end_at` means indefinite), per-**User** **Pause** `(until, reason)` (absent `until` means indefinite), per-**Model** `member_enabled` map, and per-**User** **Auto-Reserve** on/off and cooldown overrides. Active **Auto-Reserve** timers stay ephemeral in memory.
 
 ## 3. Proxy & Protocol Handling
 
@@ -35,9 +35,9 @@ Runtime UI state persists atomically (temp file + rename) to `--state-file` (`st
 ## 4. Policy Engine
 
 Evaluated atomically under one lock against `time.Now()`:
-1. Active manual **Reservation** (exclusive to holder, even when an `admin` reserves for a `member`; overrides **Auto-Reserve** and the holder's own block). Non-holders get `503`.
+1. Active manual **Reservation** (exclusive to holder, even when an `admin` reserves for a `member`; overrides **Auto-Reserve** and the holder's own **Pause**). Non-holders get `503`.
 2. Active **Auto-Reserve**. Non-holders get `503`.
-3. **User Access** (manual **Reservation** holder exempt; persistent baseline `allowed`/`blocked` + timed opposite override). Denied users get `503`.
+3. **Pause** (manual **Reservation** holder exempt, timed or indefinite). Paused users get `503`.
 4. **Model** member access (`admin` exempt; `member` users including reservation holders require model enabled). Denied requests get `403`.
 4.5. **Upstream Concurrency** (`upstream.max_concurrent_requests`, `/v1/embeddings` exempt). Overflow requests get `503` (`server_busy`) with jittered `Retry-After` (`< 60s`) and IETF `RateLimit` headers.
 5. Post-admission **Auto-Reserve**: only after Steps 1 to 4.5 pass for an eligible **User** (via `users.<id>.auto_reserve`, `clients.<id>.auto_reserve`, or runtime UI override, when no manual **Reservation** is active) does it acquire or extend **Auto-Reserve** for `auto_reserve_cooldown` after that client's last active request finishes.

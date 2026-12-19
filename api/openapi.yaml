@@ -1,0 +1,677 @@
+openapi: 3.0.3
+info:
+  title: kapi Control API
+  version: v1
+  description: |
+    Programmatic control of a kapi instance: reservations, pauses, Auto-Reserve, maintenance drain mode,
+    model member access, and in-flight requests. The admin UI uses this same API for every change.
+
+    The API is served on the admin listener (`--admin-listen`) only. It has no login: like the admin UI,
+    it is protected by network isolation, so expose the admin listener only to trusted networks.
+
+    Durations in requests are Go duration strings such as `30m` or `2h` and must be greater than zero.
+    Leaving out the `duration` of a reservation or pause means indefinite. Leaving out the `cooldown` of
+    Auto-Reserve means the configured cooldown. Timestamps are RFC 3339.
+
+    Every error response uses the shape `{"error": {"message", "type", "code"}}`. Besides the responses
+    listed per operation, any operation can return 403 for a cross-origin request, 404 or 405 for an
+    unknown route or method, and 500.
+servers:
+  - url: /api/v1
+tags:
+  - name: status
+  - name: maintenance
+  - name: reservation
+  - name: users
+  - name: models
+  - name: requests
+paths:
+  /openapi.yaml:
+    get:
+      operationId: getOpenAPISpec
+      summary: This OpenAPI document.
+      tags: [status]
+      responses:
+        "200":
+          description: The OpenAPI document.
+          content:
+            application/yaml:
+              schema:
+                type: string
+  /status:
+    get:
+      operationId: getStatus
+      summary: The full current state, taken from one consistent snapshot.
+      tags: [status]
+      parameters:
+        - name: denied
+          in: query
+          description: Filter recent activity. `true` returns only denials, `false` only admitted requests, absent returns both.
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          description: Maximum number of recent activity events to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+            default: 20
+      responses:
+        "200":
+          description: Current state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /maintenance:
+    put:
+      operationId: enableMaintenance
+      summary: Enable maintenance drain mode.
+      description: New inference requests are rejected with 503 while in-flight requests finish.
+      tags: [maintenance]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MaintenanceRequest"
+      responses:
+        "204":
+          description: Maintenance drain mode is enabled.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    delete:
+      operationId: disableMaintenance
+      summary: End maintenance drain mode.
+      tags: [maintenance]
+      responses:
+        "204":
+          description: Maintenance drain mode is off.
+  /reservation:
+    put:
+      operationId: setReservation
+      summary: Reserve the upstream exclusively for one user.
+      description: Replaces any active manual reservation or Auto-Reserve.
+      tags: [reservation]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReservationRequest"
+      responses:
+        "204":
+          description: The reservation is active.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateReservation
+      summary: Extend the active manual reservation or change its note.
+      description: Exactly one of `extend_by` or `reason` must be set.
+      tags: [reservation]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReservationUpdate"
+      responses:
+        "204":
+          description: The reservation is updated.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: cancelReservation
+      summary: Cancel the active manual reservation or Auto-Reserve.
+      tags: [reservation]
+      parameters:
+        - name: user
+          in: query
+          description: Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled.
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "204":
+          description: No reservation is held by the given user, or by anyone when `user` is absent.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /users/{user}/pause:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    put:
+      operationId: pauseUser
+      summary: Pause a user's inference.
+      description: Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+      tags: [users]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PauseRequest"
+      responses:
+        "204":
+          description: The user is paused.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: resumeUser
+      summary: End a user's pause.
+      tags: [users]
+      responses:
+        "204":
+          description: The user is not paused.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /users/{user}/auto-reserve:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    put:
+      operationId: setUserAutoReserve
+      summary: Turn a user's Auto-Reserve on or off, or set its cooldown.
+      description: |
+        The setting is stored and overrides the configuration until changed again. Turning Auto-Reserve off
+        releases an active Auto-Reserve held by the user.
+      tags: [users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AutoReserveRequest"
+      responses:
+        "204":
+          description: The setting is stored.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /models:
+    patch:
+      operationId: setModelAccess
+      summary: Set member access for one model or for every discovered model.
+      description: Exactly one of `model` or `all` must be set.
+      tags: [models]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelAccessRequest"
+      responses:
+        "204":
+          description: Member access is updated.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: pruneModel
+      summary: Remove a stale model from the stored state.
+      description: Only stale models (stored, but no longer returned by the upstream) can be pruned.
+      tags: [models]
+      parameters:
+        - name: model
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/ModelID"
+      responses:
+        "204":
+          description: The model is removed.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /models/refresh:
+    post:
+      operationId: refreshModels
+      summary: Query the upstream for its current model list.
+      tags: [models]
+      responses:
+        "200":
+          description: The discovered models.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshModelsResponse"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+  /requests:
+    delete:
+      operationId: abortRequests
+      summary: Cancel in-flight requests.
+      description: |
+        During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
+        if any, keep running.
+      tags: [requests]
+      responses:
+        "200":
+          description: How many requests were canceled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AbortRequestsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /requests/{id}:
+    delete:
+      operationId: cancelRequest
+      summary: Cancel one in-flight request.
+      tags: [requests]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "204":
+          description: The request is canceled.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+components:
+  parameters:
+    UserID:
+      name: user
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/ID"
+  responses:
+    BadRequest:
+      description: The request is invalid.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: The user, model or request does not exist.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: The current state does not allow the change.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadGateway:
+      description: The upstream could not be reached.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    ID:
+      type: string
+      pattern: "^[a-z0-9]+(_[a-z0-9]+)*$"
+    Duration:
+      type: string
+      description: A Go duration string such as `30m` or `2h`, greater than zero.
+      pattern: "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"
+    Reason:
+      type: string
+      maxLength: 120
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type, code]
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+            code:
+              type: string
+    MaintenanceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          $ref: "#/components/schemas/Reason"
+    ReservationRequest:
+      type: object
+      additionalProperties: false
+      required: [user]
+      properties:
+        user:
+          $ref: "#/components/schemas/ID"
+        duration:
+          $ref: "#/components/schemas/Duration"
+        reason:
+          $ref: "#/components/schemas/Reason"
+    ReservationUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        extend_by:
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: Extend a timed reservation by this much, at most 24h.
+        reason:
+          allOf:
+            - $ref: "#/components/schemas/Reason"
+          description: The new note. An empty string clears it.
+        start_at:
+          type: string
+          format: date-time
+          description: |
+            The `start_at` of the reservation this change is meant for. When it does not match the active
+            reservation, the change is rejected with 409 so it never applies to a newer reservation.
+    PauseRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        duration:
+          $ref: "#/components/schemas/Duration"
+        reason:
+          $ref: "#/components/schemas/Reason"
+    AutoReserveRequest:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        cooldown:
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: How long the reservation is held after the user's last request. Defaults to the configured cooldown.
+    ModelID:
+      type: string
+      pattern: '\S'
+      description: A model ID as the upstream lists it, such as `org/model`.
+    ModelAccessRequest:
+      type: object
+      additionalProperties: false
+      required: [member_enabled]
+      properties:
+        model:
+          $ref: "#/components/schemas/ModelID"
+        all:
+          type: boolean
+          description: Set to true to apply to every discovered model.
+        member_enabled:
+          type: boolean
+    RefreshModelsResponse:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: array
+          items:
+            type: string
+    AbortRequestsResponse:
+      type: object
+      required: [aborted]
+      properties:
+        aborted:
+          type: integer
+    Status:
+      type: object
+      required: [version, now, maintenance, upstream, concurrency, reservation, users, models, stale_models, requests, activity]
+      properties:
+        version:
+          type: string
+        now:
+          type: string
+          format: date-time
+        maintenance:
+          $ref: "#/components/schemas/Maintenance"
+        upstream:
+          $ref: "#/components/schemas/Upstream"
+        concurrency:
+          $ref: "#/components/schemas/Concurrency"
+        reservation:
+          allOf:
+            - $ref: "#/components/schemas/Reservation"
+          nullable: true
+          description: The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone.
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/User"
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/Model"
+        stale_models:
+          type: array
+          description: Models in the stored state that the upstream no longer returns.
+          items:
+            type: string
+        requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActiveRequest"
+        activity:
+          $ref: "#/components/schemas/Activity"
+    Maintenance:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        reason:
+          type: string
+    Upstream:
+      type: object
+      required: [healthy]
+      properties:
+        healthy:
+          type: boolean
+        checked_at:
+          type: string
+          format: date-time
+          description: Absent until the first check.
+        error:
+          type: string
+        model_count:
+          type: integer
+    Concurrency:
+      type: object
+      required: [in_flight, counted, max]
+      properties:
+        in_flight:
+          type: integer
+          description: All in-flight requests.
+        counted:
+          type: integer
+          description: In-flight requests that count against `max` (embeddings do not).
+        max:
+          type: integer
+          description: The configured upstream concurrency limit, 0 when unlimited.
+    Reservation:
+      type: object
+      required: [kind, user, user_name]
+      properties:
+        kind:
+          type: string
+          enum: [manual, auto]
+        user:
+          $ref: "#/components/schemas/ID"
+        user_name:
+          type: string
+        until:
+          type: string
+          format: date-time
+          description: |
+            When the reservation ends. Absent for an indefinite manual reservation, and for an Auto-Reserve while
+            one of its requests is still running (see `in_use`).
+        reason:
+          type: string
+        start_at:
+          type: string
+          format: date-time
+          description: Manual reservations only. Send it back as `start_at` when updating the reservation.
+        in_use:
+          type: boolean
+          description: Auto-Reserve only. True while a request of the holder is running.
+        cooldown:
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: Auto-Reserve only. How long it is held after the holder's last request ends.
+    User:
+      type: object
+      required: [id, name, role, access, auto_reserve, clients, session_requests, session_tokens]
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        name:
+          type: string
+        role:
+          type: string
+          enum: [admin, member]
+        access:
+          type: string
+          enum: [allowed, holding_reservation, holding_auto_reserve, waiting, paused]
+          description: |
+            The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
+            rejects every request while enabled.
+        pause:
+          $ref: "#/components/schemas/Pause"
+        auto_reserve:
+          $ref: "#/components/schemas/UserAutoReserve"
+        clients:
+          type: array
+          items:
+            $ref: "#/components/schemas/Client"
+        active_models:
+          type: array
+          items:
+            type: string
+        last_active:
+          type: string
+          format: date-time
+        session_requests:
+          type: integer
+          format: int64
+        session_tokens:
+          type: integer
+          format: int64
+    Pause:
+      type: object
+      properties:
+        until:
+          type: string
+          format: date-time
+          description: Absent for an indefinite pause.
+        reason:
+          type: string
+    UserAutoReserve:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        cooldown:
+          $ref: "#/components/schemas/Duration"
+    Client:
+      type: object
+      required: [id, auto_reserve]
+      properties:
+        id:
+          type: string
+        auto_reserve:
+          type: boolean
+          description: True when the client is in the configured Auto-Reserve subset of its user.
+    Model:
+      type: object
+      required: [id, member_enabled]
+      properties:
+        id:
+          type: string
+        member_enabled:
+          type: boolean
+        last_used:
+          type: string
+          format: date-time
+    ActiveRequest:
+      type: object
+      required: [id, user, user_name, client, model, started_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        user:
+          $ref: "#/components/schemas/ID"
+        user_name:
+          type: string
+        client:
+          type: string
+        model:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+    Activity:
+      type: object
+      required: [total, denied, matched, events]
+      properties:
+        total:
+          type: integer
+          description: Events kept in memory.
+        denied:
+          type: integer
+          description: Denied events kept in memory.
+        matched:
+          type: integer
+          description: Events that match the `denied` filter, of which at most `limit` are returned.
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActivityEvent"
+    ActivityEvent:
+      type: object
+      required: [at, user, user_name, client, model, endpoint, status, denied]
+      properties:
+        at:
+          type: string
+          format: date-time
+        user:
+          type: string
+        user_name:
+          type: string
+        client:
+          type: string
+        model:
+          type: string
+        endpoint:
+          type: string
+        status:
+          type: integer
+        denied:
+          type: boolean
+        reason:
+          type: string
+        duration:
+          type: string
+          description: How long the request took, as a Go duration string.
+        input_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64

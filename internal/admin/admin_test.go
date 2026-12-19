@@ -5,8 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,22 +66,27 @@ func TestAdminUIAndMetricsEndpoints(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "Members")
 	require.NotContains(t, rec.Body.String(), "New models default")
 
-	// Reserve for Alice.
-	form := url.Values{"user": {"alice"}, "duration": {"2h"}}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/reserve", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
+	// Reserve for Alice through the Control API.
+	rec = doAPI(t, h, http.MethodPut, "/api/v1/reservation", `{"user":"alice","duration":"2h"}`)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	require.Equal(t, policy.ReservationManual, eng.Snapshot().ReservationState)
 
-	// Cross-origin POST is rejected by http.NewCrossOriginProtection.
-	evilReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/reservation/cancel", nil)
+	// A cross-origin change is rejected by http.NewCrossOriginProtection, with the API's JSON error shape.
+	evilReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/reservation", nil)
 	evilReq.Header.Set("Origin", "https://evil.example")
 	evilReq.Header.Set("Sec-Fetch-Site", "cross-site")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, evilReq)
 	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.JSONEq(t,
+		`{"error":{"code":"forbidden","message":"cross-origin request rejected","type":"invalid_request_error"}}`,
+		rec.Body.String())
+	require.Equal(t, policy.ReservationManual, eng.Snapshot().ReservationState)
+
+	// The old form routes are gone.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/reserve", nil))
+	require.Equal(t, http.StatusNotFound, rec.Code)
 
 	// Prometheus metrics endpoint works.
 	rec = httptest.NewRecorder()
@@ -128,31 +131,19 @@ func TestAdminMaintenanceModelLinksAndUpstreamChip(t *testing.T) {
 	require.Contains(t, html, `href="https://example.com/custom"`)
 	require.Contains(t, html, `href="https://huggingface.co/models?search=local-slug"`)
 
-	// Toggle maintenance on and off.
-	req := httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		"/maintenance",
-		strings.NewReader("enabled=true&reason=swapping+models"),
-	)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "MAINTENANCE")
-	require.Contains(t, rec.Body.String(), "swapping models")
+	// Toggle maintenance on and off. The status section and its header button follow.
+	rec = doAPI(t, h, http.MethodPut, "/api/v1/maintenance", `{"reason":"swapping models"}`)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	require.True(t, eng.Snapshot().Maintenance)
 
-	req = httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		"/maintenance",
-		strings.NewReader("enabled=false"),
-	)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+	require.Contains(t, rec.Body.String(), "MAINTENANCE")
+	require.Contains(t, rec.Body.String(), "swapping models")
+	require.Contains(t, rec.Body.String(), `data-api-method="DELETE" data-api-url="/api/v1/maintenance"`)
+
+	rec = doAPI(t, h, http.MethodDelete, "/api/v1/maintenance", "")
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	require.False(t, eng.Snapshot().Maintenance)
 }
 
@@ -221,8 +212,8 @@ func TestAdminReviewRegressions(t *testing.T) {
 	pageBody := rec.Body.String()
 	require.Equal(t, 1, strings.Count(pageBody, `id="hdr-maint"`))
 	require.Equal(t, 1, strings.Count(pageBody, `id="hdr-upstream"`))
-	require.Contains(t, pageBody, "form.htmx-request button")
-	require.NotContains(t, pageBody, "\n.htmx-request button")
+	require.Contains(t, pageBody, `[aria-busy="true"]`)
+	require.NotContains(t, pageBody, "<form hx-post")
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/static/idiomorph-ext.min.js", nil))
@@ -254,47 +245,35 @@ func TestAdminReviewRegressions(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.NotEqual(t, etag, rec.Header().Get("ETag"))
 
-	startNS := eng.Snapshot().ReservationStartNano
-	form := url.Values{"delta": {"30m"}, "start_ns": {strconv.FormatInt(startNS, 10)}}
-	req := httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		"/reservation/extend",
-		strings.NewReader(form.Encode()),
-	)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.NotContains(t, rec.Body.String(), `value="indef" aria-pressed="true"`)
+	// The UI sends the start time it rendered, so an extension never applies to a newer reservation.
+	startAt := eng.Snapshot().ReservationStartAt.Format(time.RFC3339Nano)
+	require.Contains(t, rec.Body.String(), `&#34;start_at&#34;:&#34;`+startAt+`&#34;`)
 
-	// 3. Stale start_ns on /reservation/reason is rejected without mutating the active reservation.
-	staleForm := url.Values{"reason": {"wrong"}, "start_ns": {strconv.FormatInt(startNS-1, 10)}}
-	req = httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		"/reservation/reason",
-		strings.NewReader(staleForm.Encode()),
-	)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = doAPI(t, h, http.MethodPatch, "/api/v1/reservation", `{"extend_by":"30m","start_at":"`+startAt+`"}`)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+	require.Contains(t, rec.Body.String(), `data-api-body="{&#34;user&#34;:&#34;alice&#34;}" aria-pressed="false"`,
+		"an extended timed reservation must not highlight the indefinite button")
+
+	// A stale start_at is rejected without changing the active reservation.
+	stale := eng.Snapshot().ReservationStartAt.Add(-time.Second).Format(time.RFC3339)
+	rec = doAPI(t, h, http.MethodPatch, "/api/v1/reservation", `{"reason":"wrong","start_at":"`+stale+`"}`)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	require.Empty(t, eng.Snapshot().ReservationReason)
 
-	// 4. During maintenance, POST /streams/abort aborts even the reservation holder's active request.
+	// 4. During maintenance, aborting cancels even the reservation holder's active request.
 	aborted := false
 	dec, lease := eng.Admit("alice", "alice_cli", "m1", func() { aborted = true })
 	require.True(t, dec.Allowed)
 	defer lease.Release()
 	require.NoError(t, eng.SetMaintenance(true, "draining"))
 
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/streams/abort", nil)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	rec = doAPI(t, h, http.MethodDelete, "/api/v1/requests", "")
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"aborted":1}`, rec.Body.String())
 	require.True(t, aborted, "maintenance abort must cancel even the reservation holder's active stream")
-	require.Contains(t, rec.Body.String(), ">MAINTENANCE<")
 }
 
 func TestAdminCollapsibleSectionsSearchAndPagination(t *testing.T) {
@@ -356,15 +335,10 @@ func TestAdminCollapsibleSectionsSearchAndPagination(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), "Show more (showing 20 of 25)")
 
-	// POST /reserve with activity_limit=40 preserves the expanded page size.
-	form := url.Values{"user": {"u1"}, "duration": {"2h"}, "activity_limit": {"40"}}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/reserve", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// The status section carries the page size, so the refresh after a change keeps it.
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status?activity_limit=40", nil))
 	require.Contains(t, rec.Body.String(), `id="activity-limit" name="activity_limit" value="40"`)
-	require.NotContains(t, rec.Body.String(), "Show more")
 }
 
 func TestAdminModelScoreBadgesAndTags(t *testing.T) {
@@ -415,21 +389,24 @@ func TestAdminModelScoreBadgesAndTags(t *testing.T) {
 func FuzzAdminHTTP(f *testing.F) {
 	f.Add(http.MethodGet, "/", "")
 	f.Add(http.MethodGet, "/status", "")
-	f.Add(http.MethodPost, "/reserve", "user=alice&duration=2h&reason=benchmarking")
-	f.Add(http.MethodPost, "/reservation/extend", "delta=30m")
-	f.Add(http.MethodPost, "/reservation/reason", "reason=updated")
-	f.Add(http.MethodPost, "/user/auto-reserve", "user=alice&duration=30m")
-	f.Add(http.MethodPost, "/user/auto-reserve", "user=alice&duration=off")
-	f.Add(http.MethodPost, "/maintenance", "enabled=true&reason=restarting")
-	f.Add(http.MethodPost, "/maintenance", "enabled=false")
-	f.Add(http.MethodPost, "/reserve", "user=alice&duration=off")
-	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=2h")
-	f.Add(http.MethodPost, "/user/pause", "user=bob&duration=off")
-	f.Add(http.MethodPost, "/model/toggle", "model=m1&enabled=true")
-	f.Add(http.MethodPost, "/models/bulk", "enabled=true")
-	f.Add(http.MethodPost, "/model/prune", "model=stale")
-	f.Add(http.MethodPost, "/request/cancel", "id=1")
 	f.Add(http.MethodGet, "/status?activity=denied", "")
+	f.Add(http.MethodGet, "/api/v1/status?denied=true&limit=5", "")
+	f.Add(http.MethodGet, "/api/v1/openapi.yaml", "")
+	f.Add(http.MethodPut, "/api/v1/reservation", `{"user":"alice","duration":"2h","reason":"benchmarking"}`)
+	f.Add(http.MethodPatch, "/api/v1/reservation", `{"extend_by":"30m"}`)
+	f.Add(http.MethodPatch, "/api/v1/reservation", `{"reason":"updated","start_at":"2026-12-14T16:00:00Z"}`)
+	f.Add(http.MethodDelete, "/api/v1/reservation?user=alice", "")
+	f.Add(http.MethodPut, "/api/v1/maintenance", `{"reason":"restarting"}`)
+	f.Add(http.MethodDelete, "/api/v1/maintenance", "")
+	f.Add(http.MethodPut, "/api/v1/users/bob/pause", `{"duration":"2h"}`)
+	f.Add(http.MethodDelete, "/api/v1/users/bob/pause", "")
+	f.Add(http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":true,"cooldown":"30m"}`)
+	f.Add(http.MethodPatch, "/api/v1/models", `{"model":"m1","member_enabled":true}`)
+	f.Add(http.MethodPatch, "/api/v1/models", `{"all":true,"member_enabled":false}`)
+	f.Add(http.MethodDelete, "/api/v1/models?model=stale", "")
+	f.Add(http.MethodPost, "/api/v1/models/refresh", "")
+	f.Add(http.MethodDelete, "/api/v1/requests/1", "")
+	f.Add(http.MethodDelete, "/api/v1/requests", "")
 
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
@@ -449,7 +426,7 @@ func FuzzAdminHTTP(f *testing.F) {
 	srv, _ := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, reg, slog.New(slog.DiscardHandler))
 	h := srv.Handler()
 
-	f.Fuzz(func(_ *testing.T, method, path, body string) {
+	f.Fuzz(func(t *testing.T, method, path, body string) {
 		if method == "" || !strings.HasPrefix(path, "/") {
 			return
 		}
@@ -464,11 +441,17 @@ func FuzzAdminHTTP(f *testing.F) {
 			return
 		}
 
-		if method == http.MethodPost {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
 		}
 
-		h.ServeHTTP(httptest.NewRecorder(), req)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		// The engine is in memory and the refresher never fails, so a 500 is a recovered panic or a missed error.
+		if rec.Code == http.StatusInternalServerError {
+			t.Fatalf("%s %s: %s", method, path, rec.Body.String())
+		}
 	})
 }
 
@@ -538,29 +521,35 @@ func TestAdminCardSupersetPauseAndPerUserAutoReserve(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	html := rec.Body.String()
-	require.Equal(t, 2, strings.Count(html, `hx-post="/user/pause"`))
-	require.Equal(t, 2, strings.Count(html, `hx-post="/user/auto-reserve"`))
+	for _, id := range []string{"alice", "bob"} {
+		require.Contains(t, html, `data-api-url="/api/v1/users/`+id+`/pause"`)
+		require.Contains(t, html, `data-api-url="/api/v1/users/`+id+`/auto-reserve"`)
+	}
 
-	// Pausing admin alice via POST /user/pause succeeds.
-	form := url.Values{"user": {"alice"}, "duration": {"2h"}}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/user/pause", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "Paused for 2h")
+	// Pausing admin alice succeeds.
+	rec = doAPI(t, h, http.MethodPut, "/api/v1/users/alice/pause", `{"duration":"2h"}`)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 
-	// Enabling Auto-Reserve on bob (who has no client.auto_reserve: true) via POST /user/auto-reserve succeeds.
-	form = url.Values{"user": {"bob"}, "duration": {"10m"}}
-	req = httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		"/user/auto-reserve",
-		strings.NewReader(form.Encode()),
-	)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// Enabling Auto-Reserve on bob (who has no client.auto_reserve: true) succeeds.
+	rec = doAPI(t, h, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":true,"cooldown":"10m"}`)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
 	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+	require.Contains(t, rec.Body.String(), `data-flash="Paused for 2h" aria-pressed="true"`)
+	require.Contains(t, rec.Body.String(), `data-flash="Auto-Reserve set to 10m" aria-pressed="true"`)
+}
+
+func doAPI(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "Auto-Reserve set to 10m")
+
+	return rec
 }

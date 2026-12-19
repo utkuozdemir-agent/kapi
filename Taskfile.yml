@@ -14,6 +14,11 @@ tasks:
       - golangci-lint run --fix ./...
       - golangci-lint fmt ./...
 
+  generate:
+    desc: regenerate the Control API server code from api/openapi.yaml
+    cmds:
+      - go generate ./...
+
   lint:
     desc: lint code
     cmds:

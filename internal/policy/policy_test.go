@@ -99,9 +99,16 @@ func TestWaitForDrainAndAbort(t *testing.T) {
 	require.True(t, dec.Allowed)
 	require.True(t, eng.HasOtherActiveRequests("alice"))
 
-	aborted := eng.AbortActiveStreams("alice")
-	require.Equal(t, 1, aborted)
+	// Aborting outside maintenance spares the reservation holder.
+	require.NoError(t, eng.SetReservationWithReason("alice", time.Hour, ""))
+	aliceCtx, aliceCancel := context.WithCancel(context.Background())
+	dec, aliceLease := eng.Admit("alice", "alice_cli", "m1", aliceCancel)
+	require.True(t, dec.Allowed)
+	defer aliceLease.Release()
+
+	require.Equal(t, 1, eng.AbortRequests())
 	require.Error(t, ctx.Err())
+	require.NoError(t, aliceCtx.Err())
 
 	lease.Release()
 	require.True(t, eng.WaitForDrain(context.Background(), "alice", time.Second))
@@ -110,6 +117,7 @@ func TestWaitForDrainAndAbort(t *testing.T) {
 func FuzzPolicyActions(f *testing.F) {
 	f.Add([]byte{4, 4, 4, 4, 9, 4, 10, 4})
 	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+	f.Add([]byte{4, 0, 4, 12, 13, 27, 9, 12})
 
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
@@ -133,7 +141,7 @@ func FuzzPolicyActions(f *testing.F) {
 			}
 
 			dur := time.Duration(int(op)*60) * time.Second
-			switch op % 12 {
+			switch op % 14 {
 			case 0:
 				_ = eng.SetReservationWithReason("alice", dur, "fuzz\nnote")
 			case 1:
@@ -166,6 +174,13 @@ func FuzzPolicyActions(f *testing.F) {
 				_ = eng.SetUserPauseWithReason("alice", dur, "2h", "admin self-pause")
 			case 11:
 				_ = eng.SetUserAutoReserveCooldown("carol", dur)
+			case 12:
+				_ = eng.AbortRequests()
+			case 13:
+				_ = eng.ExtendReservationAt(
+					dur,
+					eng.Snapshot().ReservationStartAt.Add(-time.Duration(op%2)*time.Second),
+				)
 			}
 		}
 

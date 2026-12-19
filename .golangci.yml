@@ -28,6 +28,15 @@ linters:
   settings:
     goconst:
       min-occurrences: 5
+    ireturn:
+      allow:
+        - anon
+        - error
+        - empty
+        - stdlib
+        - generic
+        # the generated strict server interface returns one response interface per operation
+        - github.com/utkuozdemir/kapi/api\..+ResponseObject
   exclusions:
     generated: lax
     presets:

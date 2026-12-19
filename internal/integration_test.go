@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -301,13 +300,13 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 		t.Fatalf("admin 507 retry status = %d, want 200", code)
 	}
 
-	doAdminPost(t, stack.adminTS.URL+"/reserve", url.Values{"user": {"admin"}, "duration": {"2h"}})
-	doAdminPost(t, stack.adminTS.URL+"/reserve", url.Values{"user": {"bob"}, "duration": {"off"}})
+	doAdminAPI(t, http.MethodPut, stack.adminTS.URL+"/api/v1/reservation", `{"user":"admin","duration":"2h"}`)
+	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/reservation?user=bob", "")
 	snap := stack.engine.Snapshot()
 	if snap.ReservationState != policy.ReservationManual || snap.ReservationHolderID != "admin" {
 		t.Fatalf("non-holder Reserve Off cleared admin reservation: %+v", snap)
 	}
-	doAdminPost(t, stack.adminTS.URL+"/reservation/cancel", url.Values{})
+	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/reservation", "")
 
 	cancelDone := make(chan struct {
 		code    int
@@ -328,9 +327,8 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 	if len(snap.ActiveRequestList) != 1 {
 		t.Fatalf("expected 1 active request, got %d", len(snap.ActiveRequestList))
 	}
-	doAdminPost(t, stack.adminTS.URL+"/request/cancel", url.Values{
-		"id": {strconv.FormatUint(snap.ActiveRequestList[0].ID, 10)},
-	})
+	doAdminAPI(t, http.MethodDelete,
+		stack.adminTS.URL+"/api/v1/requests/"+strconv.FormatUint(snap.ActiveRequestList[0].ID, 10), "")
 	if res := <-cancelDone; res.code != http.StatusServiceUnavailable || res.noRetry != "false" {
 		t.Fatalf("canceled request = %+v, want status 503 with X-Should-Retry=false", res)
 	}
@@ -340,7 +338,7 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 func verifyModelsAndPersistence(t *testing.T, stack *testStack, st *mockUpstreamState, stateFile string) {
 	t.Helper()
 
-	doAdminPost(t, stack.adminTS.URL+"/models/bulk", url.Values{"enabled": {"false"}})
+	doAdminAPI(t, http.MethodPatch, stack.adminTS.URL+"/api/v1/models", `{"all":true,"member_enabled":false}`)
 	if stack.engine.IsModelAllowedForUser("bob", "m-alpha") || stack.engine.IsModelAllowedForUser("bob", "m-beta") {
 		t.Fatal("expected all models to be admin-only after bulk false")
 	}
@@ -356,7 +354,7 @@ func verifyModelsAndPersistence(t *testing.T, stack *testStack, st *mockUpstream
 	if len(snap.StaleModels) != 1 || snap.StaleModels[0] != "m-beta" {
 		t.Fatalf("StaleModels = %v, want [m-beta]", snap.StaleModels)
 	}
-	doAdminPost(t, stack.adminTS.URL+"/model/prune", url.Values{"model": {"m-beta"}})
+	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/models?model=m-beta", "")
 
 	reloaded, err := policy.New(stack.cfg, stateFile, time.Now)
 	if err != nil {
@@ -394,28 +392,26 @@ func doProxyPost(t *testing.T, target, key, body string) *http.Response {
 	return resp
 }
 
-func doAdminPost(t *testing.T, target string, form url.Values) {
+func doAdminAPI(t *testing.T, method, target, body string) {
 	t.Helper()
 
-	req, err := http.NewRequestWithContext(
-		context.Background(),
-		http.MethodPost,
-		target,
-		strings.NewReader(form.Encode()),
-	)
+	req, err := http.NewRequestWithContext(context.Background(), method, target, strings.NewReader(body))
 	if err != nil {
-		t.Fatalf("new admin post: %v", err)
+		t.Fatalf("new admin API request: %v", err)
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("admin post %s: %v", target, err)
+		t.Fatalf("admin API %s %s: %v", method, target, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("admin post %s status = %d, want 200", target, resp.StatusCode)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("admin API %s %s status = %d, want 204", method, target, resp.StatusCode)
 	}
 }
 
@@ -490,14 +486,11 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 		t.Fatalf("carol trusted status = %d, want 200", resp.StatusCode)
 	}
 
-	// Admin reserves via admin UI with a reason, extends +30m, and Carol checks /v1/kapi/status.
-	doAdminPost(t, adminTS.URL+"/reserve", url.Values{
-		"user":     {"admin"},
-		"duration": {"2h"},
-		"reason":   {"coding sprint"},
-	})
-	doAdminPost(t, adminTS.URL+"/reservation/extend", url.Values{"delta": {"30m"}})
-	doAdminPost(t, adminTS.URL+"/user/auto-reserve", url.Values{"user": {"admin"}, "duration": {"30m"}})
+	// Admin reserves via the Control API with a reason, extends +30m, and Carol checks /v1/kapi/status.
+	doAdminAPI(t, http.MethodPut, adminTS.URL+"/api/v1/reservation",
+		`{"user":"admin","duration":"2h","reason":"coding sprint"}`)
+	doAdminAPI(t, http.MethodPatch, adminTS.URL+"/api/v1/reservation", `{"extend_by":"30m"}`)
+	doAdminAPI(t, http.MethodPut, adminTS.URL+"/api/v1/users/admin/auto-reserve", `{"enabled":true,"cooldown":"30m"}`)
 
 	statusReq, err := http.NewRequestWithContext(
 		context.Background(),
@@ -550,7 +543,7 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	}
 
 	// Enable maintenance mode: new inference returns 503 and /v1/kapi/status reports maintenance.
-	doAdminPost(t, adminTS.URL+"/maintenance", url.Values{"enabled": {"true"}, "reason": {"restarting oMLX"}})
+	doAdminAPI(t, http.MethodPut, adminTS.URL+"/api/v1/maintenance", `{"reason":"restarting oMLX"}`)
 	maintReq, err := http.NewRequestWithContext(
 		context.Background(),
 		http.MethodGet,
@@ -571,7 +564,7 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 		!strings.Contains(string(maintBody), `"reason":"restarting oMLX"`) {
 		t.Fatalf("unexpected maintenance status body: %s", string(maintBody))
 	}
-	doAdminPost(t, adminTS.URL+"/maintenance", url.Values{"enabled": {"false"}})
+	doAdminAPI(t, http.MethodDelete, adminTS.URL+"/api/v1/maintenance", "")
 }
 
 func TestEndToEndMaintenanceDrain(t *testing.T) {
@@ -627,7 +620,7 @@ func TestEndToEndMaintenanceDrain(t *testing.T) {
 	<-started
 
 	// Enable maintenance while the in-flight request is running.
-	doAdminPost(t, adminTS.URL+"/maintenance", url.Values{"enabled": {"true"}, "reason": {"swap model"}})
+	doAdminAPI(t, http.MethodPut, adminTS.URL+"/api/v1/maintenance", `{"reason":"swap model"}`)
 
 	// Concurrent new request must receive 503 with X-Should-Retry: false.
 	newResp := doProxyPost(t, proxyTS.URL+"/v1/chat/completions", "k-admin", `{"model":"m-alpha"}`)

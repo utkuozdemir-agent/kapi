@@ -1,10 +1,8 @@
 package admin_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -42,18 +40,7 @@ func TestReservationBannerFormatting(t *testing.T) {
 	h := srv.Handler()
 
 	// Timed 8h reservation.
-	form := url.Values{"user": {"bob"}, "duration": {"8h"}}
-	req := httptest.NewRequestWithContext(
-		context.Background(),
-		http.MethodPost,
-		"/reserve",
-		strings.NewReader(form.Encode()),
-	)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	body := rec.Body.String()
+	body := reserveAndRender(t, h, `{"user":"bob","duration":"8h"}`)
 	if strings.Contains(body, "((") || strings.Contains(body, "))") || strings.Contains(body, "8h0m0s") {
 		t.Fatalf("unexpected nested parens or raw duration in body")
 	}
@@ -65,18 +52,22 @@ func TestReservationBannerFormatting(t *testing.T) {
 	}
 
 	// Indefinite reservation.
-	form = url.Values{"user": {"bob"}, "duration": {"indef"}}
-	req = httptest.NewRequestWithContext(
-		context.Background(),
-		http.MethodPost,
-		"/reserve",
-		strings.NewReader(form.Encode()),
-	)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if !strings.Contains(rec.Body.String(), "Exclusively reserved for Bob indefinitely.") {
+	body = reserveAndRender(t, h, `{"user":"bob"}`)
+	if !strings.Contains(body, "Exclusively reserved for Bob indefinitely.") {
 		t.Fatalf("missing clean indefinite reservation banner")
 	}
+}
+
+func reserveAndRender(t *testing.T, h http.Handler, reservation string) string {
+	t.Helper()
+
+	rec := doAPI(t, h, http.MethodPut, "/api/v1/reservation", reservation)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("reserve: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/status", nil))
+
+	return rec.Body.String()
 }

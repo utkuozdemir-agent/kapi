@@ -253,7 +253,7 @@ type Snapshot struct {
 	ReservationPreset         string
 	ReservationReason         string
 	ReservationCanExtend      bool
-	ReservationStartNano      int64
+	ReservationStartAt        time.Time
 	AutoReserveActive         bool
 	AutoReserveCooldown       time.Duration
 	AutoReserveHolderCooldown time.Duration
@@ -701,7 +701,7 @@ func (e *Engine) AdmitWithOptions(
 		}
 	}
 
-	// Step 3: User Access (holder of manual Reservation is exempt).
+	// Step 3: Pause (holder of manual Reservation is exempt).
 	if !holdsManual {
 		if blocked, until := e.isUserBlockedLocked(userID, now); blocked {
 			avail := e.earliestAvailableLocked(userID, now)
@@ -946,24 +946,33 @@ func (e *Engine) WaitForDrain(ctx context.Context, excludeUserID string, timeout
 	}
 }
 
-// AbortActiveStreams cancels all in-flight requests (except excludeUserID if non-empty)
-// and returns how many streams were canceled.
-func (e *Engine) AbortActiveStreams(excludeUserID string) int {
+// AbortRequests cancels in-flight requests and returns how many were canceled. During maintenance it
+// cancels every request. Otherwise the requests of the Reservation or Auto-Reserve holder keep running.
+func (e *Engine) AbortRequests() int {
 	e.mu.Lock()
+	now := e.now()
+	e.expireLocked(now)
+
+	exclude := ""
+	if !e.state.Maintenance {
+		switch {
+		case e.state.Reservation != nil && !now.Before(e.state.Reservation.StartAt):
+			exclude = e.state.Reservation.UserID
+		case e.autoReserve != nil:
+			exclude = e.autoReserve.userID
+		}
+	}
+
 	cancels := make([]context.CancelFunc, 0, len(e.active))
 	for _, req := range e.active {
-		if excludeUserID != "" && req.userID == excludeUserID {
-			continue
-		}
-
-		if req.cancel != nil {
+		if req.cancel != nil && (exclude == "" || req.userID != exclude) {
 			cancels = append(cancels, req.cancel)
 		}
 	}
 	e.mu.Unlock()
 
-	for _, fn := range cancels {
-		fn()
+	for _, cancel := range cancels {
+		cancel()
 	}
 
 	return len(cancels)
@@ -1069,14 +1078,16 @@ func (e *Engine) SetReservationWithReason(userID string, duration time.Duration,
 	defer e.mu.Unlock()
 
 	if _, ok := e.cfg.Users[userID]; !ok {
-		return fmt.Errorf("unknown user %q", userID)
+		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
 	}
 
 	now := e.now()
 	preset := "indef"
 	res := &Reservation{
-		UserID:  userID,
-		StartAt: now,
+		UserID: userID,
+		// Milliseconds, so the start time survives clients that parse timestamps to milliseconds (JavaScript),
+		// while two reservations made in the same second still differ.
+		StartAt: now.Truncate(time.Millisecond),
 		Reason:  sanitizeReason(reason),
 	}
 	if duration > 0 {
@@ -1101,17 +1112,30 @@ func (e *Engine) SetReservationWithReason(userID string, duration time.Duration,
 	return nil
 }
 
-// ErrStaleReservation is returned when an edit targets a reservation that has since been replaced.
-var ErrStaleReservation = errors.New("reservation changed in another session")
+// Errors returned by Engine methods, so callers can tell the reasons apart.
+var (
+	// ErrUnknownUser is returned when a User ID is not configured.
+	ErrUnknownUser = errors.New("unknown user")
+	// ErrNoReservation is returned when an edit needs an active manual Reservation and there is none.
+	ErrNoReservation = errors.New("no active manual reservation")
+	// ErrIndefiniteReservation is returned when extending a Reservation that has no end.
+	ErrIndefiniteReservation = errors.New("indefinite reservation cannot be extended")
+	// ErrStaleReservation is returned when an edit targets a reservation that has since been replaced.
+	ErrStaleReservation = errors.New("reservation changed in another session")
+	// ErrUnknownModel is returned when pruning a Model that is not stored.
+	ErrUnknownModel = errors.New("unknown model")
+	// ErrModelInUse is returned when pruning a Model that the Upstream still advertises.
+	ErrModelInUse = errors.New("model is currently active upstream")
+)
 
 // ExtendReservation adds delta to the active timed manual Reservation's EndAt.
 func (e *Engine) ExtendReservation(delta time.Duration) error {
-	return e.ExtendReservationAt(delta, 0)
+	return e.ExtendReservationAt(delta, time.Time{})
 }
 
-// ExtendReservationAt adds delta to the active timed manual Reservation if expectedStartNano is 0
-// or matches the active reservation's StartAt.UnixNano().
-func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStartNano int64) error {
+// ExtendReservationAt adds delta to the active timed manual Reservation if expectedStart is zero
+// or equals the active reservation's StartAt.
+func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStart time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -1124,15 +1148,15 @@ func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStartNano int6
 
 	res := e.state.Reservation
 	if res == nil || now.Before(res.StartAt) {
-		return errors.New("no active manual reservation to extend")
+		return ErrNoReservation
 	}
 
-	if expectedStartNano > 0 && res.StartAt.UnixNano() != expectedStartNano {
+	if !expectedStart.IsZero() && !res.StartAt.Equal(expectedStart) {
 		return ErrStaleReservation
 	}
 
 	if res.EndAt == nil {
-		return errors.New("indefinite reservation cannot be extended")
+		return ErrIndefiniteReservation
 	}
 
 	prevEnd := *res.EndAt
@@ -1153,12 +1177,12 @@ func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStartNano int6
 
 // SetReservationReason updates the optional reason note on the active manual Reservation.
 func (e *Engine) SetReservationReason(reason string) error {
-	return e.SetReservationReasonAt(reason, 0)
+	return e.SetReservationReasonAt(reason, time.Time{})
 }
 
-// SetReservationReasonAt updates the reason note on the active manual Reservation if expectedStartNano
-// is 0 or matches the active reservation's StartAt.UnixNano().
-func (e *Engine) SetReservationReasonAt(reason string, expectedStartNano int64) error {
+// SetReservationReasonAt updates the reason note on the active manual Reservation if expectedStart
+// is zero or equals the active reservation's StartAt.
+func (e *Engine) SetReservationReasonAt(reason string, expectedStart time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -1167,10 +1191,10 @@ func (e *Engine) SetReservationReasonAt(reason string, expectedStartNano int64) 
 
 	res := e.state.Reservation
 	if res == nil || now.Before(res.StartAt) {
-		return errors.New("no active manual reservation")
+		return ErrNoReservation
 	}
 
-	if expectedStartNano > 0 && res.StartAt.UnixNano() != expectedStartNano {
+	if !expectedStart.IsZero() && !res.StartAt.Equal(expectedStart) {
 		return ErrStaleReservation
 	}
 
@@ -1250,7 +1274,7 @@ func (e *Engine) CancelReservationForUser(userID string) error {
 
 // SetUserPause sets or clears a user's pause state.
 // Pass preset == "off" to resume immediately, duration > 0 for a timed pause,
-// or duration <= 0 for an indefinite pause (block).
+// or duration <= 0 for an indefinite pause.
 func (e *Engine) SetUserPause(userID string, duration time.Duration, preset string) error {
 	return e.SetUserPauseWithReason(userID, duration, preset, "")
 }
@@ -1261,7 +1285,7 @@ func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, p
 	defer e.mu.Unlock()
 
 	if _, ok := e.cfg.Users[userID]; !ok {
-		return fmt.Errorf("unknown user %q", userID)
+		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
 	}
 
 	cleanReason := sanitizeReason(reason)
@@ -1314,7 +1338,7 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 	defer e.mu.Unlock()
 
 	if _, ok := e.cfg.Users[userID]; !ok {
-		return fmt.Errorf("unknown user %q", userID)
+		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
 	}
 
 	now := e.now()
@@ -1349,13 +1373,14 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 	return nil
 }
 
-// SetModelMemberEnabled toggles member access for one Model.
+// SetModelMemberEnabled toggles member access for one discovered Model.
 func (e *Engine) SetModelMemberEnabled(model string, enabled bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if strings.TrimSpace(model) == "" {
-		return errors.New("model must not be empty")
+	// Only discovered models can be toggled, so a typo is an error instead of a stored stale entry.
+	if !slices.Contains(e.discoveredModels, model) {
+		return fmt.Errorf("%w %q", ErrUnknownModel, model)
 	}
 
 	prev, existed := e.state.ModelMemberEnabled[model]
@@ -1407,12 +1432,12 @@ func (e *Engine) PruneModel(model string) error {
 	}
 
 	if slices.Contains(e.discoveredModels, model) {
-		return fmt.Errorf("model %q is currently active upstream", model)
+		return fmt.Errorf("%w: %q", ErrModelInUse, model)
 	}
 
 	prev, existed := e.state.ModelMemberEnabled[model]
 	if !existed {
-		return nil
+		return fmt.Errorf("%w %q", ErrUnknownModel, model)
 	}
 
 	delete(e.state.ModelMemberEnabled, model)
@@ -1652,7 +1677,7 @@ func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 		snap.ReservationHolder = e.cfg.Users[res.UserID].Name
 		snap.ReservationPreset = res.Preset
 		snap.ReservationReason = res.Reason
-		snap.ReservationStartNano = res.StartAt.UnixNano()
+		snap.ReservationStartAt = res.StartAt
 		snap.ReservationUntil = -1
 		if res.EndAt != nil {
 			snap.ReservationUntil = res.EndAt.Unix()

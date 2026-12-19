@@ -1,0 +1,696 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/routers"
+	middleware "github.com/oapi-codegen/nethttp-middleware"
+
+	"github.com/utkuozdemir/kapi/api"
+	"github.com/utkuozdemir/kapi/internal/policy"
+)
+
+const (
+	apiPrefix         = "/api/v1"
+	maxReservationExt = 24 * time.Hour
+)
+
+// apiError is an error with the HTTP status and code the Control API answers it with.
+type apiError struct {
+	status int
+	code   string
+	msg    string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+func badRequest(format string, args ...any) error {
+	return &apiError{status: http.StatusBadRequest, code: "invalid_request", msg: fmt.Sprintf(format, args...)}
+}
+
+// apiHandler serves the Control API under /api/v1. Every request is validated against the OpenAPI
+// document before it reaches the generated router, so handlers only check what the schema cannot express.
+func (s *Server) apiHandler() (http.Handler, error) {
+	doc, err := openapi3.NewLoader().LoadFromData(api.Spec)
+	if err != nil {
+		return nil, fmt.Errorf("load control API spec: %w", err)
+	}
+
+	if err = doc.Validate(context.Background()); err != nil {
+		return nil, fmt.Errorf("validate control API spec: %w", err)
+	}
+
+	// The last middleware runs first, so unknown query parameters are rejected before anything changes.
+	strict := api.NewStrictHandlerWithOptions(controlAPI{s: s},
+		[]api.StrictMiddlewareFunc{s.logAPIWrite, rejectUnknownQuery(doc)},
+		api.StrictHTTPServerOptions{
+			RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+				writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			},
+			ResponseErrorHandlerFunc: s.writeAPIErrorFor,
+		})
+
+	mux := http.NewServeMux()
+	api.HandlerWithOptions(strict, api.StdHTTPServerOptions{
+		BaseURL:    apiPrefix,
+		BaseRouter: mux,
+		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		},
+	})
+
+	validator := middleware.OapiRequestValidatorWithOptions(doc, &middleware.Options{
+		SilenceServersWarning: true,
+		ErrorHandlerWithOpts: func(
+			_ context.Context, err error, w http.ResponseWriter, _ *http.Request, opts middleware.ErrorHandlerOpts,
+		) {
+			status := opts.StatusCode
+			if errors.Is(err, routers.ErrMethodNotAllowed) { // the middleware reports every route miss as 404
+				status = http.StatusMethodNotAllowed
+			}
+
+			// kin-openapi appends the schema and the offending value on the following lines.
+			msg, _, _ := strings.Cut(err.Error(), "\n")
+			writeAPIError(w, status, codeForStatus(status), msg)
+		},
+	})
+
+	validated := validator(mux)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// curl -H 'Content-Type: application/json' without -d would otherwise fail to decode an empty body.
+		if r.ContentLength == 0 {
+			r.Header.Del("Content-Type")
+		}
+
+		validated.ServeHTTP(w, r)
+	}), nil
+}
+
+// rejectUnknownQuery fails a request with a query parameter its operation does not declare. The validator
+// ignores those, and a typo such as DELETE /reservation?user_id=alice would otherwise drop the filter and
+// cancel whoever holds the reservation.
+func rejectUnknownQuery(doc *openapi3.T) api.StrictMiddlewareFunc {
+	declared := map[string]map[string]bool{}
+
+	for _, item := range doc.Paths.Map() {
+		for _, op := range item.Operations() {
+			names := map[string]bool{}
+
+			for _, p := range append(item.Parameters, op.Parameters...) {
+				if p.Value.In == openapi3.ParameterInQuery {
+					names[p.Value.Name] = true
+				}
+			}
+
+			declared[strings.ToLower(op.OperationID)] = names
+		}
+	}
+
+	return func(f api.StrictHandlerFunc, operationID string) api.StrictHandlerFunc {
+		names := declared[strings.ToLower(operationID)]
+
+		return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+			for name := range r.URL.Query() {
+				if !names[name] {
+					return nil, badRequest("unknown query parameter %q", name)
+				}
+			}
+
+			return f(ctx, w, r, request)
+		}
+	}
+}
+
+// logAPIWrite logs every successful change made through the API, since the API has no login.
+func (s *Server) logAPIWrite(f api.StrictHandlerFunc, operationID string) api.StrictHandlerFunc {
+	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		resp, err := f(ctx, w, r, request)
+		if err == nil && r.Method != http.MethodGet {
+			req, _ := json.Marshal(request) //nolint:errchkjson // generated request types always marshal
+			s.logger.Info("control API change",
+				"operation", operationID,
+				"request", string(req),
+				"remote", r.RemoteAddr,
+			)
+		}
+
+		return resp, err
+	}
+}
+
+func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err error) {
+	var ae *apiError
+
+	switch {
+	case errors.As(err, &ae):
+		writeAPIError(w, ae.status, ae.code, ae.msg)
+	case errors.Is(err, policy.ErrUnknownUser), errors.Is(err, policy.ErrUnknownModel):
+		writeAPIError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, policy.ErrNoReservation),
+		errors.Is(err, policy.ErrIndefiniteReservation),
+		errors.Is(err, policy.ErrStaleReservation),
+		errors.Is(err, policy.ErrModelInUse):
+		writeAPIError(w, http.StatusConflict, "conflict", err.Error())
+	default:
+		s.logger.Error("control API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", err.Error())
+	}
+}
+
+func codeForStatus(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "invalid_request"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusMethodNotAllowed:
+		return "method_not_allowed"
+	case http.StatusConflict:
+		return "conflict"
+	default:
+		return "internal_error"
+	}
+}
+
+// writeAPIError writes the OpenAI-style error shape the proxy listener also uses.
+func writeAPIError(w http.ResponseWriter, status int, code, msg string) {
+	errType := "invalid_request_error"
+	if status >= http.StatusInternalServerError {
+		errType = "server_error"
+	}
+
+	var payload api.Error
+
+	payload.Error.Code = code
+	payload.Error.Message = msg
+	payload.Error.Type = errType
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		return
+	}
+}
+
+func isAPIPath(path string) bool {
+	return path == apiPrefix || strings.HasPrefix(path, apiPrefix+"/")
+}
+
+// parseDuration parses an optional duration field. A missing field returns 0, which callers treat as
+// indefinite. A present field must be greater than zero, because the engine reads zero as indefinite too.
+func parseDuration(field string, raw *string) (time.Duration, error) {
+	if raw == nil {
+		return 0, nil
+	}
+
+	d, err := time.ParseDuration(*raw)
+	if err != nil || d <= 0 {
+		return 0, badRequest("%s must be a duration greater than zero, such as 30m or 2h", field)
+	}
+
+	return d, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+
+	return *s
+}
+
+func optional[T comparable](v T) *T {
+	var zero T
+	if v == zero {
+		return nil
+	}
+
+	return &v
+}
+
+// controlAPI implements the generated api.StrictServerInterface on top of the policy engine.
+type controlAPI struct {
+	s *Server
+}
+
+var _ api.StrictServerInterface = controlAPI{}
+
+func (c controlAPI) GetOpenAPISpec(
+	context.Context, api.GetOpenAPISpecRequestObject,
+) (api.GetOpenAPISpecResponseObject, error) {
+	return api.GetOpenAPISpec200ApplicationyamlResponse{
+		Body:          bytes.NewReader(api.Spec),
+		ContentLength: int64(len(api.Spec)),
+	}, nil
+}
+
+func (c controlAPI) GetStatus(_ context.Context, req api.GetStatusRequestObject) (api.GetStatusResponseObject, error) {
+	limit := defaultActivityLimit
+	if req.Params.Limit != nil {
+		limit = *req.Params.Limit
+	}
+
+	return api.GetStatus200JSONResponse(c.s.buildStatus(req.Params.Denied, limit)), nil
+}
+
+func (c controlAPI) EnableMaintenance(
+	_ context.Context, req api.EnableMaintenanceRequestObject,
+) (api.EnableMaintenanceResponseObject, error) {
+	var reason string
+	if req.Body != nil {
+		reason = deref(req.Body.Reason)
+	}
+
+	if err := c.s.engine.SetMaintenance(true, reason); err != nil {
+		return nil, err
+	}
+
+	return api.EnableMaintenance204Response{}, nil
+}
+
+func (c controlAPI) DisableMaintenance(
+	context.Context, api.DisableMaintenanceRequestObject,
+) (api.DisableMaintenanceResponseObject, error) {
+	if err := c.s.engine.SetMaintenance(false, ""); err != nil {
+		return nil, err
+	}
+
+	return api.DisableMaintenance204Response{}, nil
+}
+
+func (c controlAPI) SetReservation(
+	_ context.Context, req api.SetReservationRequestObject,
+) (api.SetReservationResponseObject, error) {
+	dur, err := parseDuration("duration", req.Body.Duration)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = c.s.engine.SetReservationWithReason(req.Body.User, dur, deref(req.Body.Reason)); err != nil {
+		return nil, err
+	}
+
+	return api.SetReservation204Response{}, nil
+}
+
+func (c controlAPI) UpdateReservation(
+	_ context.Context, req api.UpdateReservationRequestObject,
+) (api.UpdateReservationResponseObject, error) {
+	body := req.Body
+	if (body.ExtendBy == nil) == (body.Reason == nil) {
+		return nil, badRequest("exactly one of extend_by or reason must be set")
+	}
+
+	var start time.Time
+	if body.StartAt != nil {
+		start = *body.StartAt
+	}
+
+	if body.Reason != nil {
+		if err := c.s.engine.SetReservationReasonAt(*body.Reason, start); err != nil {
+			return nil, err
+		}
+
+		return api.UpdateReservation204Response{}, nil
+	}
+
+	delta, err := parseDuration("extend_by", body.ExtendBy)
+	if err != nil {
+		return nil, err
+	}
+
+	if delta > maxReservationExt {
+		return nil, badRequest("extend_by must be at most 24h")
+	}
+
+	if err = c.s.engine.ExtendReservationAt(delta, start); err != nil {
+		return nil, err
+	}
+
+	return api.UpdateReservation204Response{}, nil
+}
+
+func (c controlAPI) CancelReservation(
+	_ context.Context, req api.CancelReservationRequestObject,
+) (api.CancelReservationResponseObject, error) {
+	var err error
+	if req.Params.User != nil {
+		err = c.s.engine.CancelReservationForUser(*req.Params.User)
+	} else {
+		err = c.s.engine.CancelReservation()
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return api.CancelReservation204Response{}, nil
+}
+
+func (c controlAPI) PauseUser(_ context.Context, req api.PauseUserRequestObject) (api.PauseUserResponseObject, error) {
+	var (
+		dur    time.Duration
+		reason string
+	)
+
+	if req.Body != nil {
+		var err error
+		if dur, err = parseDuration("duration", req.Body.Duration); err != nil {
+			return nil, err
+		}
+
+		reason = deref(req.Body.Reason)
+	}
+
+	if err := c.s.engine.SetUserPauseWithReason(req.User, dur, "", reason); err != nil {
+		return nil, err
+	}
+
+	return api.PauseUser204Response{}, nil
+}
+
+func (c controlAPI) ResumeUser(
+	_ context.Context,
+	req api.ResumeUserRequestObject,
+) (api.ResumeUserResponseObject, error) {
+	if err := c.s.engine.SetUserPauseWithReason(req.User, 0, "off", ""); err != nil {
+		return nil, err
+	}
+
+	return api.ResumeUser204Response{}, nil
+}
+
+func (c controlAPI) SetUserAutoReserve(
+	_ context.Context, req api.SetUserAutoReserveRequestObject,
+) (api.SetUserAutoReserveResponseObject, error) {
+	body := req.Body
+
+	var err error
+
+	switch {
+	case !body.Enabled && body.Cooldown != nil:
+		return nil, badRequest("cooldown can only be set when enabled is true")
+	case !body.Enabled:
+		err = c.s.engine.SetUserAutoReserve(req.User, false)
+	case body.Cooldown == nil:
+		err = c.s.engine.SetUserAutoReserve(req.User, true)
+	default:
+		var cooldown time.Duration
+		if cooldown, err = parseDuration("cooldown", body.Cooldown); err != nil {
+			return nil, err
+		}
+
+		err = c.s.engine.SetUserAutoReserveCooldown(req.User, cooldown)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return api.SetUserAutoReserve204Response{}, nil
+}
+
+func (c controlAPI) SetModelAccess(
+	_ context.Context, req api.SetModelAccessRequestObject,
+) (api.SetModelAccessResponseObject, error) {
+	body := req.Body
+	all := body.All != nil && *body.All
+
+	if (body.Model != nil) == all {
+		return nil, badRequest("exactly one of model or all: true must be set")
+	}
+
+	if all {
+		if err := c.s.engine.SetAllModelsMemberEnabled(body.MemberEnabled); err != nil {
+			return nil, err
+		}
+
+		return api.SetModelAccess204Response{}, nil
+	}
+
+	if err := c.s.engine.SetModelMemberEnabled(*body.Model, body.MemberEnabled); err != nil {
+		return nil, err
+	}
+
+	return api.SetModelAccess204Response{}, nil
+}
+
+func (c controlAPI) PruneModel(
+	_ context.Context,
+	req api.PruneModelRequestObject,
+) (api.PruneModelResponseObject, error) {
+	if err := c.s.engine.PruneModel(req.Params.Model); err != nil {
+		return nil, err
+	}
+
+	return api.PruneModel204Response{}, nil
+}
+
+func (c controlAPI) RefreshModels(
+	ctx context.Context, _ api.RefreshModelsRequestObject,
+) (api.RefreshModelsResponseObject, error) {
+	if c.s.refresher == nil {
+		return nil, &apiError{status: http.StatusBadGateway, code: "upstream_error", msg: "model refresh unavailable"}
+	}
+
+	ids, err := c.s.refresher.RefreshModels(ctx)
+	if err != nil {
+		return nil, &apiError{
+			status: http.StatusBadGateway,
+			code:   "upstream_error",
+			msg:    "failed to refresh models: " + err.Error(),
+		}
+	}
+
+	if ids == nil {
+		ids = []string{}
+	}
+
+	return api.RefreshModels200JSONResponse{Models: ids}, nil
+}
+
+func (c controlAPI) AbortRequests(
+	context.Context, api.AbortRequestsRequestObject,
+) (api.AbortRequestsResponseObject, error) {
+	return api.AbortRequests200JSONResponse{Aborted: c.s.engine.AbortRequests()}, nil
+}
+
+func (c controlAPI) CancelRequest(
+	_ context.Context, req api.CancelRequestRequestObject,
+) (api.CancelRequestResponseObject, error) {
+	if !c.s.engine.CancelRequest(uint64(req.Id)) { //nolint:gosec // the schema requires id >= 1
+		return nil, &apiError{status: http.StatusNotFound, code: "not_found", msg: "request already finished"}
+	}
+
+	return api.CancelRequest204Response{}, nil
+}
+
+func (s *Server) buildStatus(denied *bool, limit int) api.Status {
+	snap := s.engine.Snapshot()
+
+	ver := s.meta.Version
+	if ver == "" {
+		ver = "dev"
+	}
+
+	st := api.Status{
+		Version: ver,
+		Now:     snap.Now,
+		Maintenance: api.Maintenance{
+			Enabled: snap.Maintenance,
+			Reason:  optional(snap.MaintenanceReason),
+		},
+		Upstream: api.Upstream{
+			Healthy:    snap.Upstream.Healthy,
+			CheckedAt:  optional(snap.Upstream.LastCheck),
+			Error:      optional(snap.Upstream.LastError),
+			ModelCount: modelCount(snap.Upstream),
+		},
+		Concurrency: api.Concurrency{
+			InFlight: snap.TotalActiveInFlight,
+			Counted:  snap.CountedActiveInFlight,
+			Max:      snap.MaxConcurrentRequests,
+		},
+		Reservation: apiReservation(snap),
+		Users:       make([]api.User, 0, len(snap.Users)),
+		Models:      make([]api.Model, 0, len(snap.DiscoveredModels)),
+		StaleModels: append([]string{}, snap.StaleModels...),
+		Requests:    make([]api.ActiveRequest, 0, len(snap.ActiveRequestList)),
+		Activity:    apiActivity(snap.RecentActivity, denied, limit),
+	}
+
+	for _, u := range snap.Users {
+		st.Users = append(st.Users, apiUser(u))
+	}
+
+	for _, m := range snap.DiscoveredModels {
+		st.Models = append(st.Models, api.Model{
+			Id:            m,
+			MemberEnabled: snap.ModelMemberEnabled[m],
+			LastUsed:      optional(snap.ModelLastUsed[m]),
+		})
+	}
+
+	for _, r := range snap.ActiveRequestList {
+		st.Requests = append(st.Requests, api.ActiveRequest{
+			Id:        int64(r.ID), //nolint:gosec // request IDs are a counter that never reaches 2^63
+			User:      r.UserID,
+			UserName:  r.UserName,
+			Client:    r.ClientID,
+			Model:     r.Model,
+			StartedAt: r.StartedAt,
+		})
+	}
+
+	return st
+}
+
+func apiReservation(snap policy.Snapshot) *api.Reservation {
+	switch snap.ReservationState {
+	case policy.ReservationManual:
+		res := &api.Reservation{
+			Kind:     api.Manual,
+			User:     snap.ReservationHolderID,
+			UserName: snap.ReservationHolder,
+			Reason:   optional(snap.ReservationReason),
+			StartAt:  optional(snap.ReservationStartAt),
+		}
+		if snap.ReservationUntil > 0 {
+			res.Until = optional(time.Unix(snap.ReservationUntil, 0))
+		}
+
+		return res
+	case policy.ReservationAutoReserve:
+		cooldown := snap.AutoReserveHolderCooldown
+		if cooldown <= 0 {
+			cooldown = snap.AutoReserveCooldown
+		}
+
+		res := &api.Reservation{
+			Kind:     api.Auto,
+			User:     snap.ReservationHolderID,
+			UserName: snap.ReservationHolder,
+			InUse:    &snap.AutoReserveActive,
+			Cooldown: optional(formatCooldown(cooldown)),
+		}
+
+		// While a request runs the end keeps moving, so it is only reported once the cooldown has started.
+		if !snap.AutoReserveActive && snap.ReservationUntil > 0 {
+			res.Until = optional(time.Unix(snap.ReservationUntil, 0))
+		}
+
+		return res
+	case policy.ReservationOpen:
+	}
+
+	return nil
+}
+
+// modelCount is absent until the first health check, so a checked upstream serving no models reports 0.
+func modelCount(up policy.UpstreamHealth) *int {
+	if up.LastCheck.IsZero() {
+		return nil
+	}
+
+	return &up.ModelCount
+}
+
+func apiUser(u policy.UserSnapshot) api.User {
+	out := api.User{
+		Id:              u.ID,
+		Name:            u.Name,
+		Role:            api.UserRole(u.Role),
+		Access:          apiAccess(u.AccessState),
+		AutoReserve:     api.UserAutoReserve{Enabled: u.AutoReserveEnabled},
+		Clients:         make([]api.Client, 0, len(u.Clients)),
+		LastActive:      optional(u.LastActive),
+		SessionRequests: u.SessionRequests,
+		SessionTokens:   u.SessionTokens,
+	}
+
+	if u.AutoReserveEnabled && u.AutoReserveCooldown > 0 {
+		out.AutoReserve.Cooldown = optional(formatCooldown(u.AutoReserveCooldown))
+	}
+
+	if u.PausePreset != "" {
+		out.Pause = &api.Pause{Until: u.PauseUntil, Reason: optional(u.PauseReason)}
+	}
+
+	if len(u.ActiveModels) > 0 {
+		out.ActiveModels = &u.ActiveModels
+	}
+
+	for _, c := range u.Clients {
+		out.Clients = append(out.Clients, api.Client{Id: c.ID, AutoReserve: c.AutoReserve})
+	}
+
+	return out
+}
+
+func apiAccess(state policy.AccessState) api.UserAccess {
+	switch state {
+	case policy.AccessHoldingReservation:
+		return api.HoldingReservation
+	case policy.AccessHoldingAutoReserve:
+		return api.HoldingAutoReserve
+	case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
+		return api.Waiting
+	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
+		return api.Paused
+	case policy.AccessAllowed:
+	}
+
+	return api.Allowed
+}
+
+func apiActivity(events []policy.ActivityEvent, denied *bool, limit int) api.Activity {
+	out := api.Activity{Total: len(events), Events: make([]api.ActivityEvent, 0, min(len(events), limit))}
+
+	for _, ev := range events {
+		if ev.Denied {
+			out.Denied++
+		}
+
+		if denied != nil && ev.Denied != *denied {
+			continue
+		}
+
+		out.Matched++
+		if len(out.Events) >= limit {
+			continue
+		}
+
+		e := api.ActivityEvent{
+			At:           ev.At,
+			User:         ev.UserID,
+			UserName:     ev.UserName,
+			Client:       ev.ClientID,
+			Model:        ev.Model,
+			Endpoint:     ev.Endpoint,
+			Status:       ev.Status,
+			Denied:       ev.Denied,
+			Reason:       optional(ev.Reason),
+			InputTokens:  optional(ev.InputTokens),
+			OutputTokens: optional(ev.OutputTokens),
+		}
+		if ev.Duration > 0 {
+			e.Duration = optional(ev.Duration.Round(time.Millisecond).String())
+		}
+
+		out.Events = append(out.Events, e)
+	}
+
+	return out
+}

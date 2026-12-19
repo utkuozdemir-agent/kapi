@@ -34,7 +34,7 @@ h1 { font-size: 20px; margin: 0; display: flex; align-items: center; gap: 9px; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(63, 185, 80, .55); } 70% { box-shadow: 0 0 0 6px rgba(63, 185, 80, 0); } 100% { box-shadow: 0 0 0 0 rgba(63, 185, 80, 0); } }
 h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; display: inline-flex; align-items: center; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; min-height: 28px; flex-wrap: wrap; }
-.section-head form { margin: 0; display: inline-flex; gap: 6px; }
+.btn-row { display: inline-flex; gap: 6px; }
 .section-box { margin-bottom: 4px; }
 .section-box > summary { list-style: none; cursor: pointer; user-select: none; }
 .section-box > summary::-webkit-details-marker { display: none; }
@@ -46,7 +46,6 @@ h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase;
 .section-search:focus { outline: none; border-color: var(--info); }
 .show-more-wrap { display: flex; justify-content: center; padding: 10px 0 2px; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.head-actions form { margin: 0; }
 .help { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: var(--muted); }
 .help summary { cursor: pointer; font-weight: 600; color: var(--text); user-select: none; }
 .help ul { margin: 8px 0 2px; padding-left: 18px; }
@@ -78,7 +77,6 @@ a.model-link:hover { color: var(--info); text-decoration: underline; }
 .score-pill.muted { background: var(--muted-bg); border-color: var(--line); }
 .tag-pill { font-size: 11px; color: var(--muted); background: var(--muted-bg); border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
 .banner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.banner-actions form { margin: 0; }
 .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 24px; }
 .top-meta { font-size: 13px; color: var(--muted); white-space: nowrap; }
 .title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -94,7 +92,7 @@ a.model-link:hover { color: var(--info); text-decoration: underline; }
 .badge.muted { background: var(--muted-bg); border-color: var(--line); }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .fail { color: var(--fail); } .info { color: var(--info); } .purple { color: var(--purple); } .muted { color: var(--muted); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 10px; }
-.actions form { margin: 0; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.action-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .group-label { font-size: 12px; color: var(--muted); user-select: none; }
 button, a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font: inherit; font-size: 13px; min-height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
 button:hover:not(:disabled), a.btn:hover { border-color: var(--muted); }
@@ -105,7 +103,7 @@ button[aria-pressed="true"] { background: var(--on); border-color: var(--on); co
 button.danger { border-color: var(--fail); color: var(--fail); }
 button.danger:hover:not(:disabled) { background: var(--fail-bg); border-color: var(--fail); }
 button.danger[aria-pressed="true"] { background: var(--fail); border-color: var(--fail); color: #fff; }
-form.htmx-request button { opacity: .6; }
+[aria-busy="true"] { opacity: .6; }
 .seg { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 8px; }
 .seg button { min-height: 28px; min-width: 34px; padding: 0 9px; border: 0; border-radius: 6px; font-size: 12px; color: var(--muted); }
 .seg button:hover:not(:disabled) { color: var(--text); }
@@ -287,13 +285,85 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
   });
   document.addEventListener("htmx:afterRequest", function(e) {
     var path = e.detail.pathInfo && e.detail.pathInfo.requestPath;
-    if (path && path.indexOf("/status") === 0) {
-      if (e.detail.xhr && e.detail.xhr.status === 200) {
-        lastStatusETag = e.detail.xhr.getResponseHeader("ETag") || "";
-      }
-    } else {
-      lastStatusETag = "";
+    if (path && path.indexOf("/status") === 0 && e.detail.xhr && e.detail.xhr.status === 200) {
+      lastStatusETag = e.detail.xhr.getResponseHeader("ETag") || "";
     }
+  });
+
+  // Every change goes through the Control API. A button names its call with data-api-method,
+  // data-api-url and data-api-body (each inherited from the closest ancestor that sets it), the flash
+  // text with data-flash ({field} is filled from the JSON response), and an optional data-confirm.
+  function showFlash(text, isErr) {
+    document.querySelectorAll(".flash").forEach(function(old) { old.remove(); });
+    var el = document.createElement("div");
+    el.className = "flash" + (isErr ? " err" : "");
+    el.setAttribute("role", "status");
+    el.textContent = text;
+    document.body.appendChild(el);
+    setTimeout(function() { el.remove(); }, 5000);
+  }
+  function fillFlash(text, data) {
+    return text.replace(/\{(\w+)\}/g, function(_, key) {
+      var v = data ? data[key] : null;
+      if (Array.isArray(v)) return v.length;
+      return v == null ? "" : v;
+    });
+  }
+  function inherited(el, name) {
+    var holder = el.closest("[" + name + "]");
+    return holder ? holder.getAttribute(name) : null;
+  }
+  function callAPI(el, fields) {
+    if (el.getAttribute("aria-busy") === "true") return; // a double click must not extend twice
+    var confirmText = el.getAttribute("data-confirm");
+    if (confirmText && !window.confirm(confirmText)) return;
+    var body = JSON.parse(inherited(el, "data-api-body") || "null");
+    if (fields) {
+      body = body || {};
+      Object.keys(fields).forEach(function(k) { body[k] = fields[k]; });
+    }
+    // Read the flash texts now: a status poll can morph the element before the response arrives.
+    var flashOk = inherited(el, "data-flash") || "Done";
+    var flash404 = inherited(el, "data-flash-404");
+    var opts = { method: inherited(el, "data-api-method"), headers: {} };
+    if (body !== null) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    el.setAttribute("aria-busy", "true");
+    fetch(inherited(el, "data-api-url"), opts).then(function(resp) {
+      return resp.text().then(function(text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (_) {}
+        if (resp.ok) {
+          showFlash(fillFlash(flashOk, data), false);
+        } else if (resp.status === 404 && flash404) {
+          showFlash(flash404, false);
+        } else {
+          showFlash((data && data.error && data.error.message) || "Request failed with HTTP " + resp.status, true);
+        }
+      });
+    }).catch(function(err) {
+      showFlash("Request failed: " + err.message, true);
+    }).finally(function() {
+      el.removeAttribute("aria-busy");
+      lastStatusETag = "";
+      htmx.trigger("#status", "kapi:refresh");
+    });
+  }
+  document.addEventListener("click", function(e) {
+    var btn = e.target.closest("button");
+    if (!btn || btn.form || !inherited(btn, "data-api-url")) return;
+    e.preventDefault();
+    callAPI(btn, null);
+  }, true); // capture: section headers stop click propagation so their buttons do not toggle the section
+  document.addEventListener("submit", function(e) {
+    var form = e.target;
+    if (!form.matches("form[data-api-url]")) return;
+    e.preventDefault();
+    var fields = {};
+    new FormData(form).forEach(function(v, k) { fields[k] = v; });
+    callAPI(form, fields);
   });
 
   document.addEventListener("click", function(e) {
@@ -366,13 +436,8 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     {{if .DashboardURL}}
       <a class="btn btn-grafana" href="{{.DashboardURL}}" target="_blank" rel="noopener noreferrer" data-tip="Open the Grafana usage dashboard in a new tab.">Grafana</a>
     {{end}}
-    <form id="hdr-maint" hx-post="/maintenance" hx-include="#activity-filter, #activity-limit">
-      <input type="hidden" name="enabled" value="{{not .Maintenance}}">
-      <button class="{{if .Maintenance}}danger{{end}}" aria-pressed="{{.Maintenance}}" data-tip="{{if .Maintenance}}Maintenance drain mode is active. Click to resume admitting new inference requests.{{else}}Enable maintenance drain mode: reject new requests with 503 while letting in-flight requests finish cleanly.{{end}}">{{if .Maintenance}}End maintenance{{else}}Maintenance{{end}}</button>
-    </form>
-    <form hx-post="/models/refresh" hx-include="#activity-filter, #activity-limit">
-      <button data-tip="Query the upstream inference server for its current /v1/models list.">Refresh models</button>
-    </form>
+    <span id="hdr-maint">{{template "maintenance-button" .}}</span>
+    <button data-api-method="POST" data-api-url="/api/v1/models/refresh" data-flash="Synced {models} model(s)" data-tip="Query the upstream inference server for its current /v1/models list.">Refresh models</button>
   </div>
 </header>
 <details id="help" class="help">
@@ -384,11 +449,12 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     <li><strong>Models:</strong> Controls whether each model is Admin only or also available to Members. Admins can always use every model.</li>
   </ul>
 </details>
-{{if .Flash.Text}}<div id="flash-{{.Flash.ID}}" class="flash{{if .Flash.Err}} err{{end}}" role="status">{{.Flash.Text}}</div>{{end}}
-<div id="status" hx-get="/status" hx-include="#activity-filter, #activity-limit" hx-trigger="every 5s [!document.querySelector('#status input:focus')]" hx-target="this" hx-swap="morph:innerHTML">
+<div id="status" hx-get="/status" hx-include="#activity-filter, #activity-limit" hx-trigger="every 5s [!document.querySelector('#status input:focus')], kapi:refresh" hx-target="this" hx-swap="morph:innerHTML">
 {{template "status" .}}
 </div>
 {{end}}
+
+{{define "maintenance-button"}}<button class="{{if .Maintenance}}danger{{end}}" aria-pressed="{{.Maintenance}}" data-api-method="{{if .Maintenance}}DELETE{{else}}PUT{{end}}" data-api-url="/api/v1/maintenance" data-flash="{{if .Maintenance}}Maintenance mode ended{{else}}Maintenance drain mode enabled{{end}}" data-tip="{{if .Maintenance}}Maintenance drain mode is active. Click to resume admitting new inference requests.{{else}}Enable maintenance drain mode: reject new requests with 503 while letting in-flight requests finish cleanly.{{end}}">{{if .Maintenance}}End maintenance{{else}}Maintenance{{end}}</button>{{end}}
 
 {{define "status"}}
   <input type="hidden" id="activity-filter" name="activity" value="{{.ActivityFilter}}">
@@ -412,8 +478,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
       </div>
       <div class="sub">{{.BannerDetail}}{{if and .Maintenance .MaintenanceReason}} &middot; Note: <span class="mono-text">{{.MaintenanceReason}}</span>{{else if and (not .Maintenance) .ReservationReason}} &middot; Note: <span class="mono-text">{{.ReservationReason}}</span>{{end}}</div>
       {{if and (not .Maintenance) (eq .ReservationState 2)}}
-      <form class="reason-form" hx-post="/reservation/reason" hx-include="#activity-filter, #activity-limit">
-        <input type="hidden" name="start_ns" value="{{.ReservationStartNano}}">
+      <form class="reason-form" data-api-method="PATCH" data-api-url="/api/v1/reservation" data-api-body="{{body "start_at" .ReservationStartAt}}" data-flash="Reservation note saved">
         <input type="text" name="reason" maxlength="120" value="{{.ReservationReason}}" placeholder="Optional reason (shown in 503)..." aria-label="Reservation reason">
         <button class="sm" data-tip="Save an optional short note shown in the banner and 503 denial messages.">Save note</button>
       </form>
@@ -421,21 +486,16 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
     </div>
     <div class="banner-actions">
       {{if .ReservationCanExtend}}
-      <form hx-post="/reservation/extend" hx-include="#activity-filter, #activity-limit">
-        <input type="hidden" name="start_ns" value="{{.ReservationStartNano}}">
-        <button name="delta" value="30m" data-tip="Extend the active reservation by 30 minutes.">+30m</button>
-        <button name="delta" value="1h" data-tip="Extend the active reservation by 1 hour.">+1h</button>
-      </form>
+      <span class="btn-row" data-api-method="PATCH" data-api-url="/api/v1/reservation">
+        <button data-api-body="{{body "extend_by" "30m" "start_at" .ReservationStartAt}}" data-flash="Extended reservation by 30m" data-tip="Extend the active reservation by 30 minutes.">+30m</button>
+        <button data-api-body="{{body "extend_by" "1h" "start_at" .ReservationStartAt}}" data-flash="Extended reservation by 1h" data-tip="Extend the active reservation by 1 hour.">+1h</button>
+      </span>
       {{end}}
       {{if gt .TotalActiveInFlight 0}}
-      <form hx-post="/streams/abort" hx-include="#activity-filter, #activity-limit" hx-confirm="Abort active requests?">
-        <button class="danger" data-tip="{{if .Maintenance}}Cancel all currently running requests immediately to finish draining.{{else}}Cancel currently running requests (excluding the reservation holder when a reservation is active).{{end}}">Abort active ({{.TotalActiveInFlight}})</button>
-      </form>
+      <button class="danger" data-api-method="DELETE" data-api-url="/api/v1/requests" data-confirm="Abort active requests?" data-flash="Aborted {aborted} active request(s)" data-tip="{{if .Maintenance}}Cancel all currently running requests immediately to finish draining.{{else}}Cancel currently running requests (excluding the reservation holder when a reservation is active).{{end}}">Abort active ({{.TotalActiveInFlight}})</button>
       {{end}}
       {{if ne .ReservationState 0}}
-      <form hx-post="/reservation/cancel" hx-include="#activity-filter, #activity-limit">
-        <button data-tip="End the active manual or automatic reservation immediately so all allowed users can send requests again.">Cancel reservation</button>
-      </form>
+      <button data-api-method="DELETE" data-api-url="/api/v1/reservation" data-flash="Reservation canceled" data-tip="End the active manual or automatic reservation immediately so all allowed users can send requests again.">Cancel reservation</button>
       {{end}}
     </div>
   </article>
@@ -483,43 +543,38 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
           {{end}}
         </div>
         <div class="actions">
-          <form hx-post="/reserve" hx-include="#activity-filter, #activity-limit">
-            <input type="hidden" name="user" value="{{.ID}}">
+          <span class="action-group">
             <span class="group-label">Reserve:</span>
-            <span class="seg">
-              <button class="seg-neutral" name="duration" value="off" aria-pressed="{{eq .ReservePreset "off"}}" {{if not .IsReservationHolder}}disabled{{end}} data-tip="{{if .IsReservationHolder}}Clear {{.Name}}'s active reservation.{{else}}{{.Name}} does not hold the active reservation.{{end}}">Off</button>
-              <button name="duration" value="2h" aria-pressed="{{eq .ReservePreset "2h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 2 hours.">2h</button>
-              <button name="duration" value="4h" aria-pressed="{{eq .ReservePreset "4h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 4 hours.">4h</button>
-              <button name="duration" value="8h" aria-pressed="{{eq .ReservePreset "8h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 8 hours.">8h</button>
-              <button name="duration" value="24h" aria-pressed="{{eq .ReservePreset "24h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 24 hours.">24h</button>
-              <button name="duration" value="indef" aria-pressed="{{eq .ReservePreset "indef"}}" data-tip="Reserve the server exclusively for {{.Name}} until canceled.">&infin;</button>
+            <span class="seg" data-api-method="PUT" data-api-url="/api/v1/reservation" data-flash="Reservation updated">
+              <button class="seg-neutral" data-api-method="DELETE" data-api-url="/api/v1/reservation?user={{.ID}}" data-flash="Reservation cleared" aria-pressed="{{eq .ReservePreset "off"}}" {{if not .IsReservationHolder}}disabled{{end}} data-tip="{{if .IsReservationHolder}}Clear {{.Name}}'s active reservation.{{else}}{{.Name}} does not hold the active reservation.{{end}}">Off</button>
+              <button data-api-body="{{body "user" .ID "duration" "2h"}}" aria-pressed="{{eq .ReservePreset "2h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 2 hours.">2h</button>
+              <button data-api-body="{{body "user" .ID "duration" "4h"}}" aria-pressed="{{eq .ReservePreset "4h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 4 hours.">4h</button>
+              <button data-api-body="{{body "user" .ID "duration" "8h"}}" aria-pressed="{{eq .ReservePreset "8h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 8 hours.">8h</button>
+              <button data-api-body="{{body "user" .ID "duration" "24h"}}" aria-pressed="{{eq .ReservePreset "24h"}}" data-tip="Reserve the server exclusively for {{.Name}} for 24 hours.">24h</button>
+              <button data-api-body="{{body "user" .ID}}" aria-pressed="{{eq .ReservePreset "indef"}}" data-tip="Reserve the server exclusively for {{.Name}} until canceled.">&infin;</button>
             </span>
-          </form>
-
-          <form hx-post="/user/auto-reserve" hx-include="#activity-filter, #activity-limit">
-            <input type="hidden" name="user" value="{{.ID}}">
+          </span>
+          <span class="action-group">
             <span class="group-label">Auto-Reserve:</span>
-            <span class="seg">
-              <button class="seg-neutral" name="duration" value="off" aria-pressed="{{eq .AutoReservePreset "off"}}" data-tip="Disable auto-reserve for {{.AutoReserveClients}}.">Off</button>
-              <button class="seg-info" name="duration" value="10m" aria-pressed="{{eq .AutoReservePreset "10m"}}" data-tip="Auto-reserve for 10m after requests from {{.AutoReserveClients}} finish.">10m</button>
-              <button class="seg-info" name="duration" value="20m" aria-pressed="{{eq .AutoReservePreset "20m"}}" data-tip="Auto-reserve for 20m after requests from {{.AutoReserveClients}} finish.">20m</button>
-              <button class="seg-info" name="duration" value="30m" aria-pressed="{{eq .AutoReservePreset "30m"}}" data-tip="Auto-reserve for 30m after requests from {{.AutoReserveClients}} finish.">30m</button>
-              <button class="seg-info" name="duration" value="1h" aria-pressed="{{eq .AutoReservePreset "1h"}}" data-tip="Auto-reserve for 1h after requests from {{.AutoReserveClients}} finish.">1h</button>
+            <span class="seg" data-api-method="PUT" data-api-url="/api/v1/users/{{.ID}}/auto-reserve">
+              <button class="seg-neutral" data-api-body="{{body "enabled" false}}" data-flash="Auto-Reserve turned off" aria-pressed="{{eq .AutoReservePreset "off"}}" data-tip="Disable auto-reserve for {{.AutoReserveClients}}.">Off</button>
+              <button class="seg-info" data-api-body="{{body "enabled" true "cooldown" "10m"}}" data-flash="Auto-Reserve set to 10m" aria-pressed="{{eq .AutoReservePreset "10m"}}" data-tip="Auto-reserve for 10m after requests from {{.AutoReserveClients}} finish.">10m</button>
+              <button class="seg-info" data-api-body="{{body "enabled" true "cooldown" "20m"}}" data-flash="Auto-Reserve set to 20m" aria-pressed="{{eq .AutoReservePreset "20m"}}" data-tip="Auto-reserve for 20m after requests from {{.AutoReserveClients}} finish.">20m</button>
+              <button class="seg-info" data-api-body="{{body "enabled" true "cooldown" "30m"}}" data-flash="Auto-Reserve set to 30m" aria-pressed="{{eq .AutoReservePreset "30m"}}" data-tip="Auto-reserve for 30m after requests from {{.AutoReserveClients}} finish.">30m</button>
+              <button class="seg-info" data-api-body="{{body "enabled" true "cooldown" "1h"}}" data-flash="Auto-Reserve set to 1h" aria-pressed="{{eq .AutoReservePreset "1h"}}" data-tip="Auto-reserve for 1h after requests from {{.AutoReserveClients}} finish.">1h</button>
             </span>
-          </form>
-
-          <form hx-post="/user/pause" hx-include="#activity-filter, #activity-limit">
-            <input type="hidden" name="user" value="{{.ID}}">
+          </span>
+          <span class="action-group">
             <span class="group-label">Pause:</span>
-            <span class="seg">
-              <button class="seg-neutral" name="duration" value="off" aria-pressed="{{eq .PausePreset "off"}}" data-tip="Allow {{.Name}} to use enabled models whenever no reservation is active.">Off</button>
-              <button class="seg-warn" name="duration" value="2h" aria-pressed="{{eq .PausePreset "2h"}}" data-tip="Pause {{.Name}} for 2 hours.">2h</button>
-              <button class="seg-warn" name="duration" value="4h" aria-pressed="{{eq .PausePreset "4h"}}" data-tip="Pause {{.Name}} for 4 hours.">4h</button>
-              <button class="seg-warn" name="duration" value="8h" aria-pressed="{{eq .PausePreset "8h"}}" data-tip="Pause {{.Name}} for 8 hours.">8h</button>
-              <button class="seg-warn" name="duration" value="24h" aria-pressed="{{eq .PausePreset "24h"}}" data-tip="Pause {{.Name}} for 24 hours.">24h</button>
-              <button class="seg-fail" name="duration" value="indef" aria-pressed="{{eq .PausePreset "indef"}}" data-tip="Block {{.Name}} indefinitely until set back to Off.">&infin;</button>
+            <span class="seg" data-api-method="PUT" data-api-url="/api/v1/users/{{.ID}}/pause">
+              <button class="seg-neutral" data-api-method="DELETE" data-flash="Access resumed" aria-pressed="{{eq .PausePreset "off"}}" data-tip="Allow {{.Name}} to use enabled models whenever no reservation is active.">Off</button>
+              <button class="seg-warn" data-api-body="{{body "duration" "2h"}}" data-flash="Paused for 2h" aria-pressed="{{eq .PausePreset "2h"}}" data-tip="Pause {{.Name}} for 2 hours.">2h</button>
+              <button class="seg-warn" data-api-body="{{body "duration" "4h"}}" data-flash="Paused for 4h" aria-pressed="{{eq .PausePreset "4h"}}" data-tip="Pause {{.Name}} for 4 hours.">4h</button>
+              <button class="seg-warn" data-api-body="{{body "duration" "8h"}}" data-flash="Paused for 8h" aria-pressed="{{eq .PausePreset "8h"}}" data-tip="Pause {{.Name}} for 8 hours.">8h</button>
+              <button class="seg-warn" data-api-body="{{body "duration" "24h"}}" data-flash="Paused for 24h" aria-pressed="{{eq .PausePreset "24h"}}" data-tip="Pause {{.Name}} for 24 hours.">24h</button>
+              <button class="seg-fail" data-api-body="{}" data-flash="Paused indefinitely" aria-pressed="{{eq .PausePreset "indef"}}" data-tip="Pause {{.Name}} indefinitely until set back to Off.">&infin;</button>
             </span>
-          </form>
+          </span>
         </div>
       </article>
       {{end}}
@@ -535,10 +590,10 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             <input type="search" class="section-search" data-filter-list="models" placeholder="Filter models..." aria-label="Filter models">
             {{end}}
             {{if .Models}}
-            <form hx-post="/models/bulk" hx-include="#activity-filter, #activity-limit">
-              <button class="sm" name="enabled" value="false" data-tip="Set all discovered models to Admin only.">All admin</button>
-              <button class="sm" name="enabled" value="true" data-tip="Enable all discovered models for Members.">All members</button>
-            </form>
+            <span class="btn-row" data-api-method="PATCH" data-api-url="/api/v1/models">
+              <button class="sm" data-api-body="{{body "all" true "member_enabled" false}}" data-flash="All models set to admin only" data-tip="Set all discovered models to Admin only.">All admin</button>
+              <button class="sm" data-api-body="{{body "all" true "member_enabled" true}}" data-flash="All models enabled for members" data-tip="Enable all discovered models for Members.">All members</button>
+            </span>
             {{end}}
           </span>
         </summary>
@@ -559,13 +614,10 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
               <div class="sub">Last used <span data-age="{{.LastUsedUnix}}">{{.LastUsedText}}</span></div>
             {{end}}
           </div>
-          <form hx-post="/model/toggle" hx-include="#activity-filter, #activity-limit">
-            <input type="hidden" name="model" value="{{.ID}}">
-            <span class="seg">
-              <button class="seg-purple" name="enabled" value="false" aria-pressed="{{not .Enabled}}" data-tip="Only Admin users can see and call {{.ID}}.">Admin only</button>
-              <button class="seg-ok" name="enabled" value="true" aria-pressed="{{.Enabled}}" data-tip="Both Admin and Member users can see and call {{.ID}}.">Members</button>
-            </span>
-          </form>
+          <span class="seg" data-api-method="PATCH" data-api-url="/api/v1/models" data-flash="Model access updated">
+              <button class="seg-purple" data-api-body="{{body "model" .ID "member_enabled" false}}" aria-pressed="{{not .Enabled}}" data-tip="Only Admin users can see and call {{.ID}}.">Admin only</button>
+              <button class="seg-ok" data-api-body="{{body "model" .ID "member_enabled" true}}" aria-pressed="{{.Enabled}}" data-tip="Both Admin and Member users can see and call {{.ID}}.">Members</button>
+          </span>
         </div>
       </article>
       {{else}}
@@ -583,10 +635,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             {{.}}
             <span class="badge warn" data-tip="Model is in state.yaml but no longer returned by upstream /v1/models.">OFFLINE</span>
           </div>
-          <form hx-post="/model/prune" hx-include="#activity-filter, #activity-limit">
-            <input type="hidden" name="model" value="{{.}}">
-            <button class="sm" data-tip="Remove {{.}} from persisted state.">Prune</button>
-          </form>
+          <button class="sm" data-api-method="DELETE" data-api-url="/api/v1/models?model={{.}}" data-flash="Pruned stale model" data-flash-404="Pruned stale model" data-tip="Remove {{.}} from persisted state.">Prune</button>
         </div>
       </article>
       {{end}}
@@ -620,10 +669,7 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
             <td class="mono">{{.Model}}</td>
             <td class="mono" data-elapsed="{{.StartedAtUnix}}">{{.ElapsedText}}</td>
             <td>
-              <form hx-post="/request/cancel" hx-include="#activity-filter, #activity-limit">
-                <input type="hidden" name="id" value="{{.ID}}">
-                <button class="sm danger" data-tip="Cancel this in-flight request immediately.">Cancel</button>
-              </form>
+              <button class="sm danger" data-api-method="DELETE" data-api-url="/api/v1/requests/{{.ID}}" data-flash="Request canceled" data-flash-404="Request already finished" data-tip="Cancel this in-flight request immediately.">Cancel</button>
             </td>
           </tr>
           {{end}}
@@ -704,9 +750,6 @@ footer { padding: 16px 0 0; color: var(--muted); font-size: 12px; text-align: ce
 {{else}}
   <span id="hdr-upstream" hx-swap-oob="morph" class="badge muted" data-tip="Upstream {{.UpstreamURL}} has not been checked yet.">UPSTREAM UNKNOWN</span>
 {{end}}
-<form id="hdr-maint" hx-swap-oob="morph" hx-post="/maintenance" hx-include="#activity-filter, #activity-limit">
-  <input type="hidden" name="enabled" value="{{not .Maintenance}}">
-  <button class="{{if .Maintenance}}danger{{end}}" aria-pressed="{{.Maintenance}}" data-tip="{{if .Maintenance}}Maintenance drain mode is active. Click to resume admitting new inference requests.{{else}}Enable maintenance drain mode: reject new requests with 503 while letting in-flight requests finish cleanly.{{end}}">{{if .Maintenance}}End maintenance{{else}}Maintenance{{end}}</button>
-</form>
+<span id="hdr-maint" hx-swap-oob="morph">{{template "maintenance-button" .}}</span>
 {{end}}
 {{end}}

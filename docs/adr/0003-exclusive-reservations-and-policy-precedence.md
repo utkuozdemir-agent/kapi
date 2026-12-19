@@ -1,6 +1,6 @@
 # Exclusive Reservations and Policy Precedence
 
-A **Reservation** is strictly exclusive to its holder (even when an `admin` reserves the **Upstream** for a `member`), uses a `(user_id, start_at, end_at)` model so future scheduled self-reservations fit without schema changes, and is evaluated in strict 4-step precedence: (1) active manual **Reservation** (overrides both **Auto-Reserve** and the holder's own block), (2) active **Auto-Reserve**, (3) **User Access** (persistent baseline `allowed` or `blocked` plus optional timed opposite override), and (4) **Model** member access (`admin` exempt from model toggles).
+A **Reservation** is strictly exclusive to its holder (even when an `admin` reserves the **Upstream** for a `member`), uses a `(user_id, start_at, end_at)` model so future scheduled self-reservations fit without schema changes, and is evaluated in strict 4-step precedence: (1) active manual **Reservation** (overrides both **Auto-Reserve** and the holder's own **Pause**), (2) active **Auto-Reserve**, (3) **Pause** (timed or indefinite), and (4) **Model** member access (`admin` exempt from model toggles).
 
 ## Considered Options
 

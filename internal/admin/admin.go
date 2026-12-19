@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -16,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -61,8 +61,8 @@ type Server struct {
 	gatherer    prometheus.Gatherer
 	logger      *slog.Logger
 	tmpl        *template.Template
+	api         http.Handler
 	meta        Meta
-	flashSeq    atomic.Uint64
 	refreshMu   sync.Mutex
 	lastRefresh time.Time
 }
@@ -79,7 +79,7 @@ func New(
 	gatherer prometheus.Gatherer,
 	logger *slog.Logger,
 ) (*Server, error) {
-	tmpl, err := template.ParseFS(assets, "page.html")
+	tmpl, err := template.New("").Funcs(template.FuncMap{"body": jsonBody}).ParseFS(assets, "page.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse admin template: %w", err)
 	}
@@ -88,13 +88,40 @@ func New(
 		logger = slog.Default()
 	}
 
-	return &Server{
+	s := &Server{
 		engine:    engine,
 		refresher: refresher,
 		gatherer:  gatherer,
 		logger:    logger,
 		tmpl:      tmpl,
-	}, nil
+	}
+
+	if s.api, err = s.apiHandler(); err != nil {
+		return nil, err
+	}
+
+	return s, nil
+}
+
+// jsonBody builds the JSON request body of a UI button from key and value pairs.
+func jsonBody(pairs ...any) (string, error) {
+	if len(pairs)%2 != 0 {
+		return "", errors.New("body needs key and value pairs")
+	}
+
+	m := make(map[string]any, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		key, ok := pairs[i].(string)
+		if !ok {
+			return "", fmt.Errorf("body key %v is not a string", pairs[i])
+		}
+
+		m[key] = pairs[i+1]
+	}
+
+	b, err := json.Marshal(m)
+
+	return string(b), err
 }
 
 type statusTrackWriter struct {
@@ -131,19 +158,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /{$}", s.handlePage)
 	mux.HandleFunc("GET /status", s.handleStatus)
-	mux.HandleFunc("POST /reserve", s.handleReserve)
-	mux.HandleFunc("POST /reservation/extend", s.handleExtendReservation)
-	mux.HandleFunc("POST /reservation/reason", s.handleReservationReason)
-	mux.HandleFunc("POST /reservation/cancel", s.handleCancelReservation)
-	mux.HandleFunc("POST /maintenance", s.handleMaintenance)
-	mux.HandleFunc("POST /streams/abort", s.handleAbortStreams)
-	mux.HandleFunc("POST /request/cancel", s.handleCancelRequest)
-	mux.HandleFunc("POST /user/pause", s.handleUserPause)
-	mux.HandleFunc("POST /user/auto-reserve", s.handleUserAutoReserve)
-	mux.HandleFunc("POST /model/toggle", s.handleModelToggle)
-	mux.HandleFunc("POST /models/bulk", s.handleModelsBulk)
-	mux.HandleFunc("POST /model/prune", s.handleModelPrune)
-	mux.HandleFunc("POST /models/refresh", s.handleRefreshModels)
+	mux.Handle(apiPrefix+"/", s.api)
 	mux.Handle("GET /static/", http.FileServerFS(assets))
 	mux.HandleFunc("GET /apple-touch-icon.png", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "static/apple-touch-icon.png")
@@ -152,7 +167,12 @@ func (s *Server) Handler() http.Handler {
 		http.ServeFileFS(w, r, assets, "static/favicon-32.png")
 	})
 
-	protected := http.NewCrossOriginProtection().Handler(mux)
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, r, http.StatusForbidden, "cross-origin request rejected")
+	}))
+
+	protected := cop.Handler(mux)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tw := &statusTrackWriter{ResponseWriter: w}
@@ -170,7 +190,7 @@ func (s *Server) Handler() http.Handler {
 				)
 
 				if !tw.wroteHeader {
-					http.Error(tw, "internal server error", http.StatusInternalServerError)
+					writeError(tw, r, http.StatusInternalServerError, "internal server error")
 				}
 			}
 		}()
@@ -179,10 +199,15 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-type flash struct {
-	ID   uint64
-	Text string
-	Err  bool
+// writeError answers with the Control API's JSON error shape under /api/v1, and with plain text elsewhere.
+func writeError(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	if isAPIPath(r.URL.Path) {
+		writeAPIError(w, status, codeForStatus(status), msg)
+
+		return
+	}
+
+	http.Error(w, msg, status)
 }
 
 type clientView struct {
@@ -255,7 +280,6 @@ type activityView struct {
 }
 
 type viewData struct {
-	Flash                 flash
 	Version               string
 	UpstreamName          string
 	UpstreamType          string
@@ -273,7 +297,7 @@ type viewData struct {
 	ReservationHolder     string
 	ReservationReason     string
 	ReservationCanExtend  bool
-	ReservationStartNano  int64
+	ReservationStartAt    string
 	BannerDetail          string
 	AutoReserveCooldown   string
 	TotalActiveInFlight   int
@@ -321,7 +345,7 @@ func parseActivityLimit(raw string) int {
 	return min(n, maxActivityLimit)
 }
 
-func (s *Server) buildView(f flash, activityFilter string, activityLimit int, isPoll bool) viewData {
+func (s *Server) buildView(activityFilter string, activityLimit int, isPoll bool) viewData {
 	if activityFilter != "denied" {
 		activityFilter = "all"
 	}
@@ -338,7 +362,6 @@ func (s *Server) buildView(f flash, activityFilter string, activityLimit int, is
 	}
 
 	data := viewData{
-		Flash:                 f,
 		Version:               ver,
 		UpstreamName:          s.meta.UpstreamName,
 		UpstreamType:          s.meta.UpstreamType,
@@ -356,7 +379,6 @@ func (s *Server) buildView(f flash, activityFilter string, activityLimit int, is
 		ReservationHolder:     snap.ReservationHolder,
 		ReservationReason:     snap.ReservationReason,
 		ReservationCanExtend:  snap.ReservationCanExtend,
-		ReservationStartNano:  snap.ReservationStartNano,
 		AutoReserveCooldown:   cooldownStr,
 		TotalActiveInFlight:   snap.TotalActiveInFlight,
 		CountedActiveInFlight: snap.CountedActiveInFlight,
@@ -365,6 +387,10 @@ func (s *Server) buildView(f flash, activityFilter string, activityLimit int, is
 		ActivityFilter:        activityFilter,
 		ActivityLimit:         activityLimit,
 		IsPoll:                isPoll,
+	}
+
+	if !snap.ReservationStartAt.IsZero() {
+		data.ReservationStartAt = snap.ReservationStartAt.Format(time.RFC3339Nano)
 	}
 
 	data.BannerDetail = formatBannerDetail(snap, cooldownStr)
@@ -567,7 +593,7 @@ func userBadge(state policy.AccessState, holder string) (string, string) {
 	case policy.AccessDeniedBlocked:
 		return "warn", "PAUSED"
 	case policy.AccessDeniedBlockedIndef:
-		return "fail", "BLOCKED"
+		return "fail", "PAUSED"
 	default:
 		return "muted", "UNKNOWN"
 	}
@@ -877,29 +903,16 @@ func (s *Server) maybeLazyRefresh(ctx context.Context) {
 	}
 }
 
-func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, f flash) {
+func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
+	s.maybeLazyRefresh(r.Context())
+
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 
-	if f.Text != "" && f.ID == 0 {
-		f.ID = s.flashSeq.Add(1)
+	view := s.buildView(r.FormValue("activity"), parseActivityLimit(r.FormValue("activity_limit")), false)
+	if err := s.tmpl.ExecuteTemplate(w, "page", view); err != nil {
+		s.logger.Error("render admin page failed", "error", err)
 	}
-
-	filter := ""
-	limit := defaultActivityLimit
-	if r != nil {
-		filter = r.FormValue("activity")
-		limit = parseActivityLimit(r.FormValue("activity_limit"))
-	}
-
-	if err := s.tmpl.ExecuteTemplate(w, name, s.buildView(f, filter, limit, false)); err != nil {
-		s.logger.Error("render admin template failed", "template", name, "error", err)
-	}
-}
-
-func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
-	s.maybeLazyRefresh(r.Context())
-	s.render(w, r, "page", flash{})
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -907,7 +920,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	limit := parseActivityLimit(r.FormValue("activity_limit"))
 
 	var buf bytes.Buffer
-	if err := s.tmpl.ExecuteTemplate(&buf, "status", s.buildView(flash{}, filter, limit, true)); err != nil {
+	if err := s.tmpl.ExecuteTemplate(&buf, "status", s.buildView(filter, limit, true)); err != nil {
 		s.logger.Error("render admin status template failed", "error", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 
@@ -928,323 +941,4 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, _ = w.Write(buf.Bytes())
-}
-
-func (s *Server) handleReserve(w http.ResponseWriter, r *http.Request) {
-	userID := r.FormValue("user")
-	durStr := r.FormValue("duration")
-
-	if durStr == "off" {
-		if err := s.engine.CancelReservationForUser(userID); err != nil {
-			s.logger.Warn("admin action failed", "action", "reserve_off", "user", userID, "error", err)
-			s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-			return
-		}
-
-		s.render(w, r, "main", flash{Text: "Reservation cleared"})
-
-		return
-	}
-
-	var dur time.Duration
-	if durStr != "indef" {
-		var err error
-		dur, err = time.ParseDuration(durStr)
-		if err != nil || dur <= 0 {
-			s.render(w, r, "main", flash{Text: "Invalid duration", Err: true})
-
-			return
-		}
-	}
-
-	reason := r.FormValue("reason")
-	if err := s.engine.SetReservationWithReason(userID, dur, reason); err != nil {
-		s.logger.Warn("admin action failed", "action", "reserve", "user", userID, "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Reservation updated"})
-}
-
-func parseOptionalInt64(raw string) (int64, error) {
-	if raw == "" {
-		return 0, nil
-	}
-
-	return strconv.ParseInt(raw, 10, 64)
-}
-
-func (s *Server) handleExtendReservation(w http.ResponseWriter, r *http.Request) {
-	deltaStr := r.FormValue("delta")
-	delta, err := time.ParseDuration(deltaStr)
-	if err != nil || delta <= 0 || delta > 24*time.Hour {
-		s.render(w, r, "main", flash{Text: "Invalid extension duration", Err: true})
-
-		return
-	}
-
-	startNS, err := parseOptionalInt64(r.FormValue("start_ns"))
-	if err != nil {
-		s.render(w, r, "main", flash{Text: "Invalid reservation token", Err: true})
-
-		return
-	}
-
-	if err := s.engine.ExtendReservationAt(delta, startNS); err != nil {
-		s.logger.Warn("admin action failed", "action", "extend_reservation", "delta", deltaStr, "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Extended reservation by " + deltaStr})
-}
-
-func (s *Server) handleReservationReason(w http.ResponseWriter, r *http.Request) {
-	startNS, err := parseOptionalInt64(r.FormValue("start_ns"))
-	if err != nil {
-		s.render(w, r, "main", flash{Text: "Invalid reservation token", Err: true})
-
-		return
-	}
-
-	reason := r.FormValue("reason")
-	if err := s.engine.SetReservationReasonAt(reason, startNS); err != nil {
-		s.logger.Warn("admin action failed", "action", "reservation_reason", "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Reservation note saved"})
-}
-
-func (s *Server) handleCancelReservation(w http.ResponseWriter, r *http.Request) {
-	if err := s.engine.CancelReservation(); err != nil {
-		s.logger.Warn("admin action failed", "action", "cancel_reservation", "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Reservation canceled"})
-}
-
-func (s *Server) handleMaintenance(w http.ResponseWriter, r *http.Request) {
-	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
-	if err != nil {
-		s.render(w, r, "main", flash{Text: "Invalid maintenance value", Err: true})
-
-		return
-	}
-
-	reason := r.FormValue("reason")
-	if err := s.engine.SetMaintenance(enabled, reason); err != nil {
-		s.logger.Warn("admin action failed", "action", "maintenance", "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	if enabled {
-		s.render(w, r, "main", flash{Text: "Maintenance drain mode enabled"})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Maintenance mode ended"})
-}
-
-func (s *Server) handleAbortStreams(w http.ResponseWriter, r *http.Request) {
-	snap := s.engine.Snapshot()
-	exclude := ""
-	if !snap.Maintenance && snap.ReservationState != policy.ReservationOpen {
-		exclude = snap.ReservationHolderID
-	}
-
-	n := s.engine.AbortActiveStreams(exclude)
-	s.render(w, r, "main", flash{Text: fmt.Sprintf("Aborted %d active request(s)", n)})
-}
-
-func (s *Server) handleCancelRequest(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseUint(r.FormValue("id"), 10, 64)
-	if err != nil || id == 0 {
-		s.render(w, r, "main", flash{Text: "Invalid request ID", Err: true})
-
-		return
-	}
-
-	if s.engine.CancelRequest(id) {
-		s.render(w, r, "main", flash{Text: "Request canceled"})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Request already finished"})
-}
-
-func (s *Server) handleUserPause(w http.ResponseWriter, r *http.Request) {
-	userID := r.FormValue("user")
-	durStr := r.FormValue("duration")
-
-	var (
-		dur time.Duration
-		msg string
-	)
-	switch durStr {
-	case "off":
-		msg = "Access resumed"
-	case "indef":
-		msg = "User blocked indefinitely"
-	default:
-		var err error
-		dur, err = time.ParseDuration(durStr)
-		if err != nil || dur <= 0 {
-			s.render(w, r, "main", flash{Text: "Invalid pause duration", Err: true})
-
-			return
-		}
-
-		msg = "Paused for " + durStr
-	}
-
-	reason := r.FormValue("reason")
-	if err := s.engine.SetUserPauseWithReason(userID, dur, durStr, reason); err != nil {
-		s.logger.Warn("admin action failed", "action", "user_pause", "user", userID, "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: msg})
-}
-
-func (s *Server) handleUserAutoReserve(w http.ResponseWriter, r *http.Request) {
-	userID := r.FormValue("user")
-	durStr := strings.TrimSpace(r.FormValue("duration"))
-	if durStr != "" {
-		s.handleUserAutoReserveDuration(w, r, userID, durStr)
-
-		return
-	}
-
-	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
-	if err != nil {
-		s.render(w, r, "main", flash{Text: "Invalid enabled value", Err: true})
-
-		return
-	}
-
-	if err := s.engine.SetUserAutoReserve(userID, enabled); err != nil {
-		s.logger.Warn("admin action failed", "action", "user_auto_reserve", "user", userID, "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Auto-Reserve updated"})
-}
-
-func (s *Server) handleUserAutoReserveDuration(w http.ResponseWriter, r *http.Request, userID, durStr string) {
-	var dur time.Duration
-	if durStr != "off" {
-		var err error
-		dur, err = time.ParseDuration(durStr)
-		if err != nil || dur <= 0 {
-			s.render(w, r, "main", flash{Text: "Invalid auto-reserve duration", Err: true})
-
-			return
-		}
-	}
-
-	if err := s.engine.SetUserAutoReserveCooldown(userID, dur); err != nil {
-		s.logger.Warn("admin action failed", "action", "user_auto_reserve", "user", userID, "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	if dur <= 0 {
-		s.render(w, r, "main", flash{Text: "Auto-Reserve turned off"})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Auto-Reserve set to " + durStr})
-}
-
-func (s *Server) handleModelToggle(w http.ResponseWriter, r *http.Request) {
-	model := r.FormValue("model")
-	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
-	if err != nil {
-		s.render(w, r, "main", flash{Text: "Invalid enabled value", Err: true})
-
-		return
-	}
-
-	if err := s.engine.SetModelMemberEnabled(model, enabled); err != nil {
-		s.logger.Warn("admin action failed", "action", "model_toggle", "model", model, "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Model access updated"})
-}
-
-func (s *Server) handleModelsBulk(w http.ResponseWriter, r *http.Request) {
-	enabled, err := strconv.ParseBool(r.FormValue("enabled"))
-	if err != nil {
-		s.render(w, r, "main", flash{Text: "Invalid enabled value", Err: true})
-
-		return
-	}
-
-	if err := s.engine.SetAllModelsMemberEnabled(enabled); err != nil {
-		s.logger.Warn("admin action failed", "action", "models_bulk", "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	if enabled {
-		s.render(w, r, "main", flash{Text: "All models enabled for members"})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "All models set to admin only"})
-}
-
-func (s *Server) handleModelPrune(w http.ResponseWriter, r *http.Request) {
-	model := r.FormValue("model")
-	if err := s.engine.PruneModel(model); err != nil {
-		s.logger.Warn("admin action failed", "action", "model_prune", "model", model, "error", err)
-		s.render(w, r, "main", flash{Text: err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: "Pruned stale model"})
-}
-
-func (s *Server) handleRefreshModels(w http.ResponseWriter, r *http.Request) {
-	if s.refresher == nil {
-		s.render(w, r, "main", flash{Text: "Model refresh unavailable", Err: true})
-
-		return
-	}
-
-	ids, err := s.refresher.RefreshModels(r.Context())
-	if err != nil {
-		s.logger.Warn("admin action failed", "action", "refresh_models", "error", err)
-		s.render(w, r, "main", flash{Text: "Failed to refresh models: " + err.Error(), Err: true})
-
-		return
-	}
-
-	s.render(w, r, "main", flash{Text: fmt.Sprintf("Synced %d model(s)", len(ids))})
 }

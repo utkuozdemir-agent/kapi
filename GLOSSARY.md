@@ -28,6 +28,6 @@ _Avoid_: me time, lock, hold
 An automatic, ephemeral **Reservation** claimed on behalf of a **User** whenever one of their eligible **Clients** sends a foreground inference request, held for a cooldown after that **Client**'s last active request ends.
 _Avoid_: auto me time, preemption lock
 
-**User Access**:
-A **User**'s standing permission (`allowed` or `blocked`) plus an optional timed opposite override that reverts automatically when it expires.
-_Avoid_: ban, pause, mute
+**Pause**:
+A stop on one **User**'s inference, either until a set end time or indefinitely, after which the **User** is allowed again.
+_Avoid_: block, ban, mute, user access
