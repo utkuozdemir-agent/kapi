@@ -708,6 +708,22 @@ func (s *Server) buildStatus() api.Status {
 		st.Users = append(st.Users, apiUser(u))
 	}
 
+	if len(snap.Upstreams) > 0 {
+		ups := make([]api.Upstream, 0, len(snap.Upstreams))
+		for _, u := range snap.Upstreams {
+			ups = append(ups, api.Upstream{
+				Name:       optional(u.Name),
+				Type:       optional(u.Type),
+				Url:        optional(u.URL),
+				Healthy:    u.Healthy,
+				CheckedAt:  optional(u.LastCheck),
+				Error:      optional(u.LastError),
+				ModelCount: modelCount(u.UpstreamHealth),
+			})
+		}
+		st.Upstreams = &ups
+	}
+
 	ranks, scoredTotal := computeOverallRanks(snap.DiscoveredModels, s.meta.Models)
 	for _, m := range snap.DiscoveredModels {
 		mc := s.meta.Models[m]
@@ -720,6 +736,7 @@ func (s *Server) buildStatus() api.Status {
 		am := api.Model{
 			Id:            m,
 			Kind:          &kind,
+			Upstream:      optional(snap.ModelUpstreams[m]),
 			MemberEnabled: snap.ModelMemberEnabled[m],
 			LastUsed:      optional(snap.ModelLastUsed[m]),
 			Url:           optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
@@ -981,12 +998,45 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 		retryStatuses = &rs
 	}
 
+	var apiUpstreams *[]api.ConfigUpstream
+	if resolved := cfg.ResolvedUpstreams(); len(resolved) > 0 {
+		ups := make([]api.ConfigUpstream, 0, len(resolved))
+		for _, nu := range resolved {
+			var nuPrefixes *[]string
+			if len(nu.Config.StripModelPrefixes) > 0 {
+				p := slices.Clone(nu.Config.StripModelPrefixes)
+				nuPrefixes = &p
+			}
+			var nuRetry *[]int
+			if len(nu.Config.RetryOnStatus) > 0 {
+				rs := slices.Clone(nu.Config.RetryOnStatus)
+				nuRetry = &rs
+			}
+			ups = append(ups, api.ConfigUpstream{
+				Name:                  optional(nu.Config.Name),
+				Type:                  optional(nu.Config.Type),
+				Url:                   nu.Config.URL,
+				HasApiKey:             strings.TrimSpace(nu.Config.APIKey) != "",
+				DefaultModelKind:      optional(nu.Config.DefaultModelKind),
+				InjectStreamUsage:     nu.Config.InjectStreamUsage,
+				StripModelPrefixes:    nuPrefixes,
+				RetryOnStatus:         nuRetry,
+				HeaderTimeout:         nu.Config.HeaderTimeout.String(),
+				StreamWriteTimeout:    nu.Config.StreamWriteTimeout.String(),
+				MaxBodyBytes:          nu.Config.MaxBodyBytes,
+				MaxConcurrentRequests: nu.Config.MaxConcurrentRequests,
+			})
+		}
+		apiUpstreams = &ups
+	}
+
 	return api.ConfigSummary{
 		ProxyListen:        cfg.ProxyListen,
 		TrustedProxyListen: optional(cfg.TrustedProxyListen),
 		TrustedHeader:      optional(cfg.TrustedHeader),
 		AdminListen:        cfg.AdminListen,
 		StateFile:          cfg.StateFile,
+		Upstreams:          apiUpstreams,
 		Upstream: api.ConfigUpstream{
 			Name:                  optional(cfg.Upstream.Name),
 			Type:                  optional(cfg.Upstream.Type),

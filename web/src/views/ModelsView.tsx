@@ -48,6 +48,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
 
   const memberCount = status.models.filter((m) => m.member_enabled).length
   const adminCount = status.models.length - memberCount
+  const showUpstreamCol = (status.upstreams?.length ?? 0) > 1
   const memberUsers = useMemo(
     () => status.users.filter((u) => u.role === 'member'),
     [status.users],
@@ -319,6 +320,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                       />
                     </span>
                   </th>
+                  {showUpstreamCol && <th>Upstream</th>}
                   <th>Tags</th>
                   <th>
                     <span class="th-label">
@@ -353,7 +355,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
               <tbody>
                 {filteredModels.length === 0 && filteredStale.length === 0 ? (
                   <tr>
-                    <td colSpan={7} class="empty-state">
+                    <td colSpan={showUpstreamCol ? 8 : 7} class="empty-state">
                       No matching models.
                     </td>
                   </tr>
@@ -382,6 +384,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                           <td>
                             <span class={`pill ${kindPillTone(m.kind)}`}>{m.kind ?? 'chat'}</span>
                           </td>
+                          {showUpstreamCol && <td class="mono muted">{m.upstream || '-'}</td>}
                           <td>
                             {m.tags && m.tags.length > 0 ? (
                               <div class="pill-list">
@@ -464,7 +467,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                         <td>
                           <span class="badge warn">OFFLINE</span>
                         </td>
-                        <td colSpan={3} class="muted">
+                        <td colSpan={showUpstreamCol ? 4 : 3} class="muted">
                           Stored in state, not returned by upstream
                         </td>
                         <td>

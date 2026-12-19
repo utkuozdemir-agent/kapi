@@ -5,6 +5,7 @@
 Ready-to-use configs for common setups are in [examples/](../examples/):
 
 - [single-host.yaml](../examples/single-host.yaml): one host, callers authenticate with API keys.
+- [multi-upstream.yaml](../examples/multi-upstream.yaml): shared-hardware setup routing chat and image models to separate local servers.
 - [secrets.yaml](../examples/secrets.yaml): the keys for it as a second `--config` file.
 - [trusted-header.yaml](../examples/trusted-header.yaml): behind Tailscale Serve, callers need no API key.
 - [helm-values.yaml](../examples/helm-values.yaml): values for the Helm chart in [charts/kapi](../charts/kapi/), with keys from a Kubernetes Secret.
@@ -72,6 +73,7 @@ The OpenAI-compatible server `kapi` proxies to.
 | `api_key` | empty | Sent to the upstream as `Authorization: Bearer <api_key>` on every request, including model discovery. Only for upstreams that require a key. |
 | `name` | empty | Display name in the control UI header. |
 | `type` | empty | Display label in the control UI. One of `omlx`, `ollama`, `vllm`, `llamacpp`, `lmstudio`, `sglang`, `generic`. It changes no behavior. |
+| `default_model_kind` | empty | Fallback workload kind (`chat`, `embedding`, `image`, `audio`, `rerank`, `decision`) for models discovered from this upstream when `/v1/models` omits `model_type` and `type`. |
 | `max_concurrent_requests` | `0` | Most inference requests in flight at once, `0` for no limit. Set it to the upstream's own limit (for example `--max-concurrent-requests` of oMLX) so excess requests get a clean `503` with `Retry-After` instead of piling up in the upstream queue. `/v1/embeddings` is exempt. |
 | `inject_stream_usage` | `true` | Adds `"stream_options": {"include_usage": true}` to streaming `/v1/chat/completions` and `/v1/completions` requests that do not set `stream_options`, so token usage can be counted. The rest of the request body is forwarded untouched. |
 | `strip_model_prefixes` | `[]` | Prefixes removed from the requested `model` before forwarding, for clients that insist on a provider prefix such as `openai/`. The first matching prefix is removed and metrics use the stripped name. |
@@ -79,6 +81,10 @@ The OpenAI-compatible server `kapi` proxies to.
 | `header_timeout` | `5m` | Longest wait for the upstream's response headers, which covers model loading and prompt processing. |
 | `stream_write_timeout` | `15m` | Longest time a single write to the caller may take. A caller that stops reading for longer is disconnected and its upstream request cancelled. |
 | `max_body_bytes` | `33554432` (32 MiB) | Largest accepted request body, in bytes. Also caps a non-streaming upstream response. |
+
+## `upstreams`
+
+Optional map of additional upstreams sharing the same hardware, reservations, pauses, and concurrency cap (for example dedicated image-generation servers running next to an LLM server). Each entry accepts the same keys as `upstream` and inherits `header_timeout`, `stream_write_timeout`, `max_body_bytes`, `retry_on_status`, and `strip_model_prefixes` when omitted. `GET /v1/models` merges catalogs from all configured upstreams, and inference requests are routed by model ID. Keys follow the same lowercase underscore rule as user and client IDs.
 
 ## `policy`
 

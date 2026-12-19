@@ -53,17 +53,18 @@ var idPattern = regexp.MustCompile(`^[a-z0-9]+(_[a-z0-9]+)*$`)
 
 // Config holds the full declarative configuration for kapi.
 type Config struct {
-	ProxyListen        string                  `koanf:"proxy_listen"`
-	TrustedProxyListen string                  `koanf:"trusted_proxy_listen"`
-	TrustedHeader      string                  `koanf:"trusted_header"`
-	AdminListen        string                  `koanf:"admin_listen"`
-	StateFile          string                  `koanf:"state_file"`
-	Upstream           UpstreamConfig          `koanf:"upstream"`
-	Policy             PolicyConfig            `koanf:"policy"`
-	UI                 UIConfig                `koanf:"ui"`
-	Users              map[string]UserConfig   `koanf:"users"`
-	Clients            map[string]ClientConfig `koanf:"clients"`
-	Models             map[string]ModelConfig  `koanf:"models"`
+	ProxyListen        string                    `koanf:"proxy_listen"`
+	TrustedProxyListen string                    `koanf:"trusted_proxy_listen"`
+	TrustedHeader      string                    `koanf:"trusted_header"`
+	AdminListen        string                    `koanf:"admin_listen"`
+	StateFile          string                    `koanf:"state_file"`
+	Upstream           UpstreamConfig            `koanf:"upstream"`
+	Upstreams          map[string]UpstreamConfig `koanf:"upstreams"`
+	Policy             PolicyConfig              `koanf:"policy"`
+	UI                 UIConfig                  `koanf:"ui"`
+	Users              map[string]UserConfig     `koanf:"users"`
+	Clients            map[string]ClientConfig   `koanf:"clients"`
+	Models             map[string]ModelConfig    `koanf:"models"`
 }
 
 // ModelScores holds optional 0-100 capability and benchmark scores for display.
@@ -133,6 +134,7 @@ type UpstreamConfig struct {
 	Type                  string        `koanf:"type"`
 	URL                   string        `koanf:"url"`
 	APIKey                string        `koanf:"api_key"`
+	DefaultModelKind      string        `koanf:"default_model_kind"`
 	InjectStreamUsage     bool          `koanf:"inject_stream_usage"`
 	StripModelPrefixes    []string      `koanf:"strip_model_prefixes"`
 	RetryOnStatus         []int         `koanf:"retry_on_status"`
@@ -280,6 +282,11 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 	cfg.AdminListen = strings.TrimSpace(cfg.AdminListen)
 	cfg.Upstream.Name = strings.TrimSpace(cfg.Upstream.Name)
 	cfg.Upstream.Type = strings.ToLower(strings.TrimSpace(cfg.Upstream.Type))
+	if norm := NormalizeModelKind(cfg.Upstream.DefaultModelKind); norm != "" {
+		cfg.Upstream.DefaultModelKind = norm
+	} else {
+		cfg.Upstream.DefaultModelKind = strings.TrimSpace(cfg.Upstream.DefaultModelKind)
+	}
 	cfg.UI.ModelURLTemplate = strings.TrimSpace(cfg.UI.ModelURLTemplate)
 
 	if err := cfg.Validate(); err != nil {
@@ -494,21 +501,119 @@ func validateOptionalHTTPURL(field, raw string) error {
 	return nil
 }
 
-func (c Config) validateUpstream() error {
-	if c.Upstream.Type != "" && !isValidUpstreamType(c.Upstream.Type) {
+// NamedUpstream pairs a stable upstream ID with its resolved configuration.
+type NamedUpstream struct {
+	ID     string
+	Config UpstreamConfig
+}
+
+// ResolvedUpstreams returns all configured upstreams in deterministic order: the primary
+// upstream (ID "default") first when upstream.url is set, followed by sorted upstreams map entries.
+func (c Config) ResolvedUpstreams() []NamedUpstream {
+	var out []NamedUpstream
+
+	if strings.TrimSpace(c.Upstream.URL) != "" {
+		primary := c.Upstream
+		if primary.Name == "" {
+			primary.Name = "default"
+		}
+
+		out = append(out, NamedUpstream{ID: "default", Config: primary})
+	}
+
+	if len(c.Upstreams) == 0 {
+		return out
+	}
+
+	keys := make([]string, 0, len(c.Upstreams))
+	for k := range c.Upstreams {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	for _, id := range keys {
+		uc := c.Upstreams[id]
+		if uc.Name == "" {
+			uc.Name = id
+		}
+
+		if uc.HeaderTimeout <= 0 {
+			uc.HeaderTimeout = c.Upstream.HeaderTimeout
+		}
+
+		if uc.StreamWriteTimeout <= 0 {
+			uc.StreamWriteTimeout = c.Upstream.StreamWriteTimeout
+		}
+
+		if uc.MaxBodyBytes <= 0 {
+			uc.MaxBodyBytes = c.Upstream.MaxBodyBytes
+		}
+
+		if len(uc.RetryOnStatus) == 0 {
+			uc.RetryOnStatus = c.Upstream.RetryOnStatus
+		}
+
+		if len(uc.StripModelPrefixes) == 0 {
+			uc.StripModelPrefixes = c.Upstream.StripModelPrefixes
+		}
+
+		out = append(out, NamedUpstream{ID: id, Config: uc})
+	}
+
+	return out
+}
+
+func validateNamedUpstream(prefix string, uc *UpstreamConfig, requireURL bool) error {
+	uc.Name = strings.TrimSpace(uc.Name)
+	uc.Type = strings.ToLower(strings.TrimSpace(uc.Type))
+	uc.URL = strings.TrimSpace(uc.URL)
+
+	if uc.Type != "" && !isValidUpstreamType(uc.Type) {
 		return fmt.Errorf(
-			"upstream.type %q must be one of omlx, ollama, vllm, llamacpp, lmstudio, sglang, generic",
-			c.Upstream.Type,
+			"%s.type %q must be one of omlx, ollama, vllm, llamacpp, lmstudio, sglang, generic",
+			prefix,
+			uc.Type,
 		)
 	}
 
-	if strings.TrimSpace(c.Upstream.URL) == "" {
-		return errors.New("upstream.url is required")
+	if strings.TrimSpace(uc.DefaultModelKind) != "" {
+		norm := NormalizeModelKind(uc.DefaultModelKind)
+		if norm == "" {
+			return fmt.Errorf(
+				"%s.default_model_kind %q must be one of chat, embedding, image, audio, rerank, decision",
+				prefix,
+				uc.DefaultModelKind,
+			)
+		}
+
+		uc.DefaultModelKind = norm
+	} else {
+		uc.DefaultModelKind = ""
 	}
 
-	parsed, err := url.Parse(c.Upstream.URL)
+	if uc.URL == "" {
+		if requireURL {
+			return fmt.Errorf("%s.url is required", prefix)
+		}
+
+		return nil
+	}
+
+	parsed, err := url.Parse(uc.URL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("upstream.url %q must be a valid http or https URL", c.Upstream.URL)
+		return fmt.Errorf("%s.url %q must be a valid http or https URL", prefix, uc.URL)
+	}
+
+	return nil
+}
+
+func (c Config) validateUpstream() error {
+	if strings.TrimSpace(c.Upstream.URL) == "" && len(c.Upstreams) == 0 {
+		return errors.New("upstream.url or upstreams is required")
+	}
+
+	if err := validateNamedUpstream("upstream", &c.Upstream, false); err != nil {
+		return err
 	}
 
 	if c.Upstream.HeaderTimeout <= 0 {
@@ -517,6 +622,22 @@ func (c Config) validateUpstream() error {
 
 	if c.Upstream.StreamWriteTimeout <= 0 {
 		return errors.New("upstream.stream_write_timeout must be positive")
+	}
+
+	for id, uc := range c.Upstreams {
+		if !idPattern.MatchString(id) {
+			return fmt.Errorf("upstreams.%s: id must match %s", id, idPattern.String())
+		}
+
+		if err := validateNamedUpstream("upstreams."+id, &uc, true); err != nil {
+			return err
+		}
+
+		if uc.HeaderTimeout < 0 {
+			return fmt.Errorf("upstreams.%s.header_timeout must not be negative", id)
+		}
+
+		c.Upstreams[id] = uc
 	}
 
 	if c.Upstream.MaxBodyBytes <= 0 {

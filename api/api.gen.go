@@ -355,16 +355,17 @@ type ConfigPolicy struct {
 
 // ConfigSummary defines model for ConfigSummary.
 type ConfigSummary struct {
-	AdminListen        string         `json:"admin_listen"`
-	Clients            []ConfigClient `json:"clients"`
-	Policy             ConfigPolicy   `json:"policy"`
-	ProxyListen        string         `json:"proxy_listen"`
-	StateFile          string         `json:"state_file"`
-	TrustedHeader      *string        `json:"trusted_header,omitempty"`
-	TrustedProxyListen *string        `json:"trusted_proxy_listen,omitempty"`
-	Ui                 ConfigUI       `json:"ui"`
-	Upstream           ConfigUpstream `json:"upstream"`
-	Users              []ConfigUser   `json:"users"`
+	AdminListen        string            `json:"admin_listen"`
+	Clients            []ConfigClient    `json:"clients"`
+	Policy             ConfigPolicy      `json:"policy"`
+	ProxyListen        string            `json:"proxy_listen"`
+	StateFile          string            `json:"state_file"`
+	TrustedHeader      *string           `json:"trusted_header,omitempty"`
+	TrustedProxyListen *string           `json:"trusted_proxy_listen,omitempty"`
+	Ui                 ConfigUI          `json:"ui"`
+	Upstream           ConfigUpstream    `json:"upstream"`
+	Upstreams          *[]ConfigUpstream `json:"upstreams,omitempty"`
+	Users              []ConfigUser      `json:"users"`
 }
 
 // ConfigUI defines model for ConfigUI.
@@ -376,6 +377,7 @@ type ConfigUI struct {
 
 // ConfigUpstream defines model for ConfigUpstream.
 type ConfigUpstream struct {
+	DefaultModelKind      *string   `json:"default_model_kind,omitempty"`
 	HasApiKey             bool      `json:"has_api_key"`
 	HeaderTimeout         string    `json:"header_timeout"`
 	InjectStreamUsage     bool      `json:"inject_stream_usage"`
@@ -434,6 +436,7 @@ type Model struct {
 	MemberEnabled bool         `json:"member_enabled"`
 	Scores        *ModelScores `json:"scores,omitempty"`
 	Tags          *[]string    `json:"tags,omitempty"`
+	Upstream      *string      `json:"upstream,omitempty"`
 	Url           *string      `json:"url,omitempty"`
 }
 
@@ -567,6 +570,9 @@ type Status struct {
 	StaleModels []string  `json:"stale_models"`
 	Ui          *StatusUI `json:"ui,omitempty"`
 	Upstream    Upstream  `json:"upstream"`
+
+	// Upstreams Per-upstream health entries when one or more upstreams are configured.
+	Upstreams *[]Upstream `json:"upstreams,omitempty"`
 
 	// UserModelAccess Explicit per-user per-model allow/deny overrides.
 	UserModelAccess []UserModelAccessRule `json:"user_model_access"`

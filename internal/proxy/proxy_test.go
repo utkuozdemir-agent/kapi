@@ -1075,3 +1075,128 @@ func TestProxyNonLLMRoutesAndModelKinds(t *testing.T) {
 	require.Equal(t, int64(0), byEndpoint["/v1/systemone"].OutputTokens)
 	require.Equal(t, activity.KindImage, byEndpoint["/v1/images/generations"].Kind)
 }
+
+func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
+	var chatAuth atomic.Value
+	var imgAuth atomic.Value
+	var imgDown atomic.Bool
+
+	chatUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chatAuth.Store(r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"chat-1","model_type":"vlm"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}`))
+	}))
+	t.Cleanup(chatUp.Close)
+
+	imgUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if imgDown.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		imgAuth.Store(r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"img-1"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"aGVsbG8="}]}`))
+	}))
+	t.Cleanup(imgUp.Close)
+
+	cfg := config.Default()
+	cfg.Upstream.Name = "llm"
+	cfg.Upstream.Type = "omlx"
+	cfg.Upstream.URL = chatUp.URL
+	cfg.Upstream.APIKey = "sk-chat-up"
+	cfg.Upstreams = map[string]config.UpstreamConfig{
+		"images": { //nolint:gosec // test fixture key
+			Name:             "images",
+			Type:             "generic",
+			URL:              imgUp.URL,
+			APIKey:           "sk-img-up",
+			DefaultModelKind: "image",
+		},
+	}
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice"},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	actStore := activity.NewStore(50, time.Now)
+	srv, err := proxy.New(cfg, eng, nil, actStore, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+
+	ids, err := srv.RefreshModels(t.Context())
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"chat-1", "img-1"}, ids)
+	require.Equal(t, "Bearer sk-chat-up", chatAuth.Load())
+
+	snap := eng.Snapshot()
+	require.Equal(t, "llm", snap.ModelUpstreams["chat-1"])
+	require.Equal(t, "images", snap.ModelUpstreams["img-1"])
+	require.Equal(t, "image", snap.ModelKinds["img-1"])
+	require.Len(t, snap.Upstreams, 2)
+
+	h := srv.Handler()
+
+	// Merged /v1/models returns both models for admin.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"chat-1"`)
+	require.Contains(t, rec.Body.String(), `"img-1"`)
+
+	// Image generation routes to the image upstream with its own bearer key.
+	imgReq := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"img-1","prompt":"sun"}`),
+	)
+	imgReq.Header.Set("Authorization", "Bearer sk-alice")
+	imgRec := httptest.NewRecorder()
+	h.ServeHTTP(imgRec, imgReq)
+	require.Equal(t, http.StatusOK, imgRec.Code, imgRec.Body.String())
+	require.Equal(t, "Bearer sk-img-up", imgAuth.Load())
+
+	// Shared reservation for Bob blocks Alice's image generation? No, reservation is exclusive:
+	// reserve for Alice blocks Bob's image generation even if img-1 is enabled for members.
+	require.NoError(t, eng.SetModelMemberEnabled("img-1", true))
+	require.NoError(t, eng.SetReservation("alice", time.Hour))
+	bobImgReq := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"img-1","prompt":"moon"}`),
+	)
+	bobImgReq.Header.Set("Authorization", "Bearer sk-bob")
+	bobImgRec := httptest.NewRecorder()
+	h.ServeHTTP(bobImgRec, bobImgReq)
+	require.Equal(t, http.StatusServiceUnavailable, bobImgRec.Code)
+	require.NoError(t, eng.CancelReservation())
+
+	// Partial outage: when image upstream is down, /v1/models still returns 200 with chat-1.
+	imgDown.Store(true)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	req2.Header.Set("Authorization", "Bearer sk-alice")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusOK, rec2.Code)
+	require.Contains(t, rec2.Body.String(), `"chat-1"`)
+	require.False(t, eng.Snapshot().Upstream.Healthy)
+
+	events := actStore.Recent()
+	foundImgUpstream := false
+	for _, ev := range events {
+		if ev.Endpoint == "/v1/images/generations" && ev.Upstream == "images" {
+			foundImgUpstream = true
+		}
+	}
+	require.True(t, foundImgUpstream)
+}

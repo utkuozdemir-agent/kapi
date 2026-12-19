@@ -196,6 +196,16 @@ type UpstreamHealth struct {
 	ModelCount int
 }
 
+// NamedUpstreamHealth pairs an upstream's identity with its latest health check.
+type NamedUpstreamHealth struct {
+	UpstreamHealth
+
+	ID   string
+	Name string
+	Type string
+	URL  string
+}
+
 // UserSnapshot is the evaluated state of one User at snapshot time.
 type UserSnapshot struct {
 	ID                  string
@@ -278,6 +288,7 @@ type Snapshot struct {
 	CountedActiveInFlight     int
 	MaxConcurrentRequests     int
 	Upstream                  UpstreamHealth
+	Upstreams                 []NamedUpstreamHealth
 }
 
 // Engine enforces all kapi access policies, persists runtime state, and tracks in-flight requests.
@@ -303,6 +314,7 @@ type Engine struct {
 	userSessionToks map[string]int64
 	modelLastUsed   map[string]time.Time
 	upstream        UpstreamHealth
+	upstreamHealth  map[string]NamedUpstreamHealth
 }
 
 // New creates a policy Engine from cfg, loading existing stateFile if present.
@@ -325,6 +337,7 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		modelLastUsed:           make(map[string]time.Time),
 		modelKinds:              make(map[string]string),
 		modelUpstreams:          make(map[string]string),
+		upstreamHealth:          make(map[string]NamedUpstreamHealth),
 		state: PersistedState{
 			UserPauses:              make(map[string]*UserPause),
 			ModelMemberEnabled:      make(map[string]bool),
@@ -1091,14 +1104,45 @@ func (e *Engine) RecordSessionStats(userID, model string, at time.Time, denied b
 
 // RecordUpstreamHealth stores the result of the latest upstream /v1/models check.
 func (e *Engine) RecordUpstreamHealth(healthy bool, modelCount int, errMsg string) {
+	e.RecordNamedUpstreamHealth(
+		"default",
+		e.cfg.Upstream.Name,
+		e.cfg.Upstream.Type,
+		e.cfg.Upstream.URL,
+		healthy,
+		modelCount,
+		errMsg,
+	)
+}
+
+// RecordNamedUpstreamHealth stores the health result for one named upstream.
+func (e *Engine) RecordNamedUpstreamHealth(
+	id, name, upType, rawURL string,
+	healthy bool,
+	modelCount int,
+	errMsg string,
+) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	e.upstream = UpstreamHealth{
+	h := UpstreamHealth{
 		Healthy:    healthy,
 		LastCheck:  e.now(),
 		LastError:  errMsg,
 		ModelCount: modelCount,
+	}
+
+	if id == "" || id == "default" {
+		id = "default"
+		e.upstream = h
+	}
+
+	e.upstreamHealth[id] = NamedUpstreamHealth{
+		ID:             id,
+		Name:           name,
+		Type:           upType,
+		URL:            rawURL,
+		UpstreamHealth: h,
 	}
 }
 
@@ -1752,8 +1796,62 @@ func (e *Engine) Snapshot() Snapshot {
 	activeByUser := e.populateActiveLocked(&snap, now)
 	e.populateReservationLocked(&snap, now)
 	e.populateUsersLocked(&snap, activeByUser, now)
+	e.populateUpstreamsLocked(&snap)
 
 	return snap
+}
+
+func (e *Engine) populateUpstreamsLocked(snap *Snapshot) {
+	if len(e.upstreamHealth) == 0 {
+		return
+	}
+
+	ids := make([]string, 0, len(e.upstreamHealth))
+	for id := range e.upstreamHealth {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		if a == "default" {
+			return -1
+		}
+		if b == "default" {
+			return 1
+		}
+
+		return strings.Compare(a, b)
+	})
+
+	snap.Upstreams = make([]NamedUpstreamHealth, 0, len(ids))
+	allHealthy := true
+	totalModels := 0
+	var latest time.Time
+	var errs []string
+
+	for _, id := range ids {
+		entry := e.upstreamHealth[id]
+		snap.Upstreams = append(snap.Upstreams, entry)
+		if !entry.Healthy {
+			allHealthy = false
+			if entry.LastError != "" {
+				label := entry.Name
+				if label == "" {
+					label = id
+				}
+				errs = append(errs, label+": "+entry.LastError)
+			}
+		}
+		totalModels += entry.ModelCount
+		if entry.LastCheck.After(latest) {
+			latest = entry.LastCheck
+		}
+	}
+
+	snap.Upstream = UpstreamHealth{
+		Healthy:    allHealthy,
+		LastCheck:  latest,
+		LastError:  strings.Join(errs, " | "),
+		ModelCount: totalModels,
+	}
 }
 
 func (e *Engine) staleModelsLocked() []string {

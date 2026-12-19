@@ -622,6 +622,11 @@ components:
           $ref: "#/components/schemas/Maintenance"
         upstream:
           $ref: "#/components/schemas/Upstream"
+        upstreams:
+          type: array
+          description: Per-upstream health entries when one or more upstreams are configured.
+          items:
+            $ref: "#/components/schemas/Upstream"
         concurrency:
           $ref: "#/components/schemas/Concurrency"
         reservation:
@@ -826,6 +831,8 @@ components:
           type: string
         kind:
           $ref: "#/components/schemas/ModelKind"
+        upstream:
+          type: string
         member_enabled:
           type: boolean
         last_used:
@@ -952,6 +959,10 @@ components:
           type: string
         upstream:
           $ref: "#/components/schemas/ConfigUpstream"
+        upstreams:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConfigUpstream"
         policy:
           $ref: "#/components/schemas/ConfigPolicy"
         ui:
@@ -976,6 +987,8 @@ components:
           type: string
         has_api_key:
           type: boolean
+        default_model_kind:
+          type: string
         inject_stream_usage:
           type: boolean
         strip_model_prefixes:

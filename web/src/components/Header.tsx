@@ -21,15 +21,28 @@ export function Header({ status, onNavigate, onRefresh, onNotify }: HeaderProps)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
 
-  const upstreamLabel = status.upstream.name
+  const extraUpstreams = (status.upstreams?.length ?? 0) > 1 ? (status.upstreams?.length ?? 1) - 1 : 0
+  const baseLabel = status.upstream.name
     ? `${upstreamTypeLabel(status.upstream.type)} · ${status.upstream.name}`
     : upstreamTypeLabel(status.upstream.type)
+  const upstreamLabel = extraUpstreams > 0 ? `${baseLabel} +${extraUpstreams}` : baseLabel
 
-  const upstreamTitle = status.upstream.error
-    ? `Unreachable: ${status.upstream.error}`
-    : status.upstream.url
-      ? `${status.upstream.url} (${status.upstream.model_count ?? status.models.length} models)`
-      : `${status.models.length} models`
+  const upstreamTitle =
+    status.upstreams && status.upstreams.length > 1
+      ? status.upstreams
+          .map((u) => {
+            const label = u.name || u.url || 'upstream'
+            if (u.error) {
+              return `${label}: down (${u.error})`
+            }
+            return `${label}: ok (${u.model_count ?? 0} models)`
+          })
+          .join('\n')
+      : status.upstream.error
+        ? `Unreachable: ${status.upstream.error}`
+        : status.upstream.url
+          ? `${status.upstream.url} (${status.upstream.model_count ?? status.models.length} models)`
+          : `${status.models.length} models`
 
   const copyProxyURL = async () => {
     const url = status.ui?.proxy_url

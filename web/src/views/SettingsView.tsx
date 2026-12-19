@@ -177,6 +177,49 @@ export function SettingsView({ status }: SettingsViewProps) {
         </section>
       </div>
 
+      {cfg.upstreams && cfg.upstreams.length > 1 && (
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">
+              All Upstreams
+              <span class="tab-count num">{cfg.upstreams.length}</span>
+              <InfoTip
+                text="All configured upstreams sharing this instance's reservations, pauses, and concurrency cap."
+                label="About configured upstreams"
+              />
+            </h2>
+          </div>
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Type</th>
+                  <th>URL</th>
+                  <th>Default Kind</th>
+                  <th>API Key</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cfg.upstreams.map((u) => (
+                  <tr key={`${u.name ?? ''}-${u.url}`}>
+                    <td class="mono">{u.name || '-'}</td>
+                    <td class="mono muted">{u.type || '-'}</td>
+                    <td class="mono">{u.url}</td>
+                    <td>{u.default_model_kind ? <span class="pill">{u.default_model_kind}</span> : <span class="muted">auto</span>}</td>
+                    <td>
+                      <span class={`pill ${u.has_api_key ? 'ok' : ''}`}>
+                        {u.has_api_key ? 'configured' : 'none'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <section class="panel">
         <div class="panel-head">
           <h2 class="panel-title">

@@ -380,6 +380,8 @@ export interface components {
             ui?: components["schemas"]["StatusUI"];
             maintenance: components["schemas"]["Maintenance"];
             upstream: components["schemas"]["Upstream"];
+            /** @description Per-upstream health entries when one or more upstreams are configured. */
+            upstreams?: components["schemas"]["Upstream"][];
             concurrency: components["schemas"]["Concurrency"];
             /** @description The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone. */
             reservation: components["schemas"]["Reservation"] | null;
@@ -501,6 +503,7 @@ export interface components {
         Model: {
             id: string;
             kind?: components["schemas"]["ModelKind"];
+            upstream?: string;
             member_enabled: boolean;
             /** Format: date-time */
             last_used?: string;
@@ -571,6 +574,7 @@ export interface components {
             admin_listen: string;
             state_file: string;
             upstream: components["schemas"]["ConfigUpstream"];
+            upstreams?: components["schemas"]["ConfigUpstream"][];
             policy: components["schemas"]["ConfigPolicy"];
             ui: components["schemas"]["ConfigUI"];
             users: components["schemas"]["ConfigUser"][];
@@ -581,6 +585,7 @@ export interface components {
             type?: string;
             url: string;
             has_api_key: boolean;
+            default_model_kind?: string;
             inject_stream_usage: boolean;
             strip_model_prefixes?: string[];
             retry_on_status?: number[];

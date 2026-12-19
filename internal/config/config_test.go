@@ -563,3 +563,74 @@ func FuzzLoadBytes(f *testing.F) {
 		_, _ = config.LoadBytes(data)
 	})
 }
+
+func TestMultipleUpstreamsConfig(t *testing.T) {
+	cfg, err := config.LoadBytes([]byte(`
+upstream:
+  name: llm
+  type: omlx
+  url: http://127.0.0.1:8000
+  strip_model_prefixes: [local/]
+  header_timeout: 2m
+upstreams:
+  img_b:
+    url: http://127.0.0.1:8002
+    api_key: sk-img
+    default_model_kind: image
+  img_a:
+    name: image-a
+    url: http://127.0.0.1:8001
+    default_model_kind: IMAGE
+users:
+  a:
+    name: A
+    role: admin
+clients:
+  c:
+    user: a
+    key: k
+`))
+	require.NoError(t, err)
+	resolved := cfg.ResolvedUpstreams()
+	require.Len(t, resolved, 3)
+	require.Equal(t, "default", resolved[0].ID)
+	require.Equal(t, "img_a", resolved[1].ID)
+	require.Equal(t, "image-a", resolved[1].Config.Name)
+	require.Equal(t, "image", resolved[1].Config.DefaultModelKind)
+	require.Equal(t, 2*time.Minute, resolved[1].Config.HeaderTimeout)
+	require.Equal(t, []string{"local/"}, resolved[1].Config.StripModelPrefixes)
+	require.Equal(t, "img_b", resolved[2].ID)
+	require.Equal(t, "img_b", resolved[2].Config.Name)
+
+	// Invalid upstream ID rejected.
+	_, err = config.LoadBytes([]byte(`
+upstreams:
+  Bad-ID:
+    url: http://127.0.0.1:8001
+users:
+  a:
+    name: A
+    role: admin
+clients:
+  c:
+    user: a
+    key: k
+`))
+	require.Error(t, err)
+
+	// Invalid default_model_kind rejected.
+	_, err = config.LoadBytes([]byte(`
+upstream:
+  url: http://127.0.0.1:8000
+  default_model_kind: teleport
+users:
+  a:
+    name: A
+    role: admin
+clients:
+  c:
+    user: a
+    key: k
+`))
+	require.Error(t, err)
+}
