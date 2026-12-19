@@ -15,9 +15,35 @@ tasks:
       - golangci-lint fmt ./...
 
   generate:
-    desc: regenerate the Control API server code from api/openapi.yaml
+    desc: regenerate Control API server code and frontend types from api/openapi.yaml
     cmds:
       - go generate ./...
+      - npm run generate --prefix web
+
+  web:deps:
+    desc: install frontend dependencies
+    cmds:
+      - npm ci --prefix web
+
+  web:generate:
+    desc: regenerate TypeScript API types from api/openapi.yaml
+    cmds:
+      - npm run generate --prefix web
+
+  web:check:
+    desc: type-check the frontend
+    cmds:
+      - npm run check --prefix web
+
+  web:
+    desc: build the embedded control UI into web/dist
+    cmds:
+      - npm run build --prefix web
+
+  dev:
+    desc: run Vite HMR dev server proxying /api to KAPI_DEV_API (default http://127.0.0.1:19090)
+    cmds:
+      - npm run dev --prefix web
 
   lint:
     desc: lint code
@@ -51,7 +77,8 @@ tasks:
         done
 
   build:
-    desc: build the binary
+    desc: build the binary with the embedded control UI
+    deps: [web]
     cmds:
       - go build -o kapi ./cmd/kapi
 
@@ -62,5 +89,6 @@ tasks:
 
   screenshots:
     desc: regenerate the README admin UI screenshot using headless Chrome
+    deps: [web]
     cmds:
       - TZ=UTC go run ./scripts/screenshot -out docs/screenshots/admin-ui.png

@@ -2,6 +2,11 @@ version: 2
 
 project_name: kapi
 
+before:
+  hooks:
+    - npm ci --prefix web
+    - npm run build --prefix web
+
 builds:
   - id: kapi
     main: ./cmd/kapi
