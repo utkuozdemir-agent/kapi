@@ -267,7 +267,9 @@ func (c controlAPI) GetSession(
 	}, nil
 }
 
-func (c controlAPI) GetStatus(context.Context, api.GetStatusRequestObject) (api.GetStatusResponseObject, error) {
+func (c controlAPI) GetStatus(ctx context.Context, _ api.GetStatusRequestObject) (api.GetStatusResponseObject, error) {
+	c.s.maybeLazyRefresh(ctx)
+
 	return api.GetStatus200JSONResponse(c.s.buildStatus()), nil
 }
 

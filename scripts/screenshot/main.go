@@ -24,7 +24,7 @@ const chromeTimeout = 30 * time.Second
 func main() {
 	outPath := flag.String("out", "docs/screenshots/admin-ui.png", "Output PNG file path")
 	width := flag.Int("width", 1280, "Viewport width in CSS pixels")
-	height := flag.Int("height", 1340, "Viewport height in CSS pixels")
+	height := flag.Int("height", 920, "Viewport height in CSS pixels")
 	flag.Parse()
 
 	if err := run(*outPath, *width, *height); err != nil {
@@ -280,6 +280,7 @@ func run(outPath string, width, height int) error {
 		"--force-device-scale-factor=2",
 		fmt.Sprintf("--window-size=%d,%d", width, height),
 		"--default-background-color=0d1117",
+		"--virtual-time-budget=3000",
 		"--screenshot="+absOut,
 		adminTS.URL+"/",
 	)

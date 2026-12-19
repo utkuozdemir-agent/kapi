@@ -386,8 +386,18 @@ func verifyModelsAndPersistence(t *testing.T, stack *testStack, st *mockUpstream
 	}
 
 	pageHTML := doGetText(t, stack.adminTS.URL+"/")
-	if !strings.Contains(pageHTML, "v0.2.0-test") || !strings.Contains(pageHTML, "Recent Activity") {
-		t.Fatal("admin page missing expected v0.2.0 sections")
+	if !strings.Contains(pageHTML, `<div id="app">`) {
+		t.Fatal("admin page missing SPA root element")
+	}
+
+	statusJSON := doGetText(t, stack.adminTS.URL+"/api/v1/status")
+	if !strings.Contains(statusJSON, `"version":"v0.2.0-test"`) {
+		t.Fatalf("admin status API missing version: %s", statusJSON)
+	}
+
+	activityJSON := doGetText(t, stack.adminTS.URL+"/api/v1/activity?limit=5")
+	if !strings.Contains(activityJSON, `"events":[`) {
+		t.Fatalf("admin activity API missing events: %s", activityJSON)
 	}
 }
 

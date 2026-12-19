@@ -1,0 +1,185 @@
+import { useEffect, useState } from 'preact/hooks'
+
+import { getConfig, type ConfigSummary, type Status } from '../api'
+import { formatBytes } from '../format'
+
+interface SettingsViewProps {
+  status: Status
+}
+
+export function SettingsView({ status }: SettingsViewProps) {
+  const [cfg, setCfg] = useState<ConfigSummary | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getConfig(controller.signal)
+      .then((data) => {
+        setCfg(data)
+        setError(null)
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+      })
+    return () => controller.abort()
+  }, [])
+
+  if (error) {
+    return (
+      <section class="panel">
+        <div class="empty-state fail">Failed to load configuration: {error}</div>
+      </section>
+    )
+  }
+
+  if (!cfg) {
+    return (
+      <section class="panel">
+        <div class="empty-state">Loading effective configuration...</div>
+      </section>
+    )
+  }
+
+  return (
+    <div>
+      <div class="settings-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Instance &amp; Listeners</h2>
+            <div class="row-actions">
+              <a class="btn sm" href="/api/v1/openapi.yaml" target="_blank" rel="noopener noreferrer">
+                OpenAPI spec
+              </a>
+              <a class="btn sm" href="/metrics" target="_blank" rel="noopener noreferrer">
+                Metrics
+              </a>
+            </div>
+          </div>
+          <div class="panel-body">
+            <dl class="dl" style={{ marginBottom: 0 }}>
+              <dt>Version</dt>
+              <dd class="mono">{status.version}</dd>
+              <dt>Proxy listen</dt>
+              <dd class="mono">{cfg.proxy_listen}</dd>
+              <dt>Trusted proxy</dt>
+              <dd class="mono">{cfg.trusted_proxy_listen || 'disabled'}</dd>
+              <dt>Trusted header</dt>
+              <dd class="mono">{cfg.trusted_header || '-'}</dd>
+              <dt>Admin listen</dt>
+              <dd class="mono">{cfg.admin_listen}</dd>
+              <dt>State file</dt>
+              <dd class="mono">{cfg.state_file || 'in-memory'}</dd>
+            </dl>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Upstream</h2>
+          </div>
+          <div class="panel-body">
+            <dl class="dl" style={{ marginBottom: 0 }}>
+              <dt>Name</dt>
+              <dd class="mono">{cfg.upstream.name || '-'}</dd>
+              <dt>Type</dt>
+              <dd class="mono">{cfg.upstream.type || '-'}</dd>
+              <dt>URL</dt>
+              <dd class="mono">{cfg.upstream.url}</dd>
+              <dt>API key</dt>
+              <dd>
+                <span class={`pill ${cfg.upstream.has_api_key ? 'ok' : ''}`}>
+                  {cfg.upstream.has_api_key ? 'configured' : 'none'}
+                </span>
+              </dd>
+              <dt>Stream usage</dt>
+              <dd>{cfg.upstream.inject_stream_usage ? 'inject enabled' : 'pass-through'}</dd>
+              <dt>Max body</dt>
+              <dd class="mono num">{formatBytes(cfg.upstream.max_body_bytes)}</dd>
+              <dt>Max concurrency</dt>
+              <dd class="mono num">
+                {cfg.upstream.max_concurrent_requests > 0
+                  ? cfg.upstream.max_concurrent_requests
+                  : 'unlimited'}
+              </dd>
+              <dt>Header timeout</dt>
+              <dd class="mono">{cfg.upstream.header_timeout}</dd>
+              <dt>Stream write</dt>
+              <dd class="mono">{cfg.upstream.stream_write_timeout}</dd>
+              {cfg.upstream.strip_model_prefixes && cfg.upstream.strip_model_prefixes.length > 0 && (
+                <>
+                  <dt>Strip prefixes</dt>
+                  <dd class="mono">{cfg.upstream.strip_model_prefixes.join(', ')}</dd>
+                </>
+              )}
+              {cfg.upstream.retry_on_status && cfg.upstream.retry_on_status.length > 0 && (
+                <>
+                  <dt>Retry statuses</dt>
+                  <dd class="mono">{cfg.upstream.retry_on_status.join(', ')}</dd>
+                </>
+              )}
+            </dl>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Policy Defaults</h2>
+        </div>
+        <div class="panel-body">
+          <dl class="dl" style={{ marginBottom: 0 }}>
+            <dt>Default access</dt>
+            <dd class="mono">{cfg.policy.default_member_access}</dd>
+            <dt>Auto-Reserve</dt>
+            <dd class="mono">{cfg.policy.auto_reserve_cooldown}</dd>
+            <dt>Drain retry</dt>
+            <dd class="mono">{cfg.policy.drain_retry_timeout}</dd>
+            <dt>Member max auto</dt>
+            <dd class="mono">{cfg.policy.member_auto_reserve_max_duration}</dd>
+            <dt>Member reacquire</dt>
+            <dd class="mono">{cfg.policy.member_auto_reserve_reacquire_cooldown}</dd>
+            <dt>Activity buffer</dt>
+            <dd class="mono num">{cfg.policy.activity_buffer_size} events</dd>
+          </dl>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            Configured Clients
+            <span class="tab-count num">{cfg.clients.length}</span>
+          </h2>
+        </div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th>Client ID</th>
+                <th>User</th>
+                <th>API Key</th>
+                <th>Identity</th>
+                <th>Auto-Reserve</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cfg.clients.map((c) => (
+                <tr key={c.id}>
+                  <td class="mono">{c.id}</td>
+                  <td class="mono">{c.user}</td>
+                  <td>
+                    <span class={`pill ${c.has_key ? 'ok' : ''}`}>{c.has_key ? 'set' : 'none'}</span>
+                  </td>
+                  <td class="mono muted">{c.identity || '-'}</td>
+                  <td>{c.auto_reserve ? <span class="pill info">yes</span> : <span class="muted">no</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  )
+}
