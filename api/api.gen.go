@@ -53,6 +53,27 @@ func (e ConfigUserRole) Valid() bool {
 	}
 }
 
+// Defines values for ModelAccess.
+const (
+	Allow   ModelAccess = "allow"
+	Deny    ModelAccess = "deny"
+	Inherit ModelAccess = "inherit"
+)
+
+// Valid indicates whether the value is a known member of the ModelAccess enum.
+func (e ModelAccess) Valid() bool {
+	switch e {
+	case Allow:
+		return true
+	case Deny:
+		return true
+	case Inherit:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ModelKind.
 const (
 	Audio     ModelKind = "audio"
@@ -416,11 +437,17 @@ type Model struct {
 	Url           *string      `json:"url,omitempty"`
 }
 
+// ModelAccess defines model for ModelAccess.
+type ModelAccess string
+
 // ModelAccessRequest defines model for ModelAccessRequest.
 type ModelAccessRequest struct {
 	// All Set to true to apply to every discovered model.
-	All           *bool `json:"all,omitempty"`
-	MemberEnabled bool  `json:"member_enabled"`
+	All *bool `json:"all,omitempty"`
+
+	// ClearOverrides When true, also remove per-user access overrides for the affected model(s).
+	ClearOverrides *bool `json:"clear_overrides,omitempty"`
+	MemberEnabled  bool  `json:"member_enabled"`
 
 	// Model A model ID as the upstream lists it, such as `org/model`.
 	Model *ModelID `json:"model,omitempty"`
@@ -540,8 +567,11 @@ type Status struct {
 	StaleModels []string  `json:"stale_models"`
 	Ui          *StatusUI `json:"ui,omitempty"`
 	Upstream    Upstream  `json:"upstream"`
-	Users       []User    `json:"users"`
-	Version     string    `json:"version"`
+
+	// UserModelAccess Explicit per-user per-model allow/deny overrides.
+	UserModelAccess []UserModelAccessRule `json:"user_model_access"`
+	Users           []User                `json:"users"`
+	Version         string                `json:"version"`
 }
 
 // StatusUI defines model for StatusUI.
@@ -599,6 +629,20 @@ type UserAutoReserve struct {
 	Enabled  bool      `json:"enabled"`
 }
 
+// UserModelAccessRequest defines model for UserModelAccessRequest.
+type UserModelAccessRequest struct {
+	Rules []UserModelAccessRule `json:"rules"`
+}
+
+// UserModelAccessRule defines model for UserModelAccessRule.
+type UserModelAccessRule struct {
+	Access ModelAccess `json:"access"`
+
+	// Model A model ID as the upstream lists it, such as `org/model`.
+	Model ModelID `json:"model"`
+	User  ID      `json:"user"`
+}
+
 // UserID defines model for UserID.
 type UserID = ID
 
@@ -654,6 +698,9 @@ type EnableMaintenanceJSONRequestBody = MaintenanceRequest
 // SetModelAccessJSONRequestBody defines body for SetModelAccess for application/json ContentType.
 type SetModelAccessJSONRequestBody = ModelAccessRequest
 
+// SetUserModelAccessJSONRequestBody defines body for SetUserModelAccess for application/json ContentType.
+type SetUserModelAccessJSONRequestBody = UserModelAccessRequest
+
 // UpdateReservationJSONRequestBody defines body for UpdateReservation for application/json ContentType.
 type UpdateReservationJSONRequestBody = ReservationUpdate
 
@@ -689,6 +736,9 @@ type ServerInterface interface {
 	// SetModelAccess Set member access for one model or for every discovered model.
 	// (PATCH /models)
 	SetModelAccess(w http.ResponseWriter, r *http.Request)
+	// SetUserModelAccess Set per-user per-model access overrides (inherit, allow, or deny).
+	// (PATCH /models/access)
+	SetUserModelAccess(w http.ResponseWriter, r *http.Request)
 	// RefreshModels Query the upstream for its current model list.
 	// (POST /models/refresh)
 	RefreshModels(w http.ResponseWriter, r *http.Request)
@@ -1031,6 +1081,20 @@ func (siw *ServerInterfaceWrapper) SetModelAccess(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.SetModelAccess(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetUserModelAccess operation middleware
+func (siw *ServerInterfaceWrapper) SetUserModelAccess(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetUserModelAccess(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1411,6 +1475,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve", wrapper.SetUserAutoReserve)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/models", wrapper.PruneModel)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models", wrapper.SetModelAccess)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models/access", wrapper.SetUserModelAccess)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/models/refresh", wrapper.RefreshModels)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/requests", wrapper.AbortRequests)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/requests/{id}", wrapper.CancelRequest)
@@ -1669,6 +1734,50 @@ func (response SetModelAccess400JSONResponse) VisitSetModelAccessResponse(w http
 type SetModelAccess404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response SetModelAccess404JSONResponse) VisitSetModelAccessResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetUserModelAccessRequestObject struct {
+	Body *SetUserModelAccessJSONRequestBody
+}
+
+type SetUserModelAccessResponseObject interface {
+	VisitSetUserModelAccessResponse(w http.ResponseWriter) error
+}
+
+type SetUserModelAccess204Response struct {
+}
+
+func (response SetUserModelAccess204Response) VisitSetUserModelAccessResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type SetUserModelAccess400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetUserModelAccess400JSONResponse) VisitSetUserModelAccessResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetUserModelAccess404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetUserModelAccess404JSONResponse) VisitSetUserModelAccessResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -2152,6 +2261,9 @@ type StrictServerInterface interface {
 	// SetModelAccess Set member access for one model or for every discovered model.
 	// (PATCH /models)
 	SetModelAccess(ctx context.Context, request SetModelAccessRequestObject) (SetModelAccessResponseObject, error)
+	// SetUserModelAccess Set per-user per-model access overrides (inherit, allow, or deny).
+	// (PATCH /models/access)
+	SetUserModelAccess(ctx context.Context, request SetUserModelAccessRequestObject) (SetUserModelAccessResponseObject, error)
 	// RefreshModels Query the upstream for its current model list.
 	// (POST /models/refresh)
 	RefreshModels(ctx context.Context, request RefreshModelsRequestObject) (RefreshModelsResponseObject, error)
@@ -2416,6 +2528,37 @@ func (sh *strictHandler) SetModelAccess(w http.ResponseWriter, r *http.Request) 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SetModelAccessResponseObject); ok {
 		if err := validResponse.VisitSetModelAccessResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetUserModelAccess operation middleware
+func (sh *strictHandler) SetUserModelAccess(w http.ResponseWriter, r *http.Request) {
+	var request SetUserModelAccessRequestObject
+
+	var body SetUserModelAccessJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetUserModelAccess(ctx, request.(SetUserModelAccessRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetUserModelAccess")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetUserModelAccessResponseObject); ok {
+		if err := validResponse.VisitSetUserModelAccessResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

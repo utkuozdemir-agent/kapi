@@ -10,3 +10,7 @@ A **Reservation** is strictly exclusive to its holder (even when an `admin` rese
 ## Addendum (v0.1.3)
 
 Live usability testing showed that the two-layer baseline plus opposite-timed-override model (`Allow | Block` plus `Pause for` / `Allow for` / `Resume` / `End allow`) added visual clutter for a workflow that in practice only pauses or blocks members. User access is simplified to one flat `UserPause` state (`Off`, `2h`, `4h`, `8h`, `24h`, or `∞`), and `New models default` is removed from the main UI so `policy.default_member_access` stays strictly in declarative configuration.
+
+## Addendum (Step 4, per-user model overrides)
+
+Step 4 supports optional per-user per-model exceptions stored as `user_model_access` rule objects (`{user, model, access}`) with values `allow` or `deny` (omitting a rule means `inherit`). One shared evaluator (`isModelAllowedForUserLocked`) is used across inference admission, `GET /v1/models`, `GET /v1/kapi/status`, and the Control API in strict order: `admin` users are always allowed, then an explicit `(user, model)` override, then the global `model_member_enabled` entry for that model, and finally `policy.default_member_access`. Existing `state.yaml` files without `user_model_access` keep working unchanged.

@@ -62,6 +62,22 @@ type UserPause struct {
 	Reason string     `yaml:"reason,omitempty"`
 }
 
+// ModelAccess is the explicit per-user override state for one Model.
+type ModelAccess string
+
+const (
+	ModelAccessInherit ModelAccess = "inherit"
+	ModelAccessAllow   ModelAccess = "allow"
+	ModelAccessDeny    ModelAccess = "deny"
+)
+
+// UserModelAccessRule overrides global member model access for one (User, Model) pair.
+type UserModelAccessRule struct {
+	User   string      `yaml:"user"`
+	Model  string      `yaml:"model"`
+	Access ModelAccess `yaml:"access"`
+}
+
 // PersistedState is atomically written to state.yaml.
 type PersistedState struct {
 	Maintenance             bool                  `yaml:"maintenance,omitempty"`
@@ -69,6 +85,7 @@ type PersistedState struct {
 	Reservation             *Reservation          `yaml:"reservation,omitempty"`
 	UserPauses              map[string]*UserPause `yaml:"user_pauses,omitempty"`
 	ModelMemberEnabled      map[string]bool       `yaml:"model_member_enabled,omitempty"`
+	UserModelAccess         []UserModelAccessRule `yaml:"user_model_access,omitempty"`
 	UserAutoReserveEnabled  map[string]bool       `yaml:"user_auto_reserve_enabled,omitempty"`
 	UserAutoReserveCooldown map[string]string     `yaml:"user_auto_reserve_cooldown,omitempty"`
 }
@@ -243,6 +260,7 @@ type Snapshot struct {
 	DiscoveredModels          []string
 	StaleModels               []string
 	ModelMemberEnabled        map[string]bool
+	UserModelAccess           []UserModelAccessRule
 	ModelLastUsed             map[string]time.Time
 	ActiveRequests            map[ActiveKey]int
 	ActiveRequestList         []ActiveRequestSnapshot
@@ -346,6 +364,72 @@ func (e *Engine) ensureDefaults() {
 
 	// UserAutoReserveCooldown is the single persisted override map; never write defaults back.
 	e.state.UserAutoReserveEnabled = nil
+
+	e.state.UserModelAccess = normalizeUserModelAccess(e.state.UserModelAccess)
+}
+
+type userModelKey struct {
+	user  string
+	model string
+}
+
+func normalizeUserModelAccess(rules []UserModelAccessRule) []UserModelAccessRule {
+	if len(rules) == 0 {
+		return nil
+	}
+
+	dedup := make(map[userModelKey]ModelAccess, len(rules))
+	for _, r := range rules {
+		user := strings.TrimSpace(r.User)
+		model := strings.TrimSpace(r.Model)
+		if user == "" || model == "" {
+			continue
+		}
+
+		if r.Access != ModelAccessAllow && r.Access != ModelAccessDeny {
+			continue
+		}
+
+		dedup[userModelKey{user: user, model: model}] = r.Access
+	}
+
+	if len(dedup) == 0 {
+		return nil
+	}
+
+	out := make([]UserModelAccessRule, 0, len(dedup))
+	for k, access := range dedup {
+		out = append(out, UserModelAccessRule{User: k.user, Model: k.model, Access: access})
+	}
+
+	slices.SortFunc(out, func(a, b UserModelAccessRule) int {
+		if cmp := strings.Compare(a.User, b.User); cmp != 0 {
+			return cmp
+		}
+
+		return strings.Compare(a.Model, b.Model)
+	})
+
+	return out
+}
+
+func (e *Engine) isModelAllowedForUserLocked(userID, model string) bool {
+	u, ok := e.cfg.Users[userID]
+	if !ok {
+		return false
+	}
+
+	if u.Role == config.RoleAdmin {
+		return true
+	}
+
+	for _, rule := range e.state.UserModelAccess {
+		if rule.User == userID && rule.Model == model {
+			return rule.Access == ModelAccessAllow
+		}
+	}
+
+	return e.isModelEnabledForMemberLocked(model)
 }
 
 func formatDurationPreset(d time.Duration) string {
@@ -692,12 +776,12 @@ func (e *Engine) AdmitWithOptions(
 		}
 	}
 
-	// Step 4: Model member access (admins exempt; members including reservation holders are checked).
-	if user.Role != config.RoleAdmin && !e.isModelEnabledForMemberLocked(model) {
+	// Step 4: Model access (admins exempt; per-user overrides take precedence over global member toggle).
+	if !e.isModelAllowedForUserLocked(userID, model) {
 		return Decision{
 			HTTPStatus: http.StatusForbidden,
 			Reason:     "model_disabled",
-			Message:    fmt.Sprintf("Model %q is currently disabled for members", model),
+			Message:    fmt.Sprintf("Model %q is not enabled for your account", model),
 		}, nil
 	}
 
@@ -1340,6 +1424,11 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 
 // SetModelMemberEnabled toggles member access for one discovered Model.
 func (e *Engine) SetModelMemberEnabled(model string, enabled bool) error {
+	return e.SetModelMemberEnabledWithOptions(model, enabled, false)
+}
+
+// SetModelMemberEnabledWithOptions toggles member access for one discovered Model and optionally clears per-user overrides.
+func (e *Engine) SetModelMemberEnabledWithOptions(model string, enabled, clearOverrides bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -1349,7 +1438,16 @@ func (e *Engine) SetModelMemberEnabled(model string, enabled bool) error {
 	}
 
 	prev, existed := e.state.ModelMemberEnabled[model]
+	prevRules := slices.Clone(e.state.UserModelAccess)
 	e.state.ModelMemberEnabled[model] = enabled
+	if clearOverrides && len(e.state.UserModelAccess) > 0 {
+		e.state.UserModelAccess = slices.DeleteFunc(
+			slices.Clone(e.state.UserModelAccess),
+			func(r UserModelAccessRule) bool {
+				return r.Model == model
+			},
+		)
+	}
 
 	if err := e.saveStateLocked(); err != nil {
 		if existed {
@@ -1357,6 +1455,7 @@ func (e *Engine) SetModelMemberEnabled(model string, enabled bool) error {
 		} else {
 			delete(e.state.ModelMemberEnabled, model)
 		}
+		e.state.UserModelAccess = prevRules
 
 		return err
 	}
@@ -1366,6 +1465,11 @@ func (e *Engine) SetModelMemberEnabled(model string, enabled bool) error {
 
 // SetAllModelsMemberEnabled sets member access for every currently discovered model at once.
 func (e *Engine) SetAllModelsMemberEnabled(enabled bool) error {
+	return e.SetAllModelsMemberEnabledWithOptions(enabled, false)
+}
+
+// SetAllModelsMemberEnabledWithOptions sets member access for all discovered models and optionally clears overrides.
+func (e *Engine) SetAllModelsMemberEnabledWithOptions(enabled, clearOverrides bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -1374,12 +1478,78 @@ func (e *Engine) SetAllModelsMemberEnabled(enabled bool) error {
 	}
 
 	prev := maps.Clone(e.state.ModelMemberEnabled)
+	prevRules := slices.Clone(e.state.UserModelAccess)
+	discovered := make(map[string]struct{}, len(e.discoveredModels))
 	for _, m := range e.discoveredModels {
 		e.state.ModelMemberEnabled[m] = enabled
+		discovered[m] = struct{}{}
+	}
+	if clearOverrides && len(e.state.UserModelAccess) > 0 {
+		e.state.UserModelAccess = slices.DeleteFunc(
+			slices.Clone(e.state.UserModelAccess),
+			func(r UserModelAccessRule) bool {
+				_, ok := discovered[r.Model]
+				return ok
+			},
+		)
 	}
 
 	if err := e.saveStateLocked(); err != nil {
 		e.state.ModelMemberEnabled = prev
+		e.state.UserModelAccess = prevRules
+
+		return err
+	}
+
+	return nil
+}
+
+// SetUserModelAccessBatch atomically applies one or more per-user per-model allow/deny/inherit rules.
+func (e *Engine) SetUserModelAccessBatch(rules []UserModelAccessRule) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(rules) == 0 {
+		return nil
+	}
+
+	merged := make(map[userModelKey]ModelAccess, len(e.state.UserModelAccess)+len(rules))
+	for _, r := range e.state.UserModelAccess {
+		merged[userModelKey{user: r.User, model: r.Model}] = r.Access
+	}
+
+	for _, r := range rules {
+		user := strings.TrimSpace(r.User)
+		model := strings.TrimSpace(r.Model)
+		if _, ok := e.cfg.Users[user]; !ok {
+			return fmt.Errorf("%w %q", ErrUnknownUser, user)
+		}
+
+		if model == "" {
+			return errors.New("model must not be empty")
+		}
+
+		key := userModelKey{user: user, model: model}
+		switch r.Access {
+		case ModelAccessInherit:
+			delete(merged, key)
+		case ModelAccessAllow, ModelAccessDeny:
+			merged[key] = r.Access
+		default:
+			return fmt.Errorf("invalid model access %q", r.Access)
+		}
+	}
+
+	next := make([]UserModelAccessRule, 0, len(merged))
+	for k, access := range merged {
+		next = append(next, UserModelAccessRule{User: k.user, Model: k.model, Access: access})
+	}
+
+	prevRules := e.state.UserModelAccess
+	e.state.UserModelAccess = normalizeUserModelAccess(next)
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.UserModelAccess = prevRules
 
 		return err
 	}
@@ -1405,10 +1575,20 @@ func (e *Engine) PruneModel(model string) error {
 		return fmt.Errorf("%w %q", ErrUnknownModel, model)
 	}
 
+	prevRules := slices.Clone(e.state.UserModelAccess)
 	delete(e.state.ModelMemberEnabled, model)
+	if len(e.state.UserModelAccess) > 0 {
+		e.state.UserModelAccess = slices.DeleteFunc(
+			slices.Clone(e.state.UserModelAccess),
+			func(r UserModelAccessRule) bool {
+				return r.Model == model
+			},
+		)
+	}
 
 	if err := e.saveStateLocked(); err != nil {
 		e.state.ModelMemberEnabled[model] = prev
+		e.state.UserModelAccess = prevRules
 
 		return err
 	}
@@ -1466,16 +1646,7 @@ func (e *Engine) IsModelAllowedForUser(userID, model string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	u, ok := e.cfg.Users[userID]
-	if !ok {
-		return false
-	}
-
-	if u.Role == config.RoleAdmin {
-		return true
-	}
-
-	return e.isModelEnabledForMemberLocked(model)
+	return e.isModelAllowedForUserLocked(userID, model)
 }
 
 func (e *Engine) earliestAvailableLocked(userID string, now time.Time) int64 {
@@ -1527,6 +1698,7 @@ func (e *Engine) Snapshot() Snapshot {
 		DiscoveredModels:      slices.Clone(e.discoveredModels),
 		StaleModels:           e.staleModelsLocked(),
 		ModelMemberEnabled:    make(map[string]bool, len(e.discoveredModels)),
+		UserModelAccess:       slices.Clone(e.state.UserModelAccess),
 		ModelLastUsed:         maps.Clone(e.modelLastUsed),
 		ActiveRequests:        make(map[ActiveKey]int),
 		ActiveSecondsTotal:    make(map[ActiveKey]float64, len(e.completedSeconds)+len(e.active)),
@@ -1777,7 +1949,7 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 	models := make([]string, 0, len(e.discoveredModels))
 	var modelInfo map[string]ModelInfo
 	for _, m := range e.discoveredModels {
-		if u.Role != config.RoleAdmin && !e.isModelEnabledForMemberLocked(m) {
+		if !e.isModelAllowedForUserLocked(userID, m) {
 			continue
 		}
 

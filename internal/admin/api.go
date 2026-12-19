@@ -561,24 +561,44 @@ func (c controlAPI) SetModelAccess(
 ) (api.SetModelAccessResponseObject, error) {
 	body := req.Body
 	all := body.All != nil && *body.All
+	clearOverrides := body.ClearOverrides != nil && *body.ClearOverrides
 
 	if (body.Model != nil) == all {
 		return nil, badRequest("exactly one of model or all: true must be set")
 	}
 
 	if all {
-		if err := c.s.engine.SetAllModelsMemberEnabled(body.MemberEnabled); err != nil {
+		if err := c.s.engine.SetAllModelsMemberEnabledWithOptions(body.MemberEnabled, clearOverrides); err != nil {
 			return nil, err
 		}
 
 		return api.SetModelAccess204Response{}, nil
 	}
 
-	if err := c.s.engine.SetModelMemberEnabled(*body.Model, body.MemberEnabled); err != nil {
+	if err := c.s.engine.SetModelMemberEnabledWithOptions(*body.Model, body.MemberEnabled, clearOverrides); err != nil {
 		return nil, err
 	}
 
 	return api.SetModelAccess204Response{}, nil
+}
+
+func (c controlAPI) SetUserModelAccess(
+	_ context.Context, req api.SetUserModelAccessRequestObject,
+) (api.SetUserModelAccessResponseObject, error) {
+	rules := make([]policy.UserModelAccessRule, 0, len(req.Body.Rules))
+	for _, r := range req.Body.Rules {
+		rules = append(rules, policy.UserModelAccessRule{
+			User:   r.User,
+			Model:  r.Model,
+			Access: policy.ModelAccess(r.Access),
+		})
+	}
+
+	if err := c.s.engine.SetUserModelAccessBatch(rules); err != nil {
+		return nil, err
+	}
+
+	return api.SetUserModelAccess204Response{}, nil
 }
 
 func (c controlAPI) PruneModel(
@@ -661,11 +681,20 @@ func (s *Server) buildStatus() api.Status {
 			Counted:  snap.CountedActiveInFlight,
 			Max:      snap.MaxConcurrentRequests,
 		},
-		Reservation: apiReservation(snap),
-		Users:       make([]api.User, 0, len(snap.Users)),
-		Models:      make([]api.Model, 0, len(snap.DiscoveredModels)),
-		StaleModels: append([]string{}, snap.StaleModels...),
-		Requests:    make([]api.ActiveRequest, 0, len(snap.ActiveRequestList)),
+		Reservation:     apiReservation(snap),
+		Users:           make([]api.User, 0, len(snap.Users)),
+		Models:          make([]api.Model, 0, len(snap.DiscoveredModels)),
+		UserModelAccess: make([]api.UserModelAccessRule, 0, len(snap.UserModelAccess)),
+		StaleModels:     append([]string{}, snap.StaleModels...),
+		Requests:        make([]api.ActiveRequest, 0, len(snap.ActiveRequestList)),
+	}
+
+	for _, r := range snap.UserModelAccess {
+		st.UserModelAccess = append(st.UserModelAccess, api.UserModelAccessRule{
+			User:   r.User,
+			Model:  r.Model,
+			Access: api.ModelAccess(r.Access),
+		})
 	}
 
 	if s.meta.DashboardURL != "" || s.meta.ProxyURL != "" {

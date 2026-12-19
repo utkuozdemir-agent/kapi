@@ -222,6 +222,23 @@ export interface paths {
         patch: operations["setModelAccess"];
         trace?: never;
     };
+    "/models/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Set per-user per-model access overrides (inherit, allow, or deny). */
+        patch: operations["setUserModelAccess"];
+        trace?: never;
+    };
     "/models/refresh": {
         parameters: {
             query?: never;
@@ -323,11 +340,23 @@ export interface components {
         };
         /** @description A model ID as the upstream lists it, such as `org/model`. */
         ModelID: string;
+        /** @enum {string} */
+        ModelAccess: "inherit" | "allow" | "deny";
+        UserModelAccessRule: {
+            user: components["schemas"]["ID"];
+            model: components["schemas"]["ModelID"];
+            access: components["schemas"]["ModelAccess"];
+        };
+        UserModelAccessRequest: {
+            rules: components["schemas"]["UserModelAccessRule"][];
+        };
         ModelAccessRequest: {
             model?: components["schemas"]["ModelID"];
             /** @description Set to true to apply to every discovered model. */
             all?: boolean;
             member_enabled: boolean;
+            /** @description When true, also remove per-user access overrides for the affected model(s). */
+            clear_overrides?: boolean;
         };
         RefreshModelsResponse: {
             models: string[];
@@ -356,6 +385,8 @@ export interface components {
             reservation: components["schemas"]["Reservation"] | null;
             users: components["schemas"]["User"][];
             models: components["schemas"]["Model"][];
+            /** @description Explicit per-user per-model allow/deny overrides. */
+            user_model_access: components["schemas"]["UserModelAccessRule"][];
             /** @description Models in the stored state that the upstream no longer returns. */
             stale_models: string[];
             requests: components["schemas"]["ActiveRequest"][];
@@ -996,6 +1027,30 @@ export interface operations {
         };
         responses: {
             /** @description Member access is updated. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setUserModelAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserModelAccessRequest"];
+            };
+        };
+        responses: {
+            /** @description Per-user model access rules are updated. */
             204: {
                 headers: {
                     [name: string]: unknown;

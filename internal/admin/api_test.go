@@ -541,3 +541,55 @@ func TestControlAPIBodyTooLarge(t *testing.T) {
 	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), `"request_too_large"`)
 }
+
+func TestControlAPIUserModelAccess(t *testing.T) {
+	f := newAPIFixture(t)
+	f.eng.UpdateDiscoveredModels([]string{"m1", "m2"})
+
+	// Set explicit allow and deny rules.
+	f.do(
+		t,
+		http.MethodPatch,
+		"/api/v1/models/access",
+		`{"rules":[{"user":"bob","model":"m1","access":"allow"},{"user":"bob","model":"m2","access":"deny"}]}`,
+		http.StatusNoContent,
+	)
+
+	var st api.Status
+	require.NoError(t, json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/status", "", http.StatusOK), &st))
+	require.Len(t, st.UserModelAccess, 2)
+	require.True(t, f.eng.IsModelAllowedForUser("bob", "m1"))
+	require.False(t, f.eng.IsModelAllowedForUser("bob", "m2"))
+
+	// Unknown user returns 404.
+	f.do(
+		t,
+		http.MethodPatch,
+		"/api/v1/models/access",
+		`{"rules":[{"user":"nobody","model":"m1","access":"allow"}]}`,
+		http.StatusNotFound,
+	)
+
+	// Invalid access returns 400.
+	f.do(
+		t,
+		http.MethodPatch,
+		"/api/v1/models/access",
+		`{"rules":[{"user":"bob","model":"m1","access":"bogus"}]}`,
+		http.StatusBadRequest,
+	)
+
+	// Global update without clear_overrides preserves bob's override.
+	f.do(t, http.MethodPatch, "/api/v1/models", `{"model":"m1","member_enabled":false}`, http.StatusNoContent)
+	require.True(t, f.eng.IsModelAllowedForUser("bob", "m1"))
+
+	// Global update with clear_overrides removes bob's override.
+	f.do(
+		t,
+		http.MethodPatch,
+		"/api/v1/models",
+		`{"model":"m1","member_enabled":false,"clear_overrides":true}`,
+		http.StatusNoContent,
+	)
+	require.False(t, f.eng.IsModelAllowedForUser("bob", "m1"))
+}

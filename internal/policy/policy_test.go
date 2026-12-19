@@ -708,3 +708,74 @@ func TestAdminPauseAndPerUserAutoReserve(t *testing.T) {
 		}
 	}
 }
+
+func TestUserModelAccessPrecedenceAndPersistence(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	statePath := filepath.Join(t.TempDir(), "state.yaml")
+
+	cfg := testConfig()
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessDeny
+	eng, err := policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+
+	eng.UpdateDiscoveredModels([]string{"m_open", "m_closed", "m_stale"})
+	require.NoError(t, eng.SetModelMemberEnabled("m_open", true))
+	require.NoError(t, eng.SetModelMemberEnabled("m_closed", false))
+
+	// Override: allow bob on m_closed, deny bob on m_open, and try to deny admin (admin remains exempt).
+	err = eng.SetUserModelAccessBatch([]policy.UserModelAccessRule{
+		{User: "bob", Model: "m_closed", Access: policy.ModelAccessAllow},
+		{User: "bob", Model: "m_open", Access: policy.ModelAccessDeny},
+		{User: "bob", Model: "m_stale", Access: policy.ModelAccessAllow},
+		{User: "alice", Model: "m_closed", Access: policy.ModelAccessDeny},
+	})
+	require.NoError(t, err)
+
+	// Shared evaluation across IsModelAllowedForUser, StatusForUser, and AdmitWithOptions.
+	require.True(t, eng.IsModelAllowedForUser("alice", "m_closed"))
+	require.True(t, eng.IsModelAllowedForUser("bob", "m_closed"))
+	require.False(t, eng.IsModelAllowedForUser("bob", "m_open"))
+	require.True(t, eng.IsModelAllowedForUser("carol", "m_open"))
+	require.False(t, eng.IsModelAllowedForUser("carol", "m_closed"))
+
+	bobStatus := eng.StatusForUser("bob", "bob_cli")
+	require.Contains(t, bobStatus.Models, "m_closed")
+	require.NotContains(t, bobStatus.Models, "m_open")
+
+	dec, lease := eng.Admit("bob", "bob_cli", "m_open", func() {})
+	require.False(t, dec.Allowed)
+	require.Equal(t, "model_disabled", dec.Reason)
+	require.Nil(t, lease)
+
+	dec, lease = eng.Admit("bob", "bob_cli", "m_closed", func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
+
+	// Unknown user in a batch rejects atomically without changing state.
+	err = eng.SetUserModelAccessBatch([]policy.UserModelAccessRule{
+		{User: "carol", Model: "m_closed", Access: policy.ModelAccessAllow},
+		{User: "ghost", Model: "m_closed", Access: policy.ModelAccessAllow},
+	})
+	require.ErrorIs(t, err, policy.ErrUnknownUser)
+	require.False(t, eng.IsModelAllowedForUser("carol", "m_closed"))
+
+	// Pruning a stale model also clears its per-user overrides.
+	eng.UpdateDiscoveredModels([]string{"m_open", "m_closed"})
+	require.NoError(t, eng.PruneModel("m_stale"))
+	for _, r := range eng.Snapshot().UserModelAccess {
+		require.NotEqual(t, "m_stale", r.Model)
+	}
+
+	// Reloading from state.yaml preserves overrides.
+	reloaded, err := policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	reloaded.UpdateDiscoveredModels([]string{"m_open", "m_closed"})
+	require.True(t, reloaded.IsModelAllowedForUser("bob", "m_closed"))
+	require.False(t, reloaded.IsModelAllowedForUser("bob", "m_open"))
+
+	// Global change preserves overrides when clearOverrides is false, clears when true.
+	require.NoError(t, reloaded.SetModelMemberEnabledWithOptions("m_closed", false, false))
+	require.True(t, reloaded.IsModelAllowedForUser("bob", "m_closed"))
+	require.NoError(t, reloaded.SetModelMemberEnabledWithOptions("m_closed", false, true))
+	require.False(t, reloaded.IsModelAllowedForUser("bob", "m_closed"))
+}

@@ -978,3 +978,80 @@ table.data td.right {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* Access matrix */
+.matrix-cell-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 96px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-subtle);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.matrix-cell-btn:hover:not(:disabled) {
+  border-color: var(--muted);
+  background: var(--hover);
+}
+
+.matrix-cell-btn.override-allow {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: rgba(63, 185, 80, 0.45);
+  font-weight: 600;
+}
+
+.matrix-cell-btn.override-deny {
+  color: var(--fail);
+  background: var(--fail-bg);
+  border-color: rgba(248, 81, 73, 0.45);
+  font-weight: 600;
+}
+
+.choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.choice-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.choice-btn:hover:not(:disabled) {
+  border-color: var(--muted);
+  background: var(--hover);
+}
+
+.choice-btn.selected {
+  border-color: var(--info);
+  background: var(--info-bg);
+  color: var(--info);
+  font-weight: 600;
+}
+
+.matrix-col-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

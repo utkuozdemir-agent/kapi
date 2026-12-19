@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 
-import { apiRequest, listActivity, type ActivityEvent, type Status, type User } from '../api'
+import {
+  apiRequest,
+  listActivity,
+  type ActivityEvent,
+  type ModelAccess,
+  type Status,
+  type User,
+} from '../api'
 import { Drawer } from '../components/Drawer'
 import { Popover } from '../components/Popover'
 import { denialReasonLabel, formatAge, formatClockWithRemaining, formatElapsedMs, formatTokens } from '../format'
@@ -176,6 +183,40 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
         })
         onNotify('ok', `Auto-Reserve set to ${value} for ${user.name}`)
       }
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyUser(null)
+    }
+  }
+
+  const setUserModelAccess = async (user: User, modelId: string, access: ModelAccess) => {
+    setBusyUser(user.id)
+    try {
+      await apiRequest('PATCH', '/models/access', {
+        rules: [{ user: user.id, model: modelId, access }],
+      })
+      onNotify('ok', `Updated ${modelId} access for ${user.name}`)
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyUser(null)
+    }
+  }
+
+  const resetUserModelAccess = async (user: User) => {
+    const overrides = status.user_model_access.filter((r) => r.user === user.id)
+    if (overrides.length === 0) {
+      return
+    }
+    setBusyUser(user.id)
+    try {
+      await apiRequest('PATCH', '/models/access', {
+        rules: overrides.map((r) => ({ user: r.user, model: r.model, access: 'inherit' })),
+      })
+      onNotify('ok', `Reset model exceptions for ${user.name}`)
       await onRefresh()
     } catch (err: unknown) {
       onNotify('err', err instanceof Error ? err.message : String(err))
@@ -545,6 +586,75 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
                 </tbody>
               </table>
             </div>
+
+            <div class="toolbar">
+              <h3 class="panel-title">Model Access</h3>
+              {selectedUser.role === 'member' &&
+                status.user_model_access.some((r) => r.user === selectedUser.id) && (
+                  <button
+                    type="button"
+                    class="btn sm"
+                    disabled={busyUser === selectedUser.id}
+                    onClick={() => void resetUserModelAccess(selectedUser)}
+                  >
+                    Reset all
+                  </button>
+                )}
+            </div>
+            {selectedUser.role === 'admin' ? (
+              <div class="cell-sub" style={{ marginBottom: '18px' }}>
+                Admin users can access every model.
+              </div>
+            ) : (
+              <div class="table-wrap" style={{ marginBottom: '18px' }}>
+                <table class="data">
+                  <thead>
+                    <tr>
+                      <th>Model</th>
+                      <th class="right">Access</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {status.models.map((m) => {
+                      const override =
+                        status.user_model_access.find(
+                          (r) => r.user === selectedUser.id && r.model === m.id,
+                        )?.access ?? 'inherit'
+                      const inheritLabel = m.member_enabled
+                        ? 'Inherit (Members)'
+                        : 'Inherit (Admin)'
+                      const fieldId = `user-model-access-${selectedUser.id}-${m.id}`
+                      return (
+                        <tr key={m.id}>
+                          <td class="mono">{m.id}</td>
+                          <td class="right">
+                            <select
+                              id={fieldId}
+                              name={fieldId}
+                              class="select sm"
+                              aria-label={`${selectedUser.name} access for ${m.id}`}
+                              disabled={busyUser === selectedUser.id}
+                              value={override}
+                              onChange={(e) =>
+                                void setUserModelAccess(
+                                  selectedUser,
+                                  m.id,
+                                  (e.currentTarget as HTMLSelectElement).value as ModelAccess,
+                                )
+                              }
+                            >
+                              <option value="inherit">{inheritLabel}</option>
+                              <option value="allow">Allow</option>
+                              <option value="deny">Deny</option>
+                            </select>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             <div class="toolbar">
               <h3 class="panel-title">Recent Activity</h3>
