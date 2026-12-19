@@ -1,0 +1,151 @@
+# Configuration reference
+
+`kapi` reads its declarative configuration once at startup. Runtime switches made in the control UI or the Control API (reservations, pauses, model toggles, Auto-Reserve overrides) are not configuration: they live in the state file, see [State file](#state-file).
+
+Ready-to-use configs for common setups are in [examples/](../examples/):
+
+- [single-host.yaml](../examples/single-host.yaml): one host, callers authenticate with API keys.
+- [secrets.yaml](../examples/secrets.yaml): the keys for it as a second `--config` file.
+- [trusted-header.yaml](../examples/trusted-header.yaml): behind Tailscale Serve, callers need no API key.
+- [helm-values.yaml](../examples/helm-values.yaml): values for the Helm chart in [charts/kapi](../charts/kapi/), with keys from a Kubernetes Secret.
+
+## How configuration is loaded
+
+Four layers are merged in this order, and a later layer wins:
+
+1. Built-in defaults (listed in the tables below).
+2. YAML files given with `--config`, in the order given. The flag is repeatable.
+3. `KAPI_*` environment variables.
+4. CLI flags, only the ones set explicitly.
+
+Maps merge across layers, so one file can declare `clients.bob_default.user` and another can add `clients.bob_default.key`. Lists are replaced as a whole. The merged result must be complete: a client defined only through an environment variable still needs its `user`.
+
+An unknown key stops startup with an error such as `'upstream' has invalid keys: retry_on_staus`, so a typo never goes unnoticed.
+
+Durations are Go duration strings, for example `90s`, `10m` or `1h30m`.
+
+### Environment variables
+
+An environment variable name is the key path in upper case, prefixed with `KAPI_`, with `__` (two underscores) between path segments. A single underscore stays part of the name, which is why user and client IDs may contain underscores:
+
+| Key | Environment variable |
+|---|---|
+| `admin_listen` | `KAPI_ADMIN_LISTEN` |
+| `upstream.api_key` | `KAPI_UPSTREAM__API_KEY` |
+| `policy.auto_reserve_cooldown` | `KAPI_POLICY__AUTO_RESERVE_COOLDOWN` |
+| `clients.bob_default.key` | `KAPI_CLIENTS__BOB_DEFAULT__KEY` |
+
+Lists are comma-separated: `KAPI_UPSTREAM__RETRY_ON_STATUS=507,503`. Keys under `models` are upstream model IDs, which usually contain characters an environment variable name cannot hold, so set them in a file.
+
+The variables Kubernetes injects for a Service named `kapi` or `kapi-*` (such as `KAPI_SERVICE_HOST` or `KAPI_PORT_8080_TCP_ADDR`) are ignored.
+
+### CLI flags
+
+| Flag | Key |
+|---|---|
+| `--config` | none, a YAML file to load (repeatable) |
+| `--proxy-listen` | `proxy_listen` |
+| `--trusted-proxy-listen` | `trusted_proxy_listen` |
+| `--trusted-header` | `trusted_header` |
+| `--admin-listen` | `admin_listen` |
+| `--state-file` | `state_file` |
+
+## Listeners and state
+
+| Key | Default | Meaning |
+|---|---|---|
+| `proxy_listen` | `:8080` | Address of the inference proxy. Callers authenticate with a client `key`, sent as `Authorization: Bearer <key>` or `x-api-key: <key>`. Identity headers are ignored here. |
+| `trusted_proxy_listen` | empty | Address of the optional trusted-header proxy. Callers authenticate by the `trusted_header` an authenticating reverse proxy sets, matched against client `identity`. Set it together with `trusted_header`. Anyone who can reach this address can claim any identity, so bind it to loopback or isolate it with a `NetworkPolicy`. |
+| `trusted_header` | empty | The header carrying the authenticated identity, for example `Tailscale-User-Login` or `Remote-User`. Headers such as `Authorization`, `Cookie` and `x-api-key` are refused. |
+| `admin_listen` | `:9090` | Address of the control UI, the Control API (`/api/v1`), Prometheus `/metrics` and `/healthz`. It has no login, so keep it on a trusted network. |
+| `state_file` | `state.yaml` | Path of the [state file](#state-file). The directory must be writable. |
+
+The three addresses must differ.
+
+## `upstream`
+
+The OpenAI-compatible server `kapi` proxies to.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | Base URL without `/v1`, for example `http://127.0.0.1:8000`. Must be `http` or `https`. |
+| `api_key` | empty | Sent to the upstream as `Authorization: Bearer <api_key>` on every request, including model discovery. Only for upstreams that require a key. |
+| `name` | empty | Display name in the control UI header. |
+| `type` | empty | Display label in the control UI. One of `omlx`, `ollama`, `vllm`, `llamacpp`, `lmstudio`, `sglang`, `generic`. It changes no behavior. |
+| `max_concurrent_requests` | `0` | Most inference requests in flight at once, `0` for no limit. Set it to the upstream's own limit (for example `--max-concurrent-requests` of oMLX) so excess requests get a clean `503` with `Retry-After` instead of piling up in the upstream queue. `/v1/embeddings` is exempt. |
+| `inject_stream_usage` | `true` | Adds `"stream_options": {"include_usage": true}` to streaming `/v1/chat/completions` and `/v1/completions` requests that do not set `stream_options`, so token usage can be counted. The rest of the request body is forwarded untouched. |
+| `strip_model_prefixes` | `[]` | Prefixes removed from the requested `model` before forwarding, for clients that insist on a provider prefix such as `openai/`. The first matching prefix is removed and metrics use the stripped name. |
+| `retry_on_status` | `[507]` | Upstream statuses (400 to 599) that mean memory pressure. When a request holding Auto-Reserve gets one while other users still have requests running, `kapi` waits for those to finish and retries once, within `policy.drain_retry_timeout`. |
+| `header_timeout` | `5m` | Longest wait for the upstream's response headers, which covers model loading and prompt processing. |
+| `stream_write_timeout` | `15m` | Longest time a single write to the caller may take. A caller that stops reading for longer is disconnected and its upstream request cancelled. |
+| `max_body_bytes` | `33554432` (32 MiB) | Largest accepted request body, in bytes. Also caps a non-streaming upstream response. |
+
+## `policy`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `default_member_access` | `deny` | Whether a model the upstream reports is open to `member` users until an admin toggles it in the control UI. `allow` or `deny`. Admins can always use every model. |
+| `auto_reserve_cooldown` | `10m` | How long Auto-Reserve keeps the server after a user's last request finishes. The control UI and Control API can override it per user. |
+| `drain_retry_timeout` | `60s` | Longest wait for other users' requests to finish before the retry described under `upstream.retry_on_status`. |
+| `member_auto_reserve_max_duration` | `1h` | Longest a `member` can hold the server through Auto-Reserve in one stretch, `0` for no limit. Admins are exempt. |
+| `member_auto_reserve_reacquire_cooldown` | `15m` | After a `member`'s Auto-Reserve hits `member_auto_reserve_max_duration`, how long before that member can start a new one, `0` for no wait. |
+| `activity_buffer_size` | `100` | How many recent requests the control UI's activity list keeps in memory, up to `10000`. `0` means the default. |
+
+## `users`
+
+A map from user ID to user. IDs are lowercase letters and digits, with single underscores between words (`alice`, `team_bot`). At least one user is required.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | Display name, unique across users. |
+| `role` | required | `admin` or `member`. Admins can use every model and are exempt from the member Auto-Reserve limits. Members see only the models enabled for them. |
+| `auto_reserve` | `false` | Turns Auto-Reserve on for this user: while their requests run, and for `policy.auto_reserve_cooldown` after, other users are refused. The control UI and Control API can switch it at runtime. |
+
+## `clients`
+
+A map from client ID to client. A client is one way a user calls `kapi`, for example a coding agent or a chat UI, and gets its own key so it can be told apart in metrics and revoked alone. IDs follow the same rule as user IDs. At least one client is required.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `user` | required | The ID of the user this client belongs to. |
+| `key` | empty | API key for `proxy_listen`. Unique across clients. Keep it out of the main file, see the [examples](../examples/). |
+| `identity` | empty | Value of `trusted_header` that identifies this client on `trusted_proxy_listen`, compared case-insensitively. Unique across clients. |
+| `auto_reserve` | `false` | Turns Auto-Reserve on for the client's user, triggered by this client only. Once any client of a user sets it, the user's other clients no longer trigger Auto-Reserve, which keeps a chat UI's background requests from claiming the server. |
+
+A client needs a `key`, an `identity`, or both. A client with only an `identity` requires `trusted_proxy_listen`.
+
+## `models`
+
+Optional display metadata for the control UI, keyed by model ID exactly as the upstream reports it in `/v1/models`. It does not decide which models exist or who may use them.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | empty | Link for the model's name. Without it, an ID shaped like `org/name` links to Hugging Face, and other IDs use `ui.model_url_template`. |
+| `tags` | `[]` | Short labels shown next to the model, at most 6 of at most 24 characters each. |
+| `scores.overall` | none | Score from 0 to 100. The tooltip also shows the model's rank among the scored models. |
+| `scores.coding` | none | Score from 0 to 100. |
+| `scores.general` | none | Score from 0 to 100. |
+| `scores.source` | empty | Where the scores come from, at most 60 characters, shown in the tooltip. |
+
+```yaml
+models:
+  qwen3-coder-30b:
+    url: https://example.com/models/qwen3-coder
+    tags: [coding, fast]
+    scores:
+      overall: 72
+      coding: 81
+      source: Example leaderboard, May 2026
+```
+
+## `ui`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dashboard_url` | empty | Adds a Grafana button to the control UI header. |
+| `proxy_url` | empty | Adds a button that copies this proxy base URL, for handing to users. |
+| `model_url_template` | empty | Link for models without their own `url`. `{id}` (or `{{.ID}}`) is replaced by the URL-escaped model ID, for example `https://ollama.com/library/{id}`. |
+
+## State file
+
+The state file holds what changes at runtime: the manual Reservation, maintenance mode, user Pauses, per-model member toggles, and Auto-Reserve overrides. `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.

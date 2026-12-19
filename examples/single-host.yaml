@@ -1,0 +1,45 @@
+# One host, callers authenticate with API keys.
+#
+# Keys stay out of this file. Supply them through KAPI_* environment variables:
+#
+#   export KAPI_CLIENTS__ALICE_CLI__KEY="..."
+#   export KAPI_CLIENTS__ALICE_WEBUI__KEY="..."
+#   export KAPI_CLIENTS__BOB_DEFAULT__KEY="..."
+#   kapi --config single-host.yaml
+#
+# or through a second file, see secrets.yaml:
+#
+#   kapi --config single-host.yaml --config secrets.yaml
+
+proxy_listen: ":8080"
+admin_listen: "127.0.0.1:9090" # the control UI and API have no login, keep them local
+state_file: /var/lib/kapi/state.yaml
+
+upstream:
+  name: Workstation
+  type: ollama
+  url: http://127.0.0.1:11434
+  max_concurrent_requests: 4
+
+policy:
+  default_member_access: deny # new models stay hidden from members until enabled in the UI
+
+users:
+  alice:
+    name: Alice
+    role: admin
+  bob:
+    name: Bob
+    role: member
+
+clients:
+  alice_cli:
+    user: alice
+    auto_reserve: true # a coding agent claims the server while it works
+  alice_webui:
+    user: alice # a chat UI, its background requests do not claim the server
+  bob_default:
+    user: bob
+
+ui:
+  proxy_url: http://ai.example.com:8080/v1

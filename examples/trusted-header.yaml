@@ -1,0 +1,34 @@
+# Behind Tailscale Serve: tailnet members call kapi without an API key.
+#
+#   tailscale serve --bg --https=443 http://127.0.0.1:8081
+#   kapi --config trusted-header.yaml
+#
+# Tailscale Serve sets Tailscale-User-Login on every request it forwards. The trusted-header
+# listener believes that header, so it must be reachable only through Tailscale Serve: bind it
+# to loopback here, or restrict it with a NetworkPolicy in Kubernetes.
+
+proxy_listen: ":8080" # API-key callers, for example scripts outside the tailnet
+trusted_proxy_listen: "127.0.0.1:8081"
+trusted_header: Tailscale-User-Login
+admin_listen: "127.0.0.1:9090"
+
+upstream:
+  type: omlx
+  url: http://127.0.0.1:8000
+
+users:
+  alice:
+    name: Alice
+    role: admin
+    auto_reserve: true # every request of Alice claims the server, from any of her clients
+  bob:
+    name: Bob
+    role: member
+
+clients:
+  alice_tailnet:
+    user: alice
+    identity: alice@example.com # matched case-insensitively against Tailscale-User-Login
+  bob_tailnet:
+    user: bob
+    identity: bob@example.com

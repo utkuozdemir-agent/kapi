@@ -1,0 +1,47 @@
+# Values for the Helm chart in charts/kapi.
+#
+# The chart renders `config` into a ConfigMap. Keys come from a Secret through envFrom:
+#
+#   kubectl create secret generic kapi-keys \
+#     --from-literal=KAPI_CLIENTS__ALICE_CLI__KEY=... \
+#     --from-literal=KAPI_CLIENTS__BOB_DEFAULT__KEY=...
+#   helm install kapi ./charts/kapi -f helm-values.yaml
+
+envFrom:
+  - secretRef:
+      name: kapi-keys
+
+config:
+  proxy_listen: ":8080"
+  admin_listen: ":9090"
+  state_file: /data/state.yaml # on the chart's PersistentVolumeClaim
+  upstream:
+    name: GPU box
+    type: vllm
+    url: http://vllm.ai.svc.cluster.local:8000
+    max_concurrent_requests: 8
+  users:
+    alice:
+      name: Alice
+      role: admin
+    bob:
+      name: Bob
+      role: member
+  clients:
+    alice_cli:
+      user: alice
+      auto_reserve: true
+    bob_default:
+      user: bob
+  ui:
+    dashboard_url: https://grafana.example.com/d/kapi
+    proxy_url: https://ai.example.com/v1
+
+ingress:
+  proxy:
+    enabled: true
+    hosts:
+      - ai.example.com
+
+serviceMonitor:
+  enabled: true
