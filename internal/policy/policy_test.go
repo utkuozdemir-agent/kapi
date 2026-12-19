@@ -489,27 +489,28 @@ func TestLegacyStateMigrationAndMaintenancePersistence(t *testing.T) {
 	}
 }
 
-func TestConfigurableActivityBufferSize(t *testing.T) {
+func TestRecordSessionStats(t *testing.T) {
 	now := time.Date(2026, 12, 14, 15, 30, 0, 0, time.UTC)
 	cfg := testConfig()
-	cfg.Policy.ActivityBufferSize = 5
 
 	eng, err := policy.New(cfg, "", func() time.Time { return now })
 	require.NoError(t, err)
 
-	for i := range 8 {
-		eng.RecordActivity(policy.ActivityEvent{
-			At:       now.Add(time.Duration(i) * time.Second),
-			UserID:   "alice",
-			UserName: "Alice",
-			ClientID: "alice_cli",
-			Model:    "m1",
-			Status:   http.StatusOK,
-		})
-	}
+	eng.RecordSessionStats("alice", "m1", now, false, 150)
+	eng.RecordSessionStats("alice", "m1", now.Add(time.Second), true, 0)
 
 	snap := eng.Snapshot()
-	require.Len(t, snap.RecentActivity, 5)
+	require.Equal(t, now, snap.ModelLastUsed["m1"])
+	var found bool
+	for _, u := range snap.Users {
+		if u.ID == "alice" {
+			found = true
+			require.Equal(t, int64(1), u.SessionRequests)
+			require.Equal(t, int64(150), u.SessionTokens)
+			require.Equal(t, now.Add(time.Second), u.LastActive)
+		}
+	}
+	require.True(t, found)
 }
 
 func TestStatusForUserIncludesModelInfoForAllowedModelsOnly(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/metrics"
@@ -63,12 +64,13 @@ func newTestStack(t *testing.T, upstreamURL, stateFile string) *testStack {
 	col := metrics.New(engine, reg)
 	logger := slog.New(slog.DiscardHandler)
 
-	proxySrv, err := proxy.New(cfg, engine, col, logger)
+	actStore := activity.NewStore(cfg.Policy.ActivityBufferSize, time.Now)
+	proxySrv, err := proxy.New(cfg, engine, col, actStore, logger)
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
 	}
 
-	adminSrv, err := admin.New(engine, proxySrv, reg, logger)
+	adminSrv, err := admin.New(engine, proxySrv, reg, actStore, logger)
 	if err != nil {
 		t.Fatalf("admin.New: %v", err)
 	}
@@ -460,11 +462,11 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	}
 	reg := prometheus.NewRegistry()
 	col := metrics.New(eng, reg)
-	proxySrv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	proxySrv, err := proxy.New(cfg, eng, col, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
 	}
-	adminSrv, err := admin.New(eng, proxySrv, reg, slog.New(slog.DiscardHandler))
+	adminSrv, err := admin.New(eng, proxySrv, reg, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("admin.New: %v", err)
 	}
@@ -612,11 +614,11 @@ func TestEndToEndMaintenanceDrain(t *testing.T) {
 	}
 	reg := prometheus.NewRegistry()
 	col := metrics.New(eng, reg)
-	proxySrv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	proxySrv, err := proxy.New(cfg, eng, col, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
 	}
-	adminSrv, err := admin.New(eng, proxySrv, reg, slog.New(slog.DiscardHandler))
+	adminSrv, err := admin.New(eng, proxySrv, reg, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("admin.New: %v", err)
 	}

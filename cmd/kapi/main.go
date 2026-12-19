@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/metrics"
@@ -77,16 +78,18 @@ func run() error {
 		return err
 	}
 
+	actStore := activity.NewStore(cfg.Policy.ActivityBufferSize, time.Now)
+
 	reg := prometheus.NewRegistry()
 	col := metrics.New(engine, reg)
 
-	proxySrv, err := proxy.New(cfg, engine, col, logger)
+	proxySrv, err := proxy.New(cfg, engine, col, actStore, logger)
 	if err != nil {
 		return err
 	}
 
 	ver := buildVersion()
-	adminSrv, err := admin.New(engine, proxySrv, reg, logger)
+	adminSrv, err := admin.New(engine, proxySrv, reg, actStore, logger)
 	if err != nil {
 		return err
 	}

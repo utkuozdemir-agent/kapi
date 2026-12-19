@@ -41,8 +41,6 @@ const (
 	ReservationAutoReserve ReservationState = 1
 	ReservationManual      ReservationState = 2
 
-	maxActivityEvents = 100
-
 	minRetryAfterSecs = 3
 	maxRetryAfterSecs = 15
 )
@@ -173,22 +171,6 @@ type ClientSummary struct {
 	AutoReserve bool
 }
 
-// ActivityEvent is one bounded in-memory request or denial entry for the admin UI.
-type ActivityEvent struct {
-	At           time.Time
-	UserID       string
-	UserName     string
-	ClientID     string
-	Model        string
-	Endpoint     string
-	Status       int
-	Denied       bool
-	Reason       string
-	Duration     time.Duration
-	InputTokens  int64
-	OutputTokens int64
-}
-
 // UpstreamHealth summarizes the latest upstream /v1/models check.
 type UpstreamHealth struct {
 	Healthy    bool
@@ -268,7 +250,6 @@ type Snapshot struct {
 	TotalActiveInFlight       int
 	CountedActiveInFlight     int
 	MaxConcurrentRequests     int
-	RecentActivity            []ActivityEvent
 	Upstream                  UpstreamHealth
 }
 
@@ -288,8 +269,6 @@ type Engine struct {
 	completedSeconds        map[ActiveKey]float64
 	drainCh                 chan struct{}
 
-	activity        []ActivityEvent
-	activityCap     int
 	userLastActive  map[string]time.Time
 	userSessionReqs map[string]int64
 	userSessionToks map[string]int64
@@ -303,16 +282,10 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		now = time.Now
 	}
 
-	activityCap := cfg.Policy.ActivityBufferSize
-	if activityCap <= 0 {
-		activityCap = maxActivityEvents
-	}
-
 	e := &Engine{
 		cfg:                     cfg,
 		stateFile:               stateFile,
 		now:                     now,
-		activityCap:             activityCap,
 		memberAutoCooldownUntil: make(map[string]time.Time),
 		active:                  make(map[uint64]*activeReq),
 		completedSeconds:        make(map[ActiveKey]float64),
@@ -997,33 +970,25 @@ func (e *Engine) CancelRequest(reqID uint64) bool {
 	return true
 }
 
-// RecordActivity appends one completed or denied inference event to the in-memory ring buffer
-// and updates per-user and per-model session summaries.
-func (e *Engine) RecordActivity(ev ActivityEvent) {
+// RecordSessionStats updates per-user and per-model session summaries for one completed or denied request.
+func (e *Engine) RecordSessionStats(userID, model string, at time.Time, denied bool, tokens int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if ev.At.IsZero() {
-		ev.At = e.now()
+	if at.IsZero() {
+		at = e.now()
 	}
 
-	if len(e.activity) >= e.activityCap {
-		copy(e.activity, e.activity[1:])
-		e.activity[len(e.activity)-1] = ev
-	} else {
-		e.activity = append(e.activity, ev)
-	}
-
-	if ev.UserID != "" {
-		e.userLastActive[ev.UserID] = ev.At
-		if !ev.Denied {
-			e.userSessionReqs[ev.UserID]++
-			e.userSessionToks[ev.UserID] += ev.InputTokens + ev.OutputTokens
+	if userID != "" {
+		e.userLastActive[userID] = at
+		if !denied {
+			e.userSessionReqs[userID]++
+			e.userSessionToks[userID] += tokens
 		}
 	}
 
-	if !ev.Denied && ev.Model != "" {
-		e.modelLastUsed[ev.Model] = ev.At
+	if !denied && model != "" {
+		e.modelLastUsed[model] = at
 	}
 }
 
@@ -1568,7 +1533,6 @@ func (e *Engine) Snapshot() Snapshot {
 		TotalActiveInFlight:   len(e.active),
 		CountedActiveInFlight: e.countedActiveLocked(),
 		MaxConcurrentRequests: e.cfg.Upstream.MaxConcurrentRequests,
-		RecentActivity:        e.recentActivityNewestFirstLocked(),
 		Upstream:              e.upstream,
 	}
 
@@ -1600,19 +1564,6 @@ func (e *Engine) staleModelsLocked() []string {
 	slices.Sort(stale)
 
 	return stale
-}
-
-func (e *Engine) recentActivityNewestFirstLocked() []ActivityEvent {
-	if len(e.activity) == 0 {
-		return nil
-	}
-
-	out := make([]ActivityEvent, len(e.activity))
-	for i := range e.activity {
-		out[i] = e.activity[len(e.activity)-1-i]
-	}
-
-	return out
 }
 
 func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]map[string]struct{} {

@@ -15,6 +15,7 @@ import (
 	middleware "github.com/oapi-codegen/nethttp-middleware"
 
 	"github.com/utkuozdemir/kapi/api"
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
@@ -505,6 +506,11 @@ func (s *Server) buildStatus(denied *bool, limit int) api.Status {
 		ver = "dev"
 	}
 
+	var recent []activity.Record
+	if s.activity != nil {
+		recent = s.activity.Recent()
+	}
+
 	st := api.Status{
 		Version: ver,
 		Now:     snap.Now,
@@ -528,7 +534,7 @@ func (s *Server) buildStatus(denied *bool, limit int) api.Status {
 		Models:      make([]api.Model, 0, len(snap.DiscoveredModels)),
 		StaleModels: append([]string{}, snap.StaleModels...),
 		Requests:    make([]api.ActiveRequest, 0, len(snap.ActiveRequestList)),
-		Activity:    apiActivity(snap.RecentActivity, denied, limit),
+		Activity:    apiActivity(recent, denied, limit),
 	}
 
 	for _, u := range snap.Users {
@@ -655,7 +661,7 @@ func apiAccess(state policy.AccessState) api.UserAccess {
 	return api.Allowed
 }
 
-func apiActivity(events []policy.ActivityEvent, denied *bool, limit int) api.Activity {
+func apiActivity(events []activity.Record, denied *bool, limit int) api.Activity {
 	out := api.Activity{Total: len(events), Events: make([]api.ActivityEvent, 0, min(len(events), limit))}
 
 	for _, ev := range events {

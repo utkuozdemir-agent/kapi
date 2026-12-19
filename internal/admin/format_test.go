@@ -32,7 +32,7 @@ func TestReservationBannerFormatting(t *testing.T) {
 		t.Fatalf("policy.New: %v", err)
 	}
 
-	srv, err := admin.New(eng, nil, nil, nil)
+	srv, err := admin.New(eng, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("admin.New: %v", err)
 	}

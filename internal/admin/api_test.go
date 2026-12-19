@@ -13,16 +13,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/utkuozdemir/kapi/api"
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
 type apiFixture struct {
-	eng  *policy.Engine
-	h    http.Handler
-	logs *bytes.Buffer
-	now  time.Time
+	eng      *policy.Engine
+	activity *activity.Store
+	h        http.Handler
+	logs     *bytes.Buffer
+	now      time.Time
 }
 
 func newAPIFixture(t *testing.T) *apiFixture {
@@ -46,11 +48,13 @@ func newAPIFixture(t *testing.T) *apiFixture {
 
 	eng.UpdateDiscoveredModels([]string{"m1", "org/m2"})
 
-	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1", "org/m2"}}, nil,
+	actStore := activity.NewStore(100, func() time.Time { return f.now })
+	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1", "org/m2"}}, nil, actStore,
 		slog.New(slog.NewTextHandler(f.logs, nil)))
 	require.NoError(t, err)
 
 	f.eng = eng
+	f.activity = actStore
 	f.h = srv.Handler()
 
 	return f
@@ -355,13 +359,13 @@ func TestAPIActivity(t *testing.T) {
 
 	f := newAPIFixture(t)
 
-	f.eng.RecordActivity(
-		policy.ActivityEvent{UserID: "bob", Model: "m1", Status: 200, Duration: 1234567 * time.Microsecond},
+	f.activity.Record(
+		activity.Record{UserID: "bob", Model: "m1", Status: 200, Duration: 1234567 * time.Microsecond},
 	)
-	f.eng.RecordActivity(
-		policy.ActivityEvent{UserID: "bob", Model: "m1", Status: 503, Denied: true, Reason: "reservation"},
+	f.activity.Record(
+		activity.Record{UserID: "bob", Model: "m1", Status: 503, Denied: true, Reason: "reservation"},
 	)
-	f.eng.RecordActivity(policy.ActivityEvent{UserID: "alice", Model: "m1", Status: 200})
+	f.activity.Record(activity.Record{UserID: "alice", Model: "m1", Status: 200})
 
 	var st api.Status
 	require.NoError(t, json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/status?denied=true", "", http.StatusOK), &st))

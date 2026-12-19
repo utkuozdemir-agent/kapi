@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/metrics"
 	"github.com/utkuozdemir/kapi/internal/policy"
@@ -46,6 +47,7 @@ type Server struct {
 	httpClient    *http.Client
 	engine        *policy.Engine
 	metrics       *metrics.Collector
+	activity      *activity.Store
 	logger        *slog.Logger
 	clients       []clientEntry
 	trustedHeader string
@@ -57,6 +59,7 @@ func New(
 	cfg config.Config,
 	engine *policy.Engine,
 	col *metrics.Collector,
+	store *activity.Store,
 	logger *slog.Logger,
 ) (*Server, error) {
 	u, err := url.Parse(strings.TrimRight(cfg.Upstream.URL, "/"))
@@ -109,6 +112,7 @@ func New(
 		},
 		engine:        engine,
 		metrics:       col,
+		activity:      store,
 		logger:        logger,
 		clients:       entries,
 		trustedHeader: trustedHeader,
@@ -140,7 +144,7 @@ func (w *statusTrackWriter) Unwrap() http.ResponseWriter {
 // Handler returns the HTTP handler for --proxy-listen with panic recovery.
 func (s *Server) Handler() http.Handler {
 	return s.wrapPanicRecovery(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.serveHTTP(w, r, s.authenticateKeyRequest)
+		s.serveHTTP(w, r, activity.ListenerProxy, s.authenticateKeyRequest)
 	}))
 }
 
@@ -149,7 +153,7 @@ func (s *Server) Handler() http.Handler {
 // API keys), blocks cross-origin browser requests, and recovers panics.
 func (s *Server) TrustedHeaderHandler() http.Handler {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.serveHTTP(w, r, s.authenticateHeaderRequest)
+		s.serveHTTP(w, r, activity.ListenerTrustedProxy, s.authenticateHeaderRequest)
 	})
 
 	cop := http.NewCrossOriginProtection()
@@ -194,7 +198,7 @@ func (s *Server) wrapPanicRecovery(next http.Handler) http.Handler {
 
 type authFunc func(w http.ResponseWriter, r *http.Request) (clientEntry, bool)
 
-func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, auth authFunc) {
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, listener activity.Listener, auth authFunc) {
 	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
@@ -236,7 +240,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, auth authFunc
 		return
 	}
 
-	s.handleInference(w, r, cl, usage.Endpoint(canonicalPath))
+	s.handleInference(w, r, cl, listener, usage.Endpoint(canonicalPath))
 }
 
 func (s *Server) handleSelfStatus(w http.ResponseWriter, cl clientEntry) {
@@ -512,10 +516,41 @@ func (s *Server) filterModelsForUser(userID string, body []byte) []byte {
 	return out
 }
 
+func (s *Server) upstreamName() string {
+	if s.cfg.Upstream.Name != "" {
+		return s.cfg.Upstream.Name
+	}
+
+	return "default"
+}
+
+func (s *Server) recordRequest(rec activity.Record) {
+	if rec.Upstream == "" {
+		rec.Upstream = s.upstreamName()
+	}
+
+	if rec.Kind == "" {
+		rec.Kind = activity.KindForEndpoint(usage.Endpoint(rec.Endpoint))
+	}
+
+	if s.activity != nil {
+		rec = s.activity.Record(rec)
+	}
+
+	if s.engine != nil {
+		s.engine.RecordSessionStats(rec.UserID, rec.Model, rec.At, rec.Denied, rec.InputTokens+rec.OutputTokens)
+	}
+
+	if s.metrics != nil {
+		s.metrics.Record(rec)
+	}
+}
+
 func (s *Server) handleInference(
 	w http.ResponseWriter,
 	r *http.Request,
 	cl clientEntry,
+	listener activity.Listener,
 	endpoint usage.Endpoint,
 ) {
 	startedAt := time.Now()
@@ -586,7 +621,18 @@ func (s *Server) handleInference(
 	deadline := time.Now().Add(s.cfg.Policy.DrainRetryTimeout)
 
 	for attempt := range 2 {
-		retry := s.runInferenceAttempt(w, r, cl, endpoint, meta.Model, forwardBody, startedAt, deadline, attempt == 0)
+		retry := s.runInferenceAttempt(
+			w,
+			r,
+			cl,
+			listener,
+			endpoint,
+			meta.Model,
+			forwardBody,
+			startedAt,
+			deadline,
+			attempt == 0,
+		)
 		if !retry {
 			return
 		}
@@ -597,6 +643,7 @@ func (s *Server) runInferenceAttempt(
 	w http.ResponseWriter,
 	r *http.Request,
 	cl clientEntry,
+	listener activity.Listener,
 	endpoint usage.Endpoint,
 	model string,
 	forwardBody []byte,
@@ -615,8 +662,8 @@ func (s *Server) runInferenceAttempt(
 		policy.AdmitOptions{ExemptConcurrency: endpoint == usage.EndpointEmbeddings},
 	)
 	if !dec.Allowed {
-		s.metrics.RecordDenied(cl.userName, cl.id, model, dec.Reason)
-		s.engine.RecordActivity(policy.ActivityEvent{
+		s.recordRequest(activity.Record{
+			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
 			ClientID: cl.id,
@@ -652,7 +699,7 @@ func (s *Server) runInferenceAttempt(
 
 	resp, upErr := s.doUpstream(reqCtx, r, endpoint, forwardBody)
 	if upErr != nil {
-		s.handleUpstreamError(w, r, cl, endpoint, model, startedAt, upErr)
+		s.handleUpstreamError(w, r, cl, listener, endpoint, model, startedAt, upErr)
 
 		return false
 	}
@@ -666,10 +713,21 @@ func (s *Server) runInferenceAttempt(
 		_ = resp.Body.Close()
 		lease.Release()
 
-		return s.waitForDrainRetry(w, r, cl, endpoint, model, startedAt, deadline)
+		return s.waitForDrainRetry(w, r, cl, listener, endpoint, model, startedAt, deadline)
 	}
 
-	s.relayResponse(w, r, resp, cl, endpoint, model, startedAt, dec.ConcurrencyLimit, dec.ConcurrencyAvailable)
+	s.relayResponse(
+		w,
+		r,
+		resp,
+		cl,
+		listener,
+		endpoint,
+		model,
+		startedAt,
+		dec.ConcurrencyLimit,
+		dec.ConcurrencyAvailable,
+	)
 
 	return false
 }
@@ -678,6 +736,7 @@ func (s *Server) handleUpstreamError(
 	w http.ResponseWriter,
 	r *http.Request,
 	cl clientEntry,
+	listener activity.Listener,
 	endpoint usage.Endpoint,
 	model string,
 	startedAt time.Time,
@@ -698,18 +757,8 @@ func (s *Server) handleUpstreamError(
 	}
 
 	dur := time.Since(startedAt)
-	s.metrics.RecordRequest(
-		cl.userName,
-		cl.id,
-		model,
-		string(endpoint),
-		status,
-		dur.Seconds(),
-		0,
-		false,
-		usage.Summary{},
-	)
-	s.engine.RecordActivity(policy.ActivityEvent{
+	s.recordRequest(activity.Record{
+		Listener: listener,
 		UserID:   cl.userID,
 		UserName: cl.userName,
 		ClientID: cl.id,
@@ -728,6 +777,7 @@ func (s *Server) waitForDrainRetry(
 	w http.ResponseWriter,
 	r *http.Request,
 	cl clientEntry,
+	listener activity.Listener,
 	endpoint usage.Endpoint,
 	model string,
 	startedAt time.Time,
@@ -740,18 +790,8 @@ func (s *Server) waitForDrainRetry(
 		}
 
 		dur := time.Since(startedAt)
-		s.metrics.RecordRequest(
-			cl.userName,
-			cl.id,
-			model,
-			string(endpoint),
-			status,
-			dur.Seconds(),
-			0,
-			false,
-			usage.Summary{},
-		)
-		s.engine.RecordActivity(policy.ActivityEvent{
+		s.recordRequest(activity.Record{
+			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
 			ClientID: cl.id,
@@ -777,18 +817,8 @@ func (s *Server) waitForDrainRetry(
 	select {
 	case <-r.Context().Done():
 		dur := time.Since(startedAt)
-		s.metrics.RecordRequest(
-			cl.userName,
-			cl.id,
-			model,
-			string(endpoint),
-			499,
-			dur.Seconds(),
-			0,
-			false,
-			usage.Summary{},
-		)
-		s.engine.RecordActivity(policy.ActivityEvent{
+		s.recordRequest(activity.Record{
+			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
 			ClientID: cl.id,
@@ -850,6 +880,7 @@ func (s *Server) relayResponse(
 	r *http.Request,
 	resp *http.Response,
 	cl clientEntry,
+	listener activity.Listener,
 	endpoint usage.Endpoint,
 	model string,
 	startedAt time.Time,
@@ -865,7 +896,7 @@ func (s *Server) relayResponse(
 		copyHeaders(w.Header(), resp.Header)
 		writeRateLimitHeaders(w, concLimit, concAvail)
 		w.WriteHeader(resp.StatusCode)
-		s.relaySSE(w, r, resp, cl, endpoint, model, startedAt)
+		s.relaySSE(w, r, resp, cl, listener, endpoint, model, startedAt)
 
 		return
 	}
@@ -880,18 +911,8 @@ func (s *Server) relayResponse(
 			"error", readErr,
 		)
 		dur := time.Since(startedAt)
-		s.metrics.RecordRequest(
-			cl.userName,
-			cl.id,
-			model,
-			string(endpoint),
-			http.StatusBadGateway,
-			dur.Seconds(),
-			0,
-			false,
-			usage.Summary{},
-		)
-		s.engine.RecordActivity(policy.ActivityEvent{
+		s.recordRequest(activity.Record{
+			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
 			ClientID: cl.id,
@@ -915,18 +936,8 @@ func (s *Server) relayResponse(
 			"limit", s.cfg.Upstream.MaxBodyBytes,
 		)
 		dur := time.Since(startedAt)
-		s.metrics.RecordRequest(
-			cl.userName,
-			cl.id,
-			model,
-			string(endpoint),
-			http.StatusBadGateway,
-			dur.Seconds(),
-			0,
-			false,
-			usage.Summary{},
-		)
-		s.engine.RecordActivity(policy.ActivityEvent{
+		s.recordRequest(activity.Record{
+			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
 			ClientID: cl.id,
@@ -950,17 +961,19 @@ func (s *Server) relayResponse(
 	sum := usage.ParseJSONUsage(endpoint, respBody)
 	dur := time.Since(startedAt)
 	durSec := dur.Seconds()
-	s.metrics.RecordRequest(cl.userName, cl.id, model, string(endpoint), resp.StatusCode, durSec, 0, false, sum)
-	s.engine.RecordActivity(policy.ActivityEvent{
-		UserID:       cl.userID,
-		UserName:     cl.userName,
-		ClientID:     cl.id,
-		Model:        model,
-		Endpoint:     string(endpoint),
-		Status:       resp.StatusCode,
-		Duration:     dur,
-		InputTokens:  sum.InputTokens,
-		OutputTokens: sum.OutputTokens,
+	s.recordRequest(activity.Record{
+		Listener:        listener,
+		UserID:          cl.userID,
+		UserName:        cl.userName,
+		ClientID:        cl.id,
+		Model:           model,
+		Endpoint:        string(endpoint),
+		Status:          resp.StatusCode,
+		Duration:        dur,
+		HasUsage:        sum.HasUsage,
+		InputTokens:     sum.InputTokens,
+		CacheReadTokens: sum.CacheReadTokens,
+		OutputTokens:    sum.OutputTokens,
 	})
 	if resp.StatusCode >= http.StatusInternalServerError {
 		snippet := string(respBody)
@@ -1078,6 +1091,7 @@ func (s *Server) relaySSE(
 	r *http.Request,
 	resp *http.Response,
 	cl clientEntry,
+	listener activity.Listener,
 	endpoint usage.Endpoint,
 	model string,
 	startedAt time.Time,
@@ -1120,36 +1134,32 @@ func (s *Server) relaySSE(
 	}
 
 	sum := obs.Finish()
-	var ttftSec float64
+	var ttft time.Duration
 	if !sum.FirstTokenAt.IsZero() && sum.FirstTokenAt.After(startedAt) {
-		ttftSec = sum.FirstTokenAt.Sub(startedAt).Seconds()
+		ttft = sum.FirstTokenAt.Sub(startedAt)
 	}
+	ttftSec := ttft.Seconds()
 
 	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, sum.StreamError)
 	dur := time.Since(startedAt)
 	durSec := dur.Seconds()
-	s.metrics.RecordRequest(
-		cl.userName,
-		cl.id,
-		model,
-		string(endpoint),
-		status,
-		durSec,
-		ttftSec,
-		true,
-		sum,
-	)
-	s.engine.RecordActivity(policy.ActivityEvent{
-		UserID:       cl.userID,
-		UserName:     cl.userName,
-		ClientID:     cl.id,
-		Model:        model,
-		Endpoint:     string(endpoint),
-		Status:       status,
-		Reason:       errReason,
-		Duration:     dur,
-		InputTokens:  sum.InputTokens,
-		OutputTokens: sum.OutputTokens,
+	s.recordRequest(activity.Record{
+		Listener:        listener,
+		UserID:          cl.userID,
+		UserName:        cl.userName,
+		ClientID:        cl.id,
+		Model:           model,
+		Endpoint:        string(endpoint),
+		Stream:          true,
+		Status:          status,
+		Reason:          errReason,
+		Duration:        dur,
+		TTFT:            ttft,
+		DecodeSeconds:   sum.DecodeSeconds(),
+		HasUsage:        sum.HasUsage,
+		InputTokens:     sum.InputTokens,
+		CacheReadTokens: sum.CacheReadTokens,
+		OutputTokens:    sum.OutputTokens,
 	})
 	if upstreamErr != nil {
 		if errReason == "stream_interrupted" {

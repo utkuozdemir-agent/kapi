@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/metrics"
@@ -51,6 +52,7 @@ func TestAdminUIAndMetricsEndpoints(t *testing.T) {
 		eng,
 		&fakeRefresher{eng: eng, models: []string{"m1"}},
 		reg,
+		nil,
 		slog.New(slog.DiscardHandler),
 	)
 	require.NoError(t, err)
@@ -110,6 +112,7 @@ func TestAdminMaintenanceModelLinksAndUpstreamChip(t *testing.T) {
 		eng,
 		&fakeRefresher{eng: eng, models: []string{"org/model-a"}},
 		reg,
+		nil,
 		slog.New(slog.DiscardHandler),
 	)
 	require.NoError(t, err)
@@ -157,7 +160,13 @@ func TestAdminFaviconAssets(t *testing.T) {
 	require.NoError(t, err)
 
 	reg := prometheus.NewRegistry()
-	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, reg, slog.New(slog.DiscardHandler))
+	srv, err := admin.New(
+		eng,
+		&fakeRefresher{eng: eng, models: []string{"m1"}},
+		reg,
+		nil,
+		slog.New(slog.DiscardHandler),
+	)
 	require.NoError(t, err)
 	h := srv.Handler()
 
@@ -201,7 +210,13 @@ func TestAdminReviewRegressions(t *testing.T) {
 	require.NoError(t, err)
 	eng.UpdateDiscoveredModels([]string{"m1"})
 
-	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, nil, slog.New(slog.DiscardHandler))
+	srv, err := admin.New(
+		eng,
+		&fakeRefresher{eng: eng, models: []string{"m1"}},
+		nil,
+		nil,
+		slog.New(slog.DiscardHandler),
+	)
 	require.NoError(t, err)
 	h := srv.Handler()
 
@@ -296,8 +311,9 @@ func TestAdminCollapsibleSectionsSearchAndPagination(t *testing.T) {
 	require.NoError(t, err)
 	eng.UpdateDiscoveredModels([]string{"m1"})
 
+	actStore := activity.NewStore(50, func() time.Time { return now })
 	for i := range 25 {
-		eng.RecordActivity(policy.ActivityEvent{
+		actStore.Record(activity.Record{
 			At:       now.Add(time.Duration(i) * time.Second),
 			UserID:   "u1",
 			UserName: "User 1",
@@ -307,7 +323,13 @@ func TestAdminCollapsibleSectionsSearchAndPagination(t *testing.T) {
 		})
 	}
 
-	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, nil, slog.New(slog.DiscardHandler))
+	srv, err := admin.New(
+		eng,
+		&fakeRefresher{eng: eng, models: []string{"m1"}},
+		nil,
+		actStore,
+		slog.New(slog.DiscardHandler),
+	)
 	require.NoError(t, err)
 	h := srv.Handler()
 
@@ -367,6 +389,7 @@ func TestAdminModelScoreBadgesAndTags(t *testing.T) {
 		eng,
 		&fakeRefresher{eng: eng, models: []string{"m-top", "m-fast", "m-unscored"}},
 		nil,
+		nil,
 		slog.New(slog.DiscardHandler),
 	)
 	require.NoError(t, err)
@@ -423,7 +446,7 @@ func FuzzAdminHTTP(f *testing.F) {
 	eng.UpdateDiscoveredModels([]string{"m1"})
 	reg := prometheus.NewRegistry()
 	_ = metrics.New(eng, reg)
-	srv, _ := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, reg, slog.New(slog.DiscardHandler))
+	srv, _ := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, reg, nil, slog.New(slog.DiscardHandler))
 	h := srv.Handler()
 
 	f.Fuzz(func(t *testing.T, method, path, body string) {
@@ -466,7 +489,13 @@ func TestAdminConcurrencySlotsBadge(t *testing.T) {
 	require.NoError(t, err)
 	eng.UpdateDiscoveredModels([]string{"m1"})
 
-	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, nil, slog.New(slog.DiscardHandler))
+	srv, err := admin.New(
+		eng,
+		&fakeRefresher{eng: eng, models: []string{"m1"}},
+		nil,
+		nil,
+		slog.New(slog.DiscardHandler),
+	)
 	require.NoError(t, err)
 	h := srv.Handler()
 
@@ -512,7 +541,13 @@ func TestAdminCardSupersetPauseAndPerUserAutoReserve(t *testing.T) {
 	require.NoError(t, err)
 	eng.UpdateDiscoveredModels([]string{"m1"})
 
-	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1"}}, nil, slog.New(slog.DiscardHandler))
+	srv, err := admin.New(
+		eng,
+		&fakeRefresher{eng: eng, models: []string{"m1"}},
+		nil,
+		nil,
+		slog.New(slog.DiscardHandler),
+	)
 	require.NoError(t, err)
 	h := srv.Handler()
 

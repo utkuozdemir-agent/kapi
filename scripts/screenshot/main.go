@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
@@ -85,7 +86,7 @@ func buildDemoConfig() config.Config {
 	return cfg
 }
 
-func seedDemoState(eng *policy.Engine, now time.Time) (*policy.Lease, error) {
+func seedDemoState(eng *policy.Engine, store *activity.Store, now time.Time) (*policy.Lease, error) {
 	models := []string{
 		"Qwen/Qwen3-32B",
 		"deepseek-ai/DeepSeek-R1-Distill-32B",
@@ -110,7 +111,7 @@ func seedDemoState(eng *policy.Engine, now time.Time) (*policy.Lease, error) {
 		return nil, err
 	}
 
-	events := []policy.ActivityEvent{
+	events := []activity.Record{
 		{
 			At:           now.Add(-14 * time.Minute),
 			UserID:       "bob",
@@ -177,7 +178,8 @@ func seedDemoState(eng *policy.Engine, now time.Time) (*policy.Lease, error) {
 		},
 	}
 	for _, ev := range events {
-		eng.RecordActivity(ev)
+		store.Record(ev)
+		eng.RecordSessionStats(ev.UserID, ev.Model, ev.At, ev.Denied, ev.InputTokens+ev.OutputTokens)
 	}
 
 	dec, lease := eng.Admit("alice", "alice_cli", "Qwen/Qwen3-32B", func() {})
@@ -235,7 +237,9 @@ func run(outPath string, width, height int) error {
 		return fmt.Errorf("init policy engine: %w", err)
 	}
 
-	lease, err := seedDemoState(eng, clock)
+	actStore := activity.NewStore(cfg.Policy.ActivityBufferSize, func() time.Time { return clock })
+
+	lease, err := seedDemoState(eng, actStore, clock)
 	if err != nil {
 		return fmt.Errorf("seed demo state: %w", err)
 	}
@@ -243,7 +247,7 @@ func run(outPath string, width, height int) error {
 
 	clock = clock.Add(12 * time.Second)
 
-	adminSrv, err := admin.New(eng, nil, nil, slog.New(slog.DiscardHandler))
+	adminSrv, err := admin.New(eng, nil, nil, actStore, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return fmt.Errorf("init admin: %w", err)
 	}

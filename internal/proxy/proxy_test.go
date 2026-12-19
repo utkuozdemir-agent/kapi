@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/metrics"
 	"github.com/utkuozdemir/kapi/internal/policy"
@@ -44,8 +45,9 @@ func setupProxy(t *testing.T, upstream http.Handler) (*proxy.Server, *policy.Eng
 	eng, err := policy.New(cfg, "", time.Now)
 	require.NoError(t, err)
 
+	actStore := activity.NewStore(100, time.Now)
 	col := metrics.New(eng, prometheus.NewRegistry())
-	srv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	srv, err := proxy.New(cfg, eng, col, actStore, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 
 	return srv, eng
@@ -225,7 +227,7 @@ func FuzzProxyHTTP(f *testing.F) {
 	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "sk-alice"}}
 	eng, _ := policy.New(cfg, "", time.Now)
 	col := metrics.New(eng, prometheus.NewRegistry())
-	srv, _ := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	srv, _ := proxy.New(cfg, eng, col, nil, slog.New(slog.DiscardHandler))
 	h := srv.Handler()
 
 	f.Fuzz(func(_ *testing.T, method, path, body string) {
@@ -343,7 +345,7 @@ func TestTrustedHeaderHandlerAndStripping(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	col := metrics.New(eng, prometheus.NewRegistry())
-	srv, err := proxy.New(cfg, eng, col, logger)
+	srv, err := proxy.New(cfg, eng, col, nil, logger)
 	require.NoError(t, err)
 
 	trustedH := srv.TrustedHeaderHandler()
@@ -486,8 +488,9 @@ func TestKeyListenerSelfServeStatusEndpoint(t *testing.T) {
 
 	eng, err := policy.New(cfg, "", time.Now)
 	require.NoError(t, err)
+	actStore := activity.NewStore(100, time.Now)
 	col := metrics.New(eng, prometheus.NewRegistry())
-	srv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	srv, err := proxy.New(cfg, eng, col, actStore, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	h := srv.Handler()
 
@@ -530,7 +533,7 @@ func FuzzTrustedHeaderProxyHTTP(f *testing.F) {
 	cfg.Clients = map[string]config.ClientConfig{"alice_ts": {User: "alice", Identity: "alice@example.com"}}
 	eng, _ := policy.New(cfg, "", time.Now)
 	col := metrics.New(eng, prometheus.NewRegistry())
-	srv, _ := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	srv, _ := proxy.New(cfg, eng, col, nil, slog.New(slog.DiscardHandler))
 	h := srv.TrustedHeaderHandler()
 
 	f.Fuzz(func(_ *testing.T, method, path, ident1, ident2, secFetchSite, body string) {
@@ -626,8 +629,9 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 	eng.UpdateDiscoveredModels([]string{"m1"})
 	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
 
+	actStore := activity.NewStore(100, time.Now)
 	col := metrics.New(eng, prometheus.NewRegistry())
-	srv, err := proxy.New(cfg, eng, col, slog.New(slog.DiscardHandler))
+	srv, err := proxy.New(cfg, eng, col, actStore, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	h := srv.Handler()
 
@@ -722,9 +726,13 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 	h.ServeHTTP(recSSE, reqSSE)
 	require.Equal(t, http.StatusOK, recSSE.Code)
 
-	snap := eng.Snapshot()
-	require.NotEmpty(t, snap.RecentActivity)
-	last := snap.RecentActivity[0]
+	recent := actStore.Recent()
+	require.NotEmpty(t, recent)
+	last := recent[0]
+	require.Positive(t, last.ID)
+	require.Equal(t, activity.ListenerProxy, last.Listener)
+	require.Equal(t, activity.KindChat, last.Kind)
+	require.True(t, last.Stream)
 	require.Equal(t, http.StatusBadGateway, last.Status)
 	require.Equal(t, "upstream_stream_error", last.Reason)
 }

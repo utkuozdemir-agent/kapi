@@ -6,8 +6,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/policy"
-	"github.com/utkuozdemir/kapi/internal/usage"
 )
 
 // Collector owns all kapi Prometheus metrics, emitting policy and active-request
@@ -218,49 +218,42 @@ func (c *Collector) ensureTokenSeries(user, client, model string) {
 	}
 }
 
-// RecordDenied increments kapi_denied_requests_total.
-func (c *Collector) RecordDenied(user, client, model, reason string) {
-	normModel := c.engine.NormalizeModel(model)
-	c.deniedRequestsTotal.WithLabelValues(user, client, normModel, reason).Inc()
-}
+// Record records one completed or denied inference request from a single normalized Record.
+func (c *Collector) Record(rec activity.Record) {
+	normModel := c.engine.NormalizeModel(rec.Model)
+	if rec.Denied {
+		c.deniedRequestsTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel, rec.Reason).Inc()
 
-// RecordRequest records completed request counts, tokens, TTFT, and decode timing.
-func (c *Collector) RecordRequest(
-	user, client, model, endpoint string,
-	status int,
-	durationSec float64,
-	ttftSec float64,
-	streaming bool,
-	sum usage.Summary,
-) {
-	normModel := c.engine.NormalizeModel(model)
-	c.requestsTotal.WithLabelValues(user, client, normModel, endpoint, strconv.Itoa(status)).Inc()
-	c.requestDurationSecs.WithLabelValues(user, client, normModel).Observe(durationSec)
+		return
+	}
 
-	if sum.HasUsage {
-		c.ensureTokenSeries(user, client, normModel)
+	c.requestsTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel, rec.Endpoint, strconv.Itoa(rec.Status)).Inc()
+	c.requestDurationSecs.WithLabelValues(rec.UserName, rec.ClientID, normModel).Observe(rec.Duration.Seconds())
 
-		if sum.InputTokens > 0 {
-			c.inputTokensTotal.WithLabelValues(user, client, normModel).Add(float64(sum.InputTokens))
+	if rec.HasUsage {
+		c.ensureTokenSeries(rec.UserName, rec.ClientID, normModel)
+
+		if rec.InputTokens > 0 {
+			c.inputTokensTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(float64(rec.InputTokens))
 		}
 
-		if sum.CacheReadTokens > 0 {
-			c.cacheReadTokens.WithLabelValues(user, client, normModel).Add(float64(sum.CacheReadTokens))
+		if rec.CacheReadTokens > 0 {
+			c.cacheReadTokens.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(float64(rec.CacheReadTokens))
 		}
 
-		if sum.OutputTokens > 0 {
-			c.outputTokensTotal.WithLabelValues(user, client, normModel).Add(float64(sum.OutputTokens))
+		if rec.OutputTokens > 0 {
+			c.outputTokensTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(float64(rec.OutputTokens))
 		}
 	}
 
-	if streaming {
-		if ttftSec > 0 {
-			c.ttftSeconds.WithLabelValues(user, client, normModel).Observe(ttftSec)
+	if rec.Stream {
+		if ttftSec := rec.TTFT.Seconds(); ttftSec > 0 {
+			c.ttftSeconds.WithLabelValues(rec.UserName, rec.ClientID, normModel).Observe(ttftSec)
 		}
 
-		if decSec := sum.DecodeSeconds(); decSec > 0 && sum.OutputTokens > 0 {
-			c.decodeSecondsTotal.WithLabelValues(user, client, normModel).Add(decSec)
-			c.streamOutputTokens.WithLabelValues(user, client, normModel).Add(float64(sum.OutputTokens))
+		if rec.DecodeSeconds > 0 && rec.OutputTokens > 0 {
+			c.decodeSecondsTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(rec.DecodeSeconds)
+			c.streamOutputTokens.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(float64(rec.OutputTokens))
 		}
 	}
 }

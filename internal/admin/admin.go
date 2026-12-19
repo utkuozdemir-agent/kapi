@@ -22,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
@@ -59,6 +60,7 @@ type Server struct {
 	engine      *policy.Engine
 	refresher   ModelRefresher
 	gatherer    prometheus.Gatherer
+	activity    *activity.Store
 	logger      *slog.Logger
 	tmpl        *template.Template
 	api         http.Handler
@@ -77,6 +79,7 @@ func New(
 	engine *policy.Engine,
 	refresher ModelRefresher,
 	gatherer prometheus.Gatherer,
+	store *activity.Store,
 	logger *slog.Logger,
 ) (*Server, error) {
 	tmpl, err := template.New("").Funcs(template.FuncMap{"body": jsonBody}).ParseFS(assets, "page.html")
@@ -92,6 +95,7 @@ func New(
 		engine:    engine,
 		refresher: refresher,
 		gatherer:  gatherer,
+		activity:  store,
 		logger:    logger,
 		tmpl:      tmpl,
 	}
@@ -399,8 +403,14 @@ func (s *Server) buildView(activityFilter string, activityLimit int, isPoll bool
 	data.Models = buildModelViews(snap, s.meta.Models, s.meta.ModelURLTemplate)
 	data.ShowUserFilter = len(data.Users) >= filterShowThreshold
 	data.ShowModelFilter = len(data.Models) >= filterShowThreshold
+	var recent []activity.Record
+	if s.activity != nil {
+		recent = s.activity.Recent()
+	}
+
 	data.Activity, data.TotalActivityCount, data.DeniedActivityCount, data.ActivityFilteredCount = buildActivityViews(
-		snap,
+		recent,
+		snap.Now,
 		activityFilter,
 		activityLimit,
 	)
@@ -755,13 +765,18 @@ func buildModelViews(
 	return out
 }
 
-func buildActivityViews(snap policy.Snapshot, filter string, limit int) ([]activityView, int, int, int) {
-	total := len(snap.RecentActivity)
+func buildActivityViews(
+	events []activity.Record,
+	now time.Time,
+	filter string,
+	limit int,
+) ([]activityView, int, int, int) {
+	total := len(events)
 	denied := 0
 	filteredTotal := 0
 	out := make([]activityView, 0, min(total, limit))
 
-	for _, ev := range snap.RecentActivity {
+	for _, ev := range events {
 		if ev.Denied {
 			denied++
 		}
@@ -787,7 +802,7 @@ func buildActivityViews(snap policy.Snapshot, filter string, limit int) ([]activ
 
 		out = append(out, activityView{
 			AtUnix:       ev.At.Unix(),
-			AgeText:      formatAge(ev.At, snap.Now),
+			AgeText:      formatAge(ev.At, now),
 			UserName:     ev.UserName,
 			ClientID:     ev.ClientID,
 			Model:        ev.Model,

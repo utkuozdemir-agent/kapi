@@ -7,10 +7,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/metrics"
 	"github.com/utkuozdemir/kapi/internal/policy"
-	"github.com/utkuozdemir/kapi/internal/usage"
 )
 
 func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
@@ -35,13 +35,20 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 	col := metrics.New(eng, reg)
 
 	require.NoError(t, eng.SetReservation("alice", 2*time.Hour))
-	col.RecordRequest("Alice", "alice_cli", "m1", "/v1/chat/completions", 200, 1.5, 0.1, true, usage.Summary{
+	col.Record(activity.Record{
+		UserName:        "Alice",
+		ClientID:        "alice_cli",
+		Model:           "m1",
+		Endpoint:        "/v1/chat/completions",
+		Stream:          true,
+		Status:          200,
+		Duration:        1500 * time.Millisecond,
+		TTFT:            100 * time.Millisecond,
+		DecodeSeconds:   0.5,
 		HasUsage:        true,
 		InputTokens:     100,
 		CacheReadTokens: 80,
 		OutputTokens:    20,
-		FirstTokenAt:    now,
-		LastTokenAt:     now.Add(500 * time.Millisecond),
 	})
 
 	mfs, err := reg.Gather()
