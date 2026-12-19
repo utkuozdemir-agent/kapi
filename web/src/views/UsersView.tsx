@@ -9,6 +9,7 @@ import {
   type User,
 } from '../api'
 import { Drawer } from '../components/Drawer'
+import { InfoTip } from '../components/InfoTip'
 import { Popover } from '../components/Popover'
 import { denialReasonLabel, formatAge, formatClockWithRemaining, formatElapsedMs, formatTokens } from '../format'
 
@@ -258,9 +259,33 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
             <thead>
               <tr>
                 <th>User</th>
-                <th>Status</th>
-                <th>Auto-Reserve</th>
-                <th class="right">Session</th>
+                <th>
+                  <span class="th-label">
+                    Status
+                    <InfoTip
+                      text="Current access state for each user: Allowed, Reserved, Auto-Reserved, Waiting, Paused, or Maintenance. Manual reservation holders remain exempt from pauses."
+                      label="About user status"
+                    />
+                  </span>
+                </th>
+                <th>
+                  <span class="th-label">
+                    Auto-Reserve
+                    <InfoTip
+                      text="When enabled, eligible clients automatically claim exclusive access while active and hold it for the selected cooldown after their last request ends."
+                      label="About Auto-Reserve"
+                    />
+                  </span>
+                </th>
+                <th class="right">
+                  <span class="th-label" style={{ justifyContent: 'flex-end' }}>
+                    Session
+                    <InfoTip
+                      text="Completed requests and total tokens (prompt plus output) recorded since kapi started."
+                      label="About session usage"
+                    />
+                  </span>
+                </th>
                 <th class="right">Actions</th>
               </tr>
             </thead>

@@ -12,7 +12,6 @@ interface HeaderProps {
 }
 
 export function Header({ status, onNavigate, onRefresh, onNotify }: HeaderProps) {
-  const [helpOpen, setHelpOpen] = useState(false)
   const [maintOpen, setMaintOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -102,43 +101,6 @@ export function Header({ status, onNavigate, onRefresh, onNotify }: HeaderProps)
             Grafana
           </a>
         )}
-        <Popover
-          open={helpOpen}
-          onClose={() => setHelpOpen(false)}
-          trigger={
-            <button
-              type="button"
-              class="btn sm icon"
-              aria-label="How access works"
-              aria-expanded={helpOpen}
-              onClick={() => setHelpOpen((v) => !v)}
-            >
-              ?
-            </button>
-          }
-        >
-          <div class="popover-title">How access works</div>
-          <ul class="help-list">
-            <li>
-              <strong>Maintenance:</strong> rejects new inference with HTTP 503 while in-flight requests finish.
-            </li>
-            <li>
-              <strong>Reservation:</strong> gives one user exclusive access to the upstream until canceled or expired.
-            </li>
-            <li>
-              <strong>Auto-Reserve:</strong> claims an ephemeral reservation while an eligible client is active, then
-              releases after its cooldown.
-            </li>
-            <li>
-              <strong>Pause:</strong> stops one user from starting inference without affecting others. Manual
-              reservation holders remain exempt.
-            </li>
-            <li>
-              <strong>Models:</strong> admin users can access every model. Toggle member access in the Models tab.
-            </li>
-          </ul>
-        </Popover>
-
         {status.maintenance.enabled ? (
           <button type="button" class="btn sm danger solid" disabled={busy} onClick={() => void disableMaintenance()}>
             End maintenance

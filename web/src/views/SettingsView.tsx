@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 
 import { getConfig, type ConfigSummary, type Status } from '../api'
+import { InfoTip } from '../components/InfoTip'
 import { formatBytes } from '../format'
 
 interface SettingsViewProps {
@@ -126,7 +127,13 @@ export function SettingsView({ status }: SettingsViewProps) {
 
       <section class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">Policy Defaults</h2>
+          <h2 class="panel-title">
+            Policy Defaults
+            <InfoTip
+              text="Declarative defaults loaded from config files, environment variables, and flags. Runtime switches are persisted separately in state.yaml."
+              label="About policy defaults"
+            />
+          </h2>
         </div>
         <div class="panel-body">
           <dl class="dl" style={{ marginBottom: 0 }}>

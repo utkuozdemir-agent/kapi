@@ -8,6 +8,7 @@ import {
   type User,
   type UserModelAccessRule,
 } from '../api'
+import { InfoTip } from '../components/InfoTip'
 import { Popover } from '../components/Popover'
 import { formatAge, scoreTone, scoreTooltip } from '../format'
 
@@ -295,9 +296,33 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                   <th>Model</th>
                   <th>Kind</th>
                   <th>Tags</th>
-                  <th>Scores</th>
-                  <th>Default Access</th>
-                  <th>Exceptions</th>
+                  <th>
+                    <span class="th-label">
+                      Scores
+                      <InfoTip
+                        text="Optional benchmark scores from config. Hover a pill to see the full breakdown, rank, and source."
+                        label="About model scores"
+                      />
+                    </span>
+                  </th>
+                  <th>
+                    <span class="th-label">
+                      Default Access
+                      <InfoTip
+                        text="Baseline access for member users. Admin users can always access every model."
+                        label="About default model access"
+                      />
+                    </span>
+                  </th>
+                  <th>
+                    <span class="th-label">
+                      Exceptions
+                      <InfoTip
+                        text="Per-user Allow or Deny overrides that take precedence over the model default."
+                        label="About model access exceptions"
+                      />
+                    </span>
+                  </th>
                   <th class="right">Last Used</th>
                 </tr>
               </thead>
@@ -440,7 +465,13 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
       ) : (
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Per-User Model Access Matrix</h2>
+            <h2 class="panel-title">
+              Per-User Model Access Matrix
+              <InfoTip
+                text="Admin users always have access to every model. Inherit follows the global model default. Allow and Deny override it for one user."
+                label="About access matrix"
+              />
+            </h2>
             <span class="cell-sub">
               Admin users always have access to every model. Click any cell to set Inherit, Allow, or Deny.
             </span>

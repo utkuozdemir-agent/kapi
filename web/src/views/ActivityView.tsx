@@ -10,6 +10,7 @@ import {
   type Status,
 } from '../api'
 import { Drawer } from '../components/Drawer'
+import { InfoTip } from '../components/InfoTip'
 import {
   denialReasonLabel,
   formatAge,
@@ -458,6 +459,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
             id="act-model"
             class="select sm"
             aria-label="Filter by model"
+            style={{ maxWidth: '210px' }}
             value={filters.model}
             onChange={(e) => updateFilters({ model: (e.currentTarget as HTMLSelectElement).value })}
           >
@@ -488,6 +490,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
             id="act-endpoint"
             class="select sm"
             aria-label="Filter by endpoint"
+            style={{ maxWidth: '170px' }}
             value={filters.endpoint}
             onChange={(e) => updateFilters({ endpoint: (e.currentTarget as HTMLSelectElement).value })}
           >
@@ -556,6 +559,10 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
             <span class={`dot ${canAutoLive ? 'ok' : ''}`} />
             Live
           </button>
+          <InfoTip
+            text="Polls every 3 seconds on page 1 sorted newest. Pauses automatically when you scroll down or open a detail drawer."
+            label="About live tailing"
+          />
 
           <button type="button" class="btn sm" onClick={() => void fetchPage(false)}>
             Refresh
@@ -602,7 +609,15 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
                 <th>Endpoint</th>
                 <th>Result</th>
                 <th class="right">Duration</th>
-                <th class="right">Tokens</th>
+                <th class="right">
+                  <span class="th-label" style={{ justifyContent: 'flex-end' }}>
+                    Tokens
+                    <InfoTip
+                      text="Total input tokens (cached plus uncached) and output tokens. Hover a value to see prompt cache hit rate."
+                      label="About token counts"
+                    />
+                  </span>
+                </th>
               </tr>
             </thead>
             <tbody>

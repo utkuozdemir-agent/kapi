@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 
 import { apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
+import { InfoTip } from '../components/InfoTip'
 import { denialReasonLabel, formatAge, formatElapsedMs, formatElapsedSince, formatTokens } from '../format'
 
 interface OverviewViewProps {
@@ -106,6 +107,10 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
           <h2 class="panel-title">
             Live Requests
             <span class="tab-count num">{status.requests.length}</span>
+            <InfoTip
+              text="Inference requests currently running against the upstream. Cancel stops one request, and Abort active stops non-holder requests (or all requests during maintenance)."
+              label="About live requests"
+            />
           </h2>
           {status.requests.length > 0 && (
             <button
@@ -162,6 +167,10 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
           <h2 class="panel-title">
             Recent Activity
             <span class="tab-count num">{totalRetained}</span>
+            <InfoTip
+              text="Latest requests retained in the activity buffer. Click any row to open its full metadata in Activity."
+              label="About recent activity"
+            />
           </h2>
           <a
             href="/activity"

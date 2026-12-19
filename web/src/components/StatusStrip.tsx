@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks'
 
 import { apiRequest, type Status } from '../api'
 import { formatClockWithRemaining } from '../format'
+import { InfoTip } from './InfoTip'
 import { Popover } from './Popover'
 
 interface StatusStripProps {
@@ -169,10 +170,24 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
       ? status.requests.filter((r) => r.user !== res.user).length
       : status.requests.length
 
+  const slotTip =
+    status.concurrency.max > 0
+      ? 'In-flight inference requests against the configured upstream concurrency cap. Embeddings requests are exempt.'
+      : 'Total inference requests currently in flight against the upstream.'
+
+  const stateTip = maint.enabled
+    ? 'Maintenance rejects new inference with HTTP 503 while active requests finish.'
+    : res?.kind === 'manual'
+      ? 'A manual reservation gives one user exclusive access until it expires or is canceled.'
+      : res?.kind === 'auto'
+        ? 'Auto-Reserve claims exclusive access while an eligible client is active, then releases after its cooldown.'
+        : 'All allowed users can run inference against the upstream.'
+
   return (
     <section class={`status-strip ${stateClass}`} aria-label="Operational status">
       <div class="status-main">
         <span class={`badge ${badgeTone}`}>{badgeText}</span>
+        <InfoTip text={stateTip} label="About current status" />
         <span class="status-detail">{detail}</span>
         {subReason && <span class="status-reason">Note: {subReason}</span>}
       </div>
@@ -181,6 +196,7 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
         <span class="slots-pill num" title={`${status.concurrency.in_flight} total in-flight requests`}>
           {slotLabel}
         </span>
+        <InfoTip text={slotTip} label="About concurrency slots" />
 
         {maint.enabled && status.concurrency.in_flight > 0 && (
           <button type="button" class="btn sm danger" disabled={busy} onClick={() => void abortRequests()}>
