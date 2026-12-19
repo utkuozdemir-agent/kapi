@@ -1,7 +1,9 @@
 package usage_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"testing"
 	"time"
 
@@ -272,8 +274,83 @@ func FuzzParseJSONUsage(f *testing.F) {
 			usage.EndpointResponses,
 			usage.EndpointMessages,
 			usage.EndpointEmbeddings,
+			usage.EndpointSystemOne,
+			usage.EndpointRerank,
+			usage.EndpointAudioTranscriptions,
+			usage.EndpointAudioSpeech,
+			usage.EndpointImagesGenerations,
+			usage.EndpointImagesEdits,
 		} {
 			_ = usage.ParseJSONUsage(ep, data)
 		}
+	})
+}
+
+func TestExtractAndReplaceMultipartModel(t *testing.T) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	require.NoError(t, w.WriteField("model", "prefix/whisper-v3"))
+	fw, err := w.CreateFormFile("file", "clip.wav")
+	require.NoError(t, err)
+	_, err = fw.Write([]byte("RIFFfakeaudio"))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	ct := w.FormDataContentType()
+	model, err := usage.ExtractMultipartModel(ct, buf.Bytes())
+	require.NoError(t, err)
+	require.Equal(t, "prefix/whisper-v3", model)
+
+	newCT, replaced, err := usage.ReplaceMultipartModel(ct, buf.Bytes(), "whisper-v3")
+	require.NoError(t, err)
+	modelAfter, err := usage.ExtractMultipartModel(newCT, replaced)
+	require.NoError(t, err)
+	require.Equal(t, "whisper-v3", modelAfter)
+	require.Contains(t, string(replaced), "RIFFfakeaudio")
+
+	// Duplicate model key (case-insensitive) is rejected.
+	var dup bytes.Buffer
+	dw := multipart.NewWriter(&dup)
+	require.NoError(t, dw.WriteField("model", "allowed"))
+	require.NoError(t, dw.WriteField("Model", "blocked"))
+	require.NoError(t, dw.Close())
+	_, err = usage.ExtractMultipartModel(dw.FormDataContentType(), dup.Bytes())
+	require.ErrorIs(t, err, usage.ErrDuplicateModelKey)
+}
+
+func TestParseJSONUsageNonLLM(t *testing.T) {
+	sysSum := usage.ParseJSONUsage(
+		usage.EndpointSystemOne,
+		[]byte(`{"usage":{"input_tokens":120,"output_tokens":0}}`),
+	)
+	require.True(t, sysSum.HasUsage)
+	require.Equal(t, int64(120), sysSum.InputTokens)
+	require.Equal(t, int64(0), sysSum.OutputTokens)
+
+	rrSum := usage.ParseJSONUsage(
+		usage.EndpointRerank,
+		[]byte(`{"usage":{"total_tokens":88}}`),
+	)
+	require.True(t, rrSum.HasUsage)
+	require.Equal(t, int64(88), rrSum.InputTokens)
+
+	imgSum := usage.ParseJSONUsage(usage.EndpointImagesGenerations, []byte(`{"data":[{"b64_json":"abc"}]}`))
+	require.False(t, imgSum.HasUsage)
+}
+
+func FuzzExtractMultipartModel(f *testing.F) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("model", "m1")
+	_ = w.Close()
+	f.Add(w.FormDataContentType(), buf.Bytes())
+	f.Add(
+		"multipart/form-data; boundary=abc",
+		[]byte("--abc\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm1\r\n--abc--"),
+	)
+	f.Add("application/json", []byte(`{"model":"m1"}`))
+
+	f.Fuzz(func(_ *testing.T, ct string, data []byte) {
+		_, _ = usage.ExtractMultipartModel(ct, data)
 	})
 }

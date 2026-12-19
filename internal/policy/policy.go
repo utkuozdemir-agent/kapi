@@ -240,6 +240,13 @@ type UserStatus struct {
 	ActiveRequests        *int                 `json:"active_requests,omitempty"`
 }
 
+// DiscoveredModel describes a model returned by an upstream /v1/models endpoint.
+type DiscoveredModel struct {
+	ID       string
+	Kind     string
+	Upstream string
+}
+
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
 type Snapshot struct {
 	Now                       time.Time
@@ -260,6 +267,8 @@ type Snapshot struct {
 	DiscoveredModels          []string
 	StaleModels               []string
 	ModelMemberEnabled        map[string]bool
+	ModelKinds                map[string]string
+	ModelUpstreams            map[string]string
 	UserModelAccess           []UserModelAccessRule
 	ModelLastUsed             map[string]time.Time
 	ActiveRequests            map[ActiveKey]int
@@ -282,6 +291,8 @@ type Engine struct {
 	autoReserve             *autoReserveState
 	memberAutoCooldownUntil map[string]time.Time
 	discoveredModels        []string
+	modelKinds              map[string]string
+	modelUpstreams          map[string]string
 	nextReqID               uint64
 	active                  map[uint64]*activeReq
 	completedSeconds        map[ActiveKey]float64
@@ -312,6 +323,8 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		userSessionReqs:         make(map[string]int64),
 		userSessionToks:         make(map[string]int64),
 		modelLastUsed:           make(map[string]time.Time),
+		modelKinds:              make(map[string]string),
+		modelUpstreams:          make(map[string]string),
 		state: PersistedState{
 			UserPauses:              make(map[string]*UserPause),
 			ModelMemberEnabled:      make(map[string]bool),
@@ -1596,31 +1609,52 @@ func (e *Engine) PruneModel(model string) error {
 	return nil
 }
 
-// UpdateDiscoveredModels replaces the upstream-present model list and stamps the current
-// retroactively flip existing models.
+// UpdateDiscoveredModels replaces the upstream-present model list while keeping defaults for new models.
 func (e *Engine) UpdateDiscoveredModels(models []string) {
+	meta := make([]DiscoveredModel, 0, len(models))
+	for _, id := range models {
+		meta = append(meta, DiscoveredModel{ID: id})
+	}
+
+	e.UpdateDiscoveredModelsWithMeta(meta)
+}
+
+// UpdateDiscoveredModelsWithMeta replaces discovered models and stores their normalized kind and upstream metadata.
+func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	seen := make(map[string]struct{}, len(models))
 	out := make([]string, 0, len(models))
+	kinds := make(map[string]string, len(models))
+	upstreams := make(map[string]string, len(models))
 
-	for _, m := range models {
-		m = strings.TrimSpace(m)
-		if m == "" {
+	for _, dm := range models {
+		id := strings.TrimSpace(dm.ID)
+		if id == "" {
 			continue
 		}
 
-		if _, exists := seen[m]; exists {
+		if _, exists := seen[id]; exists {
 			continue
 		}
 
-		seen[m] = struct{}{}
-		out = append(out, m)
+		seen[id] = struct{}{}
+		out = append(out, id)
+
+		if k := config.NormalizeModelKind(dm.Kind); k != "" {
+			kinds[id] = k
+		}
+
+		if u := strings.TrimSpace(dm.Upstream); u != "" {
+			upstreams[id] = u
+		}
 	}
 
 	slices.Sort(out)
 	e.discoveredModels = out
+	e.modelKinds = kinds
+	e.modelUpstreams = upstreams
 
 	if e.state.ModelMemberEnabled == nil {
 		e.state.ModelMemberEnabled = make(map[string]bool)
@@ -1698,6 +1732,8 @@ func (e *Engine) Snapshot() Snapshot {
 		DiscoveredModels:      slices.Clone(e.discoveredModels),
 		StaleModels:           e.staleModelsLocked(),
 		ModelMemberEnabled:    make(map[string]bool, len(e.discoveredModels)),
+		ModelKinds:            maps.Clone(e.modelKinds),
+		ModelUpstreams:        maps.Clone(e.modelUpstreams),
 		UserModelAccess:       slices.Clone(e.state.UserModelAccess),
 		ModelLastUsed:         maps.Clone(e.modelLastUsed),
 		ActiveRequests:        make(map[ActiveKey]int),

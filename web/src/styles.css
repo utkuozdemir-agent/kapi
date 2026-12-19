@@ -584,6 +584,12 @@ a.btn:hover {
   border-color: transparent;
 }
 
+.pill.purple {
+  color: var(--purple);
+  background: var(--purple-bg);
+  border-color: transparent;
+}
+
 .pill-list {
   display: flex;
   flex-wrap: wrap;

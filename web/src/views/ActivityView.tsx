@@ -46,6 +46,12 @@ const ENDPOINT_OPTIONS = [
   '/v1/completions',
   '/v1/embeddings',
   '/v1/messages',
+  '/v1/audio/transcriptions',
+  '/v1/audio/speech',
+  '/v1/rerank',
+  '/v1/systemone',
+  '/v1/images/generations',
+  '/v1/images/edits',
 ]
 
 const REASON_OPTIONS = [

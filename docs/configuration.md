@@ -120,6 +120,7 @@ Optional display metadata for the control UI, keyed by model ID exactly as the u
 
 | Key | Default | Meaning |
 |---|---|---|
+| `kind` | auto-detected | Optional workload kind override: `chat`, `embedding`, `image`, `audio`, `rerank`, or `decision`. When omitted, `kapi` reads `model_type` or `type` from upstream `/v1/models` and falls back to the upstream's `default_model_kind` or `chat`. |
 | `url` | empty | Link for the model's name. Without it, an ID shaped like `org/name` links to Hugging Face, and other IDs use `ui.model_url_template`. |
 | `tags` | `[]` | Short labels shown next to the model, at most 6 of at most 24 characters each. |
 | `scores.overall` | none | Score from 0 to 100. The tooltip also shows the model's rank among the scored models. |

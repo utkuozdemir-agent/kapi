@@ -255,7 +255,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, listener acti
 		return
 	}
 
-	s.handleInference(w, r, cl, listener, usage.Endpoint(canonicalPath))
+	spec, ok := lookupInferenceRoute(r.Method, canonicalPath)
+	if !ok {
+		writeOpenAIError(w, http.StatusNotFound, "not_found", "route not allowed", false)
+
+		return
+	}
+
+	s.handleInference(w, r, cl, listener, spec)
 }
 
 func (s *Server) handleSelfStatus(w http.ResponseWriter, cl clientEntry) {
@@ -317,27 +324,6 @@ func (s *Server) authenticateHeaderRequest(w http.ResponseWriter, r *http.Reques
 	}
 
 	return cl, true
-}
-
-func isAllowedRoute(method, path string) bool {
-	if method == http.MethodGet && (path == "/v1/models" || path == "/v1/kapi/status") {
-		return true
-	}
-
-	if method != http.MethodPost {
-		return false
-	}
-
-	switch usage.Endpoint(path) {
-	case usage.EndpointChatCompletions,
-		usage.EndpointResponses,
-		usage.EndpointCompletions,
-		usage.EndpointEmbeddings,
-		usage.EndpointMessages:
-		return true
-	default:
-		return false
-	}
 }
 
 func (s *Server) authenticate(r *http.Request) (clientEntry, bool) {
@@ -435,23 +421,30 @@ func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
-	ids, err := parseModelIDs(body)
+	models, err := parseDiscoveredModels(body, s.upstreamName(), "")
 	if err != nil {
 		s.engine.RecordUpstreamHealth(false, 0, err.Error())
 
 		return nil, err
 	}
 
-	s.engine.UpdateDiscoveredModels(ids)
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		ids = append(ids, m.ID)
+	}
+
+	s.engine.UpdateDiscoveredModelsWithMeta(models)
 	s.engine.RecordUpstreamHealth(true, len(ids), "")
 
 	return ids, nil
 }
 
-func parseModelIDs(body []byte) ([]string, error) {
+func parseDiscoveredModels(body []byte, upstreamName, defaultKind string) ([]policy.DiscoveredModel, error) {
 	var list struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID        string `json:"id"`
+			ModelType string `json:"model_type"`
+			Type      string `json:"type"`
 		} `json:"data"`
 	}
 
@@ -459,14 +452,28 @@ func parseModelIDs(body []byte) ([]string, error) {
 		return nil, err
 	}
 
-	ids := make([]string, 0, len(list.Data))
+	out := make([]policy.DiscoveredModel, 0, len(list.Data))
 	for _, item := range list.Data {
-		if item.ID != "" {
-			ids = append(ids, item.ID)
+		if item.ID == "" {
+			continue
 		}
+
+		kind := config.NormalizeModelKind(item.ModelType)
+		if kind == "" {
+			kind = config.NormalizeModelKind(item.Type)
+		}
+		if kind == "" {
+			kind = config.NormalizeModelKind(defaultKind)
+		}
+
+		out = append(out, policy.DiscoveredModel{
+			ID:       item.ID,
+			Kind:     kind,
+			Upstream: upstreamName,
+		})
 	}
 
-	return ids, nil
+	return out, nil
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientEntry) {
@@ -499,9 +506,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientE
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if ids, parseErr := parseModelIDs(body); parseErr == nil {
-			s.engine.UpdateDiscoveredModels(ids)
-			s.engine.RecordUpstreamHealth(true, len(ids), "")
+		if models, parseErr := parseDiscoveredModels(body, s.upstreamName(), ""); parseErr == nil {
+			s.engine.UpdateDiscoveredModelsWithMeta(models)
+			s.engine.RecordUpstreamHealth(true, len(models), "")
 		}
 
 		if cl.role != config.RoleAdmin {
@@ -588,7 +595,7 @@ func (s *Server) handleInference(
 	r *http.Request,
 	cl clientEntry,
 	listener activity.Listener,
-	endpoint usage.Endpoint,
+	spec routeSpec,
 ) {
 	startedAt := time.Now()
 
@@ -633,48 +640,19 @@ func (s *Server) handleInference(
 		return
 	}
 
-	meta, metaErr := usage.ExtractRequestMeta(body)
-	if metaErr != nil {
-		if errors.Is(metaErr, usage.ErrDuplicateModelKey) {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "duplicate model key in request body", false)
-
-			return
-		}
-
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body", false)
+	meta, metaCode, metaMsg := extractInferenceMeta(spec, r.Header.Get("Content-Type"), body)
+	if metaMsg != "" {
+		writeOpenAIError(w, http.StatusBadRequest, metaCode, metaMsg, false)
 
 		return
 	}
 
-	if meta.Model == "" {
-		writeOpenAIError(w, http.StatusBadRequest, "missing_model", "model field is required", false)
-
-		return
-	}
-
-	if len(meta.Model) > usage.MaxModelBytes {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_model", "model name exceeds 256 bytes", false)
-
-		return
-	}
-
-	forwardBody := body
-
-	for _, prefix := range s.cfg.Upstream.StripModelPrefixes {
-		if prefix != "" && strings.HasPrefix(meta.Model, prefix) {
-			meta.Model = strings.TrimPrefix(meta.Model, prefix)
-			forwardBody = usage.ReplaceModel(forwardBody, meta.Model)
-
-			break
-		}
-	}
-
-	if s.cfg.Upstream.InjectStreamUsage &&
-		meta.Stream &&
-		!meta.HasStreamOptions &&
-		(endpoint == usage.EndpointChatCompletions || endpoint == usage.EndpointCompletions) {
-		forwardBody = usage.SpliceStreamOptions(forwardBody)
-	}
+	forwardBody, forwardContentType := s.rewriteInferenceBody(
+		spec,
+		r.Header.Get("Content-Type"),
+		body,
+		&meta,
+	)
 
 	deadline := time.Now().Add(s.cfg.Policy.DrainRetryTimeout)
 
@@ -684,9 +662,10 @@ func (s *Server) handleInference(
 			r,
 			cl,
 			listener,
-			endpoint,
+			spec,
 			meta.Model,
 			forwardBody,
+			forwardContentType,
 			startedAt,
 			deadline,
 			attempt == 0,
@@ -697,18 +676,90 @@ func (s *Server) handleInference(
 	}
 }
 
+func extractInferenceMeta(spec routeSpec, contentType string, body []byte) (usage.RequestMeta, string, string) {
+	var (
+		meta usage.RequestMeta
+		err  error
+	)
+
+	invalidMsg := "invalid JSON request body"
+	if spec.BodyFormat == bodyFormatMultipart {
+		invalidMsg = "invalid multipart request body"
+		meta.Model, err = usage.ExtractMultipartModel(contentType, body)
+	} else {
+		meta, err = usage.ExtractRequestMeta(body)
+	}
+
+	if err != nil {
+		if errors.Is(err, usage.ErrDuplicateModelKey) {
+			return meta, "invalid_request", "duplicate model key in request body"
+		}
+
+		return meta, "invalid_request", invalidMsg
+	}
+
+	if meta.Model == "" {
+		return meta, "missing_model", "model field is required"
+	}
+
+	if len(meta.Model) > usage.MaxModelBytes {
+		return meta, "invalid_model", "model name exceeds 256 bytes"
+	}
+
+	return meta, "", ""
+}
+
+func (s *Server) rewriteInferenceBody(
+	spec routeSpec,
+	contentType string,
+	body []byte,
+	meta *usage.RequestMeta,
+) ([]byte, string) {
+	forwardBody := body
+	forwardContentType := ""
+
+	for _, prefix := range s.cfg.Upstream.StripModelPrefixes {
+		if prefix == "" || !strings.HasPrefix(meta.Model, prefix) {
+			continue
+		}
+
+		meta.Model = strings.TrimPrefix(meta.Model, prefix)
+		if spec.BodyFormat == bodyFormatMultipart {
+			if ct, rewritten, err := usage.ReplaceMultipartModel(contentType, forwardBody, meta.Model); err == nil {
+				forwardContentType = ct
+				forwardBody = rewritten
+			}
+		} else {
+			forwardBody = usage.ReplaceModel(forwardBody, meta.Model)
+		}
+
+		break
+	}
+
+	if s.cfg.Upstream.InjectStreamUsage &&
+		meta.Stream &&
+		!meta.HasStreamOptions &&
+		spec.AllowStreamSplice {
+		forwardBody = usage.SpliceStreamOptions(forwardBody)
+	}
+
+	return forwardBody, forwardContentType
+}
+
 func (s *Server) runInferenceAttempt(
 	w http.ResponseWriter,
 	r *http.Request,
 	cl clientEntry,
 	listener activity.Listener,
-	endpoint usage.Endpoint,
+	spec routeSpec,
 	model string,
 	forwardBody []byte,
+	forwardContentType string,
 	startedAt time.Time,
 	deadline time.Time,
 	canRetry bool,
 ) bool {
+	endpoint := spec.Endpoint
 	reqCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
@@ -717,7 +768,7 @@ func (s *Server) runInferenceAttempt(
 		cl.id,
 		model,
 		cancel,
-		policy.AdmitOptions{ExemptConcurrency: endpoint == usage.EndpointEmbeddings},
+		policy.AdmitOptions{ExemptConcurrency: spec.ExemptConcurrency},
 	)
 	if !dec.Allowed {
 		s.recordRequest(activity.Record{
@@ -755,7 +806,7 @@ func (s *Server) runInferenceAttempt(
 	}
 	defer lease.Release()
 
-	resp, upErr := s.doUpstream(reqCtx, r, endpoint, forwardBody)
+	resp, upErr := s.doUpstream(reqCtx, r, endpoint, forwardBody, forwardContentType)
 	if upErr != nil {
 		s.handleUpstreamError(w, r, cl, listener, endpoint, model, startedAt, upErr)
 
@@ -780,7 +831,7 @@ func (s *Server) runInferenceAttempt(
 		resp,
 		cl,
 		listener,
-		endpoint,
+		spec,
 		model,
 		startedAt,
 		dec.ConcurrencyLimit,
@@ -899,6 +950,7 @@ func (s *Server) doUpstream(
 	in *http.Request,
 	endpoint usage.Endpoint,
 	body []byte,
+	contentType string,
 ) (*http.Response, error) {
 	target := s.upstreamURL.String() + string(endpoint)
 	if in.URL.RawQuery != "" {
@@ -925,7 +977,9 @@ func (s *Server) doUpstream(
 		req.Header.Set("Authorization", "Bearer "+s.cfg.Upstream.APIKey)
 	}
 
-	if req.Header.Get("Content-Type") == "" {
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	} else if req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
@@ -939,12 +993,13 @@ func (s *Server) relayResponse(
 	resp *http.Response,
 	cl clientEntry,
 	listener activity.Listener,
-	endpoint usage.Endpoint,
+	spec routeSpec,
 	model string,
 	startedAt time.Time,
 	concLimit int,
 	concAvail int,
 ) {
+	endpoint := spec.Endpoint
 	defer func() { _ = resp.Body.Close() }()
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -1047,7 +1102,7 @@ func (s *Server) relayResponse(
 			"status", resp.StatusCode,
 			"body_snippet", snippet,
 		)
-	} else if resp.StatusCode == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
+	} else if spec.ExpectsTokenUsage && resp.StatusCode == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
 		s.logger.Warn("completed inference response reported zero tokens",
 			"user", cl.userName,
 			"client", cl.id,

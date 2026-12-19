@@ -22,6 +22,22 @@ interface ModelsViewProps {
 type ModelSubView = 'catalog' | 'matrix'
 type ModelFilter = 'all' | 'members' | 'admin' | 'offline'
 
+function kindPillTone(kind: string | undefined): string {
+  switch (kind) {
+    case 'embedding':
+    case 'rerank':
+      return 'info'
+    case 'audio':
+      return 'purple'
+    case 'image':
+      return 'warn'
+    case 'decision':
+      return 'ok'
+    default:
+      return ''
+  }
+}
+
 export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewProps) {
   const [subView, setSubView] = useState<ModelSubView>('catalog')
   const [search, setSearch] = useState('')
@@ -364,7 +380,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                             )}
                           </td>
                           <td>
-                            <span class="pill">{m.kind ?? 'chat'}</span>
+                            <span class={`pill ${kindPillTone(m.kind)}`}>{m.kind ?? 'chat'}</span>
                           </td>
                           <td>
                             {m.tags && m.tags.length > 0 ? (

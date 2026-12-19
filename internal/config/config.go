@@ -79,8 +79,42 @@ func (s ModelScores) HasAny() bool {
 	return s.Overall != nil || s.Coding != nil || s.General != nil
 }
 
+// ModelKind identifies the workload kind of a Model.
+type ModelKind string
+
+const (
+	ModelKindChat      ModelKind = "chat"
+	ModelKindEmbedding ModelKind = "embedding"
+	ModelKindImage     ModelKind = "image"
+	ModelKindAudio     ModelKind = "audio"
+	ModelKindRerank    ModelKind = "rerank"
+	ModelKindDecision  ModelKind = "decision"
+)
+
+// NormalizeModelKind maps upstream model_type / type values to a canonical kapi model kind.
+// It returns "" when raw is empty or unrecognized.
+func NormalizeModelKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "chat", "llm", "vlm", "text", "completion", "completions":
+		return string(ModelKindChat)
+	case "embedding", "embeddings":
+		return string(ModelKindEmbedding)
+	case "rerank", "reranker":
+		return string(ModelKindRerank)
+	case "audio", "audio_stt", "audio_tts", "stt", "tts", "asr", "speech", "transcription":
+		return string(ModelKindAudio)
+	case "decision", "systemone":
+		return string(ModelKindDecision)
+	case "image", "image_generation", "image_edit", "diffusion":
+		return string(ModelKindImage)
+	default:
+		return ""
+	}
+}
+
 // ModelConfig holds optional per-model display metadata.
 type ModelConfig struct {
+	Kind   string      `koanf:"kind"`
 	URL    string      `koanf:"url"`
 	Tags   []string    `koanf:"tags"`
 	Scores ModelScores `koanf:"scores"`
@@ -382,6 +416,21 @@ func (c Config) validateModels() error {
 }
 
 func validateModelMetadata(id string, mc *ModelConfig) error {
+	if kind := strings.TrimSpace(mc.Kind); kind != "" {
+		norm := NormalizeModelKind(kind)
+		if norm == "" {
+			return fmt.Errorf(
+				"models.%s.kind %q must be one of chat, embedding, image, audio, rerank, decision",
+				id,
+				kind,
+			)
+		}
+
+		mc.Kind = norm
+	} else {
+		mc.Kind = ""
+	}
+
 	if err := validateOptionalScore(fmt.Sprintf("models.%s.scores.overall", id), mc.Scores.Overall); err != nil {
 		return err
 	}

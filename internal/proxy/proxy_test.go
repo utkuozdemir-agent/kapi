@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -910,4 +911,167 @@ func TestProxyBodyReadTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusRequestTimeout, resp.StatusCode, string(body))
 	require.Contains(t, string(body), `"request_timeout"`)
+}
+
+func TestProxyNonLLMRoutesAndModelKinds(t *testing.T) {
+	var lastModel atomic.Value
+	var lastPath atomic.Value
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastPath.Store(r.URL.Path)
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[
+				{"id":"chat-m","model_type":"vlm"},
+				{"id":"stt-m","model_type":"audio_stt"},
+				{"id":"tts-m","model_type":"audio_tts"},
+				{"id":"emb-m","model_type":"embedding"},
+				{"id":"rr-m","model_type":"reranker"},
+				{"id":"dec-m","model_type":"decision"},
+				{"id":"img-m","model_type":"image"}
+			]}`))
+		case "/v1/audio/transcriptions":
+			mr, err := r.MultipartReader()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			for {
+				p, err := mr.NextPart()
+				if err != nil {
+					break
+				}
+				if p.FormName() == "model" {
+					b, _ := io.ReadAll(p)
+					lastModel.Store(string(b))
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"text":"hello"}`))
+		case "/v1/audio/speech":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write([]byte{0x49, 0x44, 0x33, 0x04})
+		case "/v1/rerank":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":0.99}],"usage":{"total_tokens":42}}`))
+		case "/v1/systemone":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"decision":"yes","usage":{"input_tokens":19,"output_tokens":0}}`))
+		case "/v1/images/generations":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"b64_json":"aGVsbG8="}]}`))
+		case "/v1/images/edits":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"b64_json":"ZWRpdA=="}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(up.Close)
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Upstream.StripModelPrefixes = []string{"local/"}
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "sk-alice"}}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	actStore := activity.NewStore(50, time.Now)
+	srv, err := proxy.New(cfg, eng, nil, actStore, logger)
+	require.NoError(t, err)
+
+	_, err = srv.RefreshModels(t.Context())
+	require.NoError(t, err)
+
+	snap := eng.Snapshot()
+	require.Equal(t, "chat", snap.ModelKinds["chat-m"])
+	require.Equal(t, "audio", snap.ModelKinds["stt-m"])
+	require.Equal(t, "audio", snap.ModelKinds["tts-m"])
+	require.Equal(t, "embedding", snap.ModelKinds["emb-m"])
+	require.Equal(t, "rerank", snap.ModelKinds["rr-m"])
+	require.Equal(t, "decision", snap.ModelKinds["dec-m"])
+	require.Equal(t, "image", snap.ModelKinds["img-m"])
+
+	h := srv.Handler()
+
+	// Multipart STT with prefix strip.
+	var sttBuf bytes.Buffer
+	sttW := multipart.NewWriter(&sttBuf)
+	require.NoError(t, sttW.WriteField("model", "local/stt-m"))
+	fw, err := sttW.CreateFormFile("file", "a.wav")
+	require.NoError(t, err)
+	_, err = fw.Write([]byte("audio"))
+	require.NoError(t, err)
+	require.NoError(t, sttW.Close())
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/audio/transcriptions", &sttBuf)
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	req.Header.Set("Content-Type", sttW.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "stt-m", lastModel.Load())
+
+	// Duplicate model in multipart images/edits is rejected with 400.
+	var dupBuf bytes.Buffer
+	dupW := multipart.NewWriter(&dupBuf)
+	require.NoError(t, dupW.WriteField("model", "img-m"))
+	require.NoError(t, dupW.WriteField("Model", "other"))
+	require.NoError(t, dupW.Close())
+	dupReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/images/edits", &dupBuf)
+	dupReq.Header.Set("Authorization", "Bearer sk-alice")
+	dupReq.Header.Set("Content-Type", dupW.FormDataContentType())
+	dupRec := httptest.NewRecorder()
+	h.ServeHTTP(dupRec, dupReq)
+	require.Equal(t, http.StatusBadRequest, dupRec.Code)
+
+	// Binary TTS response.
+	ttsReq := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/v1/audio/speech", strings.NewReader(`{"model":"tts-m","input":"hi"}`),
+	)
+	ttsReq.Header.Set("Authorization", "Bearer sk-alice")
+	ttsRec := httptest.NewRecorder()
+	h.ServeHTTP(ttsRec, ttsReq)
+	require.Equal(t, http.StatusOK, ttsRec.Code)
+	require.Equal(t, "audio/mpeg", ttsRec.Header().Get("Content-Type"))
+	require.Equal(t, []byte{0x49, 0x44, 0x33, 0x04}, ttsRec.Body.Bytes())
+
+	// Rerank, decision, and image generation.
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/v1/rerank", `{"model":"rr-m","query":"q","documents":["a"]}`},
+		{"/v1/systemone", `{"model":"dec-m","input":"x"}`},
+		{"/v1/images/generations", `{"model":"img-m","prompt":"cat"}`},
+	} {
+		r2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body))
+		r2.Header.Set("Authorization", "Bearer sk-alice")
+		w2 := httptest.NewRecorder()
+		h.ServeHTTP(w2, r2)
+		require.Equal(t, http.StatusOK, w2.Code, "%s: %s", tc.path, w2.Body.String())
+	}
+
+	// Non-token endpoints (audio/image) must not emit zero-token warnings.
+	require.NotContains(t, logBuf.String(), "zero tokens")
+
+	// Activity kinds and systemone/rerank usage are recorded properly.
+	events := actStore.Recent()
+	byEndpoint := map[string]activity.Record{}
+	for _, ev := range events {
+		byEndpoint[ev.Endpoint] = ev
+	}
+	require.Equal(t, activity.KindAudio, byEndpoint["/v1/audio/transcriptions"].Kind)
+	require.Equal(t, activity.KindAudio, byEndpoint["/v1/audio/speech"].Kind)
+	require.Equal(t, activity.KindRerank, byEndpoint["/v1/rerank"].Kind)
+	require.Equal(t, int64(42), byEndpoint["/v1/rerank"].InputTokens)
+	require.Equal(t, activity.KindDecision, byEndpoint["/v1/systemone"].Kind)
+	require.Equal(t, int64(19), byEndpoint["/v1/systemone"].InputTokens)
+	require.Equal(t, int64(0), byEndpoint["/v1/systemone"].OutputTokens)
+	require.Equal(t, activity.KindImage, byEndpoint["/v1/images/generations"].Kind)
 }

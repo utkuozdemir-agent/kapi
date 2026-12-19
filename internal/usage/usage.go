@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"strings"
 	"time"
 )
@@ -13,11 +16,17 @@ import (
 type Endpoint string
 
 const (
-	EndpointChatCompletions Endpoint = "/v1/chat/completions"
-	EndpointResponses       Endpoint = "/v1/responses"
-	EndpointCompletions     Endpoint = "/v1/completions"
-	EndpointEmbeddings      Endpoint = "/v1/embeddings"
-	EndpointMessages        Endpoint = "/v1/messages"
+	EndpointChatCompletions     Endpoint = "/v1/chat/completions"
+	EndpointResponses           Endpoint = "/v1/responses"
+	EndpointCompletions         Endpoint = "/v1/completions"
+	EndpointEmbeddings          Endpoint = "/v1/embeddings"
+	EndpointMessages            Endpoint = "/v1/messages"
+	EndpointAudioTranscriptions Endpoint = "/v1/audio/transcriptions"
+	EndpointAudioSpeech         Endpoint = "/v1/audio/speech"
+	EndpointRerank              Endpoint = "/v1/rerank"
+	EndpointSystemOne           Endpoint = "/v1/systemone"
+	EndpointImagesGenerations   Endpoint = "/v1/images/generations"
+	EndpointImagesEdits         Endpoint = "/v1/images/edits"
 )
 
 // RequestMeta holds the minimal fields extracted from an inference POST body.
@@ -104,6 +113,122 @@ func ExtractRequestMeta(body []byte) (RequestMeta, error) {
 		Stream:           stream,
 		HasStreamOptions: hasOpts,
 	}, nil
+}
+
+// ExtractMultipartModel extracts the exact "model" form field from a multipart/form-data body.
+// Duplicate keys matching "model" case-insensitively are rejected with ErrDuplicateModelKey.
+func ExtractMultipartModel(contentType string, body []byte) (string, error) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "multipart/form-data" {
+		return "", errors.New("request content-type must be multipart/form-data")
+	}
+
+	boundary := params["boundary"]
+	if boundary == "" {
+		return "", errors.New("multipart/form-data boundary is missing")
+	}
+
+	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+
+	var (
+		model         string
+		modelKeyCount int
+	)
+
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
+			return "", fmt.Errorf("read multipart part: %w", err)
+		}
+
+		name := part.FormName()
+		if !strings.EqualFold(name, "model") {
+			_ = part.Close()
+
+			continue
+		}
+
+		modelKeyCount++
+		if modelKeyCount > 1 {
+			_ = part.Close()
+
+			return "", ErrDuplicateModelKey
+		}
+
+		raw, readErr := io.ReadAll(io.LimitReader(part, MaxModelBytes+2))
+		_ = part.Close()
+		if readErr != nil {
+			return "", fmt.Errorf("read multipart model field: %w", readErr)
+		}
+
+		if name == "model" {
+			model = strings.TrimSpace(string(raw))
+		}
+	}
+
+	return model, nil
+}
+
+// ReplaceMultipartModel rewrites the exact "model" form field in a multipart/form-data body,
+// copying every other part and header verbatim, and returns the new Content-Type and body.
+func ReplaceMultipartModel(contentType string, body []byte, newModel string) (string, []byte, error) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "multipart/form-data" {
+		return "", nil, errors.New("request content-type must be multipart/form-data")
+	}
+
+	boundary := params["boundary"]
+	if boundary == "" {
+		return "", nil, errors.New("multipart/form-data boundary is missing")
+	}
+
+	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	var out bytes.Buffer
+	writer := multipart.NewWriter(&out)
+
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
+			return "", nil, fmt.Errorf("read multipart part: %w", err)
+		}
+
+		pw, createErr := writer.CreatePart(part.Header)
+		if createErr != nil {
+			_ = part.Close()
+
+			return "", nil, fmt.Errorf("create multipart part: %w", createErr)
+		}
+
+		if part.FormName() == "model" {
+			_, copyErr := io.WriteString(pw, newModel)
+			_ = part.Close()
+			if copyErr != nil {
+				return "", nil, fmt.Errorf("write multipart model field: %w", copyErr)
+			}
+
+			continue
+		}
+
+		_, copyErr := io.Copy(pw, part)
+		_ = part.Close()
+		if copyErr != nil {
+			return "", nil, fmt.Errorf("copy multipart part: %w", copyErr)
+		}
+	}
+
+	if err := writer.Close(); err != nil {
+		return "", nil, fmt.Errorf("close multipart writer: %w", err)
+	}
+
+	return writer.FormDataContentType(), out.Bytes(), nil
 }
 
 // ReplaceModel rewrites the top-level "model" field of a JSON request body.
@@ -286,7 +411,13 @@ func (o *StreamObserver) processLine(line []byte) {
 		o.parseResponsesStreamEvent(payload)
 	case EndpointMessages:
 		o.parseAnthropicStreamEvent(payload)
-	case EndpointEmbeddings:
+	case EndpointEmbeddings,
+		EndpointAudioTranscriptions,
+		EndpointAudioSpeech,
+		EndpointRerank,
+		EndpointSystemOne,
+		EndpointImagesGenerations,
+		EndpointImagesEdits:
 	}
 }
 
@@ -520,6 +651,59 @@ func ParseJSONUsage(endpoint Endpoint, body []byte) Summary {
 		obs.mergeAnthropicUsage(resp.Usage)
 
 		return obs.Finish()
+
+	case EndpointSystemOne, EndpointAudioTranscriptions:
+		var resp struct {
+			Usage *struct {
+				InputTokens  int64 `json:"input_tokens"`
+				PromptTokens int64 `json:"prompt_tokens"`
+				OutputTokens int64 `json:"output_tokens"`
+			} `json:"usage"`
+		}
+
+		if err := json.Unmarshal(body, &resp); err != nil || resp.Usage == nil {
+			return Summary{}
+		}
+
+		inTok := resp.Usage.InputTokens
+		if inTok == 0 {
+			inTok = resp.Usage.PromptTokens
+		}
+
+		return Summary{
+			HasUsage:     true,
+			InputTokens:  inTok,
+			OutputTokens: resp.Usage.OutputTokens,
+		}
+
+	case EndpointRerank:
+		var resp struct {
+			Usage *struct {
+				TotalTokens  int64 `json:"total_tokens"`
+				PromptTokens int64 `json:"prompt_tokens"`
+				InputTokens  int64 `json:"input_tokens"`
+			} `json:"usage"`
+		}
+
+		if err := json.Unmarshal(body, &resp); err != nil || resp.Usage == nil {
+			return Summary{}
+		}
+
+		inTok := resp.Usage.InputTokens
+		if inTok == 0 {
+			inTok = resp.Usage.PromptTokens
+		}
+		if inTok == 0 {
+			inTok = resp.Usage.TotalTokens
+		}
+
+		return Summary{
+			HasUsage:    true,
+			InputTokens: inTok,
+		}
+
+	case EndpointAudioSpeech, EndpointImagesGenerations, EndpointImagesEdits:
+		return Summary{}
 	}
 
 	return Summary{}

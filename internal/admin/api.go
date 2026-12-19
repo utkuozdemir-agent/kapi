@@ -712,6 +712,11 @@ func (s *Server) buildStatus() api.Status {
 	for _, m := range snap.DiscoveredModels {
 		mc := s.meta.Models[m]
 		kind := api.Chat
+		if mc.Kind != "" {
+			kind = api.ModelKind(mc.Kind)
+		} else if dk := snap.ModelKinds[m]; dk != "" {
+			kind = api.ModelKind(dk)
+		}
 		am := api.Model{
 			Id:            m,
 			Kind:          &kind,
