@@ -17,6 +17,72 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for ActivityEventListener.
+const (
+	Proxy        ActivityEventListener = "proxy"
+	TrustedProxy ActivityEventListener = "trusted_proxy"
+)
+
+// Valid indicates whether the value is a known member of the ActivityEventListener enum.
+func (e ActivityEventListener) Valid() bool {
+	switch e {
+	case Proxy:
+		return true
+	case TrustedProxy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ConfigUserRole.
+const (
+	ConfigUserRoleAdmin  ConfigUserRole = "admin"
+	ConfigUserRoleMember ConfigUserRole = "member"
+)
+
+// Valid indicates whether the value is a known member of the ConfigUserRole enum.
+func (e ConfigUserRole) Valid() bool {
+	switch e {
+	case ConfigUserRoleAdmin:
+		return true
+	case ConfigUserRoleMember:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ModelKind.
+const (
+	Audio     ModelKind = "audio"
+	Chat      ModelKind = "chat"
+	Decision  ModelKind = "decision"
+	Embedding ModelKind = "embedding"
+	Image     ModelKind = "image"
+	Rerank    ModelKind = "rerank"
+)
+
+// Valid indicates whether the value is a known member of the ModelKind enum.
+func (e ModelKind) Valid() bool {
+	switch e {
+	case Audio:
+		return true
+	case Chat:
+		return true
+	case Decision:
+		return true
+	case Embedding:
+		return true
+	case Image:
+		return true
+	case Rerank:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReservationKind.
 const (
 	Auto   ReservationKind = "auto"
@@ -29,6 +95,42 @@ func (e ReservationKind) Valid() bool {
 	case Auto:
 		return true
 	case Manual:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionRole.
+const (
+	SessionRoleAdmin  SessionRole = "admin"
+	SessionRoleMember SessionRole = "member"
+)
+
+// Valid indicates whether the value is a known member of the SessionRole enum.
+func (e SessionRole) Valid() bool {
+	switch e {
+	case SessionRoleAdmin:
+		return true
+	case SessionRoleMember:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionScope.
+const (
+	SessionScopeAdmin  SessionScope = "admin"
+	SessionScopeMember SessionScope = "member"
+)
+
+// Valid indicates whether the value is a known member of the SessionScope enum.
+func (e SessionScope) Valid() bool {
+	switch e {
+	case SessionScopeAdmin:
+		return true
+	case SessionScopeMember:
 		return true
 	default:
 		return false
@@ -64,16 +166,61 @@ func (e UserAccess) Valid() bool {
 
 // Defines values for UserRole.
 const (
-	Admin  UserRole = "admin"
-	Member UserRole = "member"
+	UserRoleAdmin  UserRole = "admin"
+	UserRoleMember UserRole = "member"
 )
 
 // Valid indicates whether the value is a known member of the UserRole enum.
 func (e UserRole) Valid() bool {
 	switch e {
-	case Admin:
+	case UserRoleAdmin:
 		return true
-	case Member:
+	case UserRoleMember:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListActivityParamsResult.
+const (
+	ListActivityParamsResultAll    ListActivityParamsResult = "all"
+	ListActivityParamsResultDenied ListActivityParamsResult = "denied"
+	ListActivityParamsResultError  ListActivityParamsResult = "error"
+	ListActivityParamsResultOk     ListActivityParamsResult = "ok"
+)
+
+// Valid indicates whether the value is a known member of the ListActivityParamsResult enum.
+func (e ListActivityParamsResult) Valid() bool {
+	switch e {
+	case ListActivityParamsResultAll:
+		return true
+	case ListActivityParamsResultDenied:
+		return true
+	case ListActivityParamsResultError:
+		return true
+	case ListActivityParamsResultOk:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListActivityParamsSort.
+const (
+	DurationDesc ListActivityParamsSort = "duration_desc"
+	Newest       ListActivityParamsSort = "newest"
+	Oldest       ListActivityParamsSort = "oldest"
+)
+
+// Valid indicates whether the value is a known member of the ListActivityParamsSort enum.
+func (e ListActivityParamsSort) Valid() bool {
+	switch e {
+	case DurationDesc:
+		return true
+	case Newest:
+		return true
+	case Oldest:
 		return true
 	default:
 		return false
@@ -95,35 +242,49 @@ type ActiveRequest struct {
 	UserName  string    `json:"user_name"`
 }
 
-// Activity defines model for Activity.
-type Activity struct {
-	// Denied Denied events kept in memory.
+// ActivityEvent defines model for ActivityEvent.
+type ActivityEvent struct {
+	At              time.Time              `json:"at"`
+	CacheReadTokens *int64                 `json:"cache_read_tokens,omitempty"`
+	Client          string                 `json:"client"`
+	DecodeSeconds   *float64               `json:"decode_seconds,omitempty"`
+	Denied          bool                   `json:"denied"`
+	DurationMs      *int64                 `json:"duration_ms,omitempty"`
+	Endpoint        string                 `json:"endpoint"`
+	Id              int64                  `json:"id"`
+	InputTokens     *int64                 `json:"input_tokens,omitempty"`
+	Kind            ModelKind              `json:"kind"`
+	Listener        *ActivityEventListener `json:"listener,omitempty"`
+	Model           string                 `json:"model"`
+	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
+	Reason          *string                `json:"reason,omitempty"`
+	Status          int                    `json:"status"`
+	Stream          bool                   `json:"stream"`
+	TtftMs          *int64                 `json:"ttft_ms,omitempty"`
+	Upstream        string                 `json:"upstream"`
+	User            string                 `json:"user"`
+	UserName        string                 `json:"user_name"`
+}
+
+// ActivityEventListener defines model for ActivityEvent.Listener.
+type ActivityEventListener string
+
+// ActivityPage defines model for ActivityPage.
+type ActivityPage struct {
+	// Capacity Maximum number of events retained in memory.
+	Capacity int `json:"capacity"`
+
+	// Denied Denied events retained.
 	Denied int             `json:"denied"`
 	Events []ActivityEvent `json:"events"`
 
-	// Matched Events that match the `denied` filter, of which at most `limit` are returned.
-	Matched int `json:"matched"`
+	// Matched Events matching the active filters before cursor and limit.
+	Matched    int        `json:"matched"`
+	NextBefore *int64     `json:"next_before,omitempty"`
+	OldestAt   *time.Time `json:"oldest_at,omitempty"`
 
-	// Total Events kept in memory.
+	// Total Total events retained.
 	Total int `json:"total"`
-}
-
-// ActivityEvent defines model for ActivityEvent.
-type ActivityEvent struct {
-	At     time.Time `json:"at"`
-	Client string    `json:"client"`
-	Denied bool      `json:"denied"`
-
-	// Duration How long the request took, as a Go duration string.
-	Duration     *string `json:"duration,omitempty"`
-	Endpoint     string  `json:"endpoint"`
-	InputTokens  *int64  `json:"input_tokens,omitempty"`
-	Model        string  `json:"model"`
-	OutputTokens *int64  `json:"output_tokens,omitempty"`
-	Reason       *string `json:"reason,omitempty"`
-	Status       int     `json:"status"`
-	User         string  `json:"user"`
-	UserName     string  `json:"user_name"`
 }
 
 // AutoReserveRequest defines model for AutoReserveRequest.
@@ -151,6 +312,72 @@ type Concurrency struct {
 	// Max The configured upstream concurrency limit, 0 when unlimited.
 	Max int `json:"max"`
 }
+
+// ConfigClient defines model for ConfigClient.
+type ConfigClient struct {
+	AutoReserve bool    `json:"auto_reserve"`
+	HasKey      bool    `json:"has_key"`
+	Id          string  `json:"id"`
+	Identity    *string `json:"identity,omitempty"`
+	User        string  `json:"user"`
+}
+
+// ConfigPolicy defines model for ConfigPolicy.
+type ConfigPolicy struct {
+	ActivityBufferSize                 int    `json:"activity_buffer_size"`
+	AutoReserveCooldown                string `json:"auto_reserve_cooldown"`
+	DefaultMemberAccess                string `json:"default_member_access"`
+	DrainRetryTimeout                  string `json:"drain_retry_timeout"`
+	MemberAutoReserveMaxDuration       string `json:"member_auto_reserve_max_duration"`
+	MemberAutoReserveReacquireCooldown string `json:"member_auto_reserve_reacquire_cooldown"`
+}
+
+// ConfigSummary defines model for ConfigSummary.
+type ConfigSummary struct {
+	AdminListen        string         `json:"admin_listen"`
+	Clients            []ConfigClient `json:"clients"`
+	Policy             ConfigPolicy   `json:"policy"`
+	ProxyListen        string         `json:"proxy_listen"`
+	StateFile          string         `json:"state_file"`
+	TrustedHeader      *string        `json:"trusted_header,omitempty"`
+	TrustedProxyListen *string        `json:"trusted_proxy_listen,omitempty"`
+	Ui                 ConfigUI       `json:"ui"`
+	Upstream           ConfigUpstream `json:"upstream"`
+	Users              []ConfigUser   `json:"users"`
+}
+
+// ConfigUI defines model for ConfigUI.
+type ConfigUI struct {
+	DashboardUrl     *string `json:"dashboard_url,omitempty"`
+	ModelUrlTemplate *string `json:"model_url_template,omitempty"`
+	ProxyUrl         *string `json:"proxy_url,omitempty"`
+}
+
+// ConfigUpstream defines model for ConfigUpstream.
+type ConfigUpstream struct {
+	HasApiKey             bool      `json:"has_api_key"`
+	HeaderTimeout         string    `json:"header_timeout"`
+	InjectStreamUsage     bool      `json:"inject_stream_usage"`
+	MaxBodyBytes          int64     `json:"max_body_bytes"`
+	MaxConcurrentRequests int       `json:"max_concurrent_requests"`
+	Name                  *string   `json:"name,omitempty"`
+	RetryOnStatus         *[]int    `json:"retry_on_status,omitempty"`
+	StreamWriteTimeout    string    `json:"stream_write_timeout"`
+	StripModelPrefixes    *[]string `json:"strip_model_prefixes,omitempty"`
+	Type                  *string   `json:"type,omitempty"`
+	Url                   string    `json:"url"`
+}
+
+// ConfigUser defines model for ConfigUser.
+type ConfigUser struct {
+	AutoReserve bool           `json:"auto_reserve"`
+	Id          string         `json:"id"`
+	Name        string         `json:"name"`
+	Role        ConfigUserRole `json:"role"`
+}
+
+// ConfigUserRole defines model for ConfigUser.Role.
+type ConfigUserRole string
 
 // Duration A Go duration string such as `30m` or `2h`, greater than zero.
 type Duration = string
@@ -180,9 +407,13 @@ type MaintenanceRequest struct {
 
 // Model defines model for Model.
 type Model struct {
-	Id            string     `json:"id"`
-	LastUsed      *time.Time `json:"last_used,omitempty"`
-	MemberEnabled bool       `json:"member_enabled"`
+	Id            string       `json:"id"`
+	Kind          *ModelKind   `json:"kind,omitempty"`
+	LastUsed      *time.Time   `json:"last_used,omitempty"`
+	MemberEnabled bool         `json:"member_enabled"`
+	Scores        *ModelScores `json:"scores,omitempty"`
+	Tags          *[]string    `json:"tags,omitempty"`
+	Url           *string      `json:"url,omitempty"`
 }
 
 // ModelAccessRequest defines model for ModelAccessRequest.
@@ -197,6 +428,19 @@ type ModelAccessRequest struct {
 
 // ModelID A model ID as the upstream lists it, such as `org/model`.
 type ModelID = string
+
+// ModelKind defines model for ModelKind.
+type ModelKind string
+
+// ModelScores defines model for ModelScores.
+type ModelScores struct {
+	Coding      *int    `json:"coding,omitempty"`
+	General     *int    `json:"general,omitempty"`
+	Overall     *int    `json:"overall,omitempty"`
+	Rank        *int    `json:"rank,omitempty"`
+	ScoredTotal *int    `json:"scored_total,omitempty"`
+	Source      *string `json:"source,omitempty"`
+}
 
 // Pause defines model for Pause.
 type Pause struct {
@@ -265,23 +509,45 @@ type ReservationUpdate struct {
 	StartAt *time.Time `json:"start_at,omitempty"`
 }
 
+// Session defines model for Session.
+type Session struct {
+	Role     SessionRole  `json:"role"`
+	Scope    SessionScope `json:"scope"`
+	User     *ID          `json:"user,omitempty"`
+	UserName *string      `json:"user_name,omitempty"`
+}
+
+// SessionRole defines model for Session.Role.
+type SessionRole string
+
+// SessionScope defines model for Session.Scope.
+type SessionScope string
+
 // Status defines model for Status.
 type Status struct {
-	Activity    Activity        `json:"activity"`
-	Concurrency Concurrency     `json:"concurrency"`
-	Maintenance Maintenance     `json:"maintenance"`
-	Models      []Model         `json:"models"`
-	Now         time.Time       `json:"now"`
-	Requests    []ActiveRequest `json:"requests"`
+	// AutoReserveCooldown A Go duration string such as `30m` or `2h`, greater than zero.
+	AutoReserveCooldown *Duration       `json:"auto_reserve_cooldown,omitempty"`
+	Concurrency         Concurrency     `json:"concurrency"`
+	Maintenance         Maintenance     `json:"maintenance"`
+	Models              []Model         `json:"models"`
+	Now                 time.Time       `json:"now"`
+	Requests            []ActiveRequest `json:"requests"`
 
 	// Reservation The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone.
 	Reservation *Reservation `json:"reservation"`
 
 	// StaleModels Models in the stored state that the upstream no longer returns.
-	StaleModels []string `json:"stale_models"`
-	Upstream    Upstream `json:"upstream"`
-	Users       []User   `json:"users"`
-	Version     string   `json:"version"`
+	StaleModels []string  `json:"stale_models"`
+	Ui          *StatusUI `json:"ui,omitempty"`
+	Upstream    Upstream  `json:"upstream"`
+	Users       []User    `json:"users"`
+	Version     string    `json:"version"`
+}
+
+// StatusUI defines model for StatusUI.
+type StatusUI struct {
+	DashboardUrl *string `json:"dashboard_url,omitempty"`
+	ProxyUrl     *string `json:"proxy_url,omitempty"`
 }
 
 // Upstream defines model for Upstream.
@@ -291,23 +557,32 @@ type Upstream struct {
 	Error      *string    `json:"error,omitempty"`
 	Healthy    bool       `json:"healthy"`
 	ModelCount *int       `json:"model_count,omitempty"`
+	Name       *string    `json:"name,omitempty"`
+	Type       *string    `json:"type,omitempty"`
+	Url        *string    `json:"url,omitempty"`
 }
 
 // User defines model for User.
 type User struct {
 	// Access The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
 	// rejects every request while enabled.
-	Access          UserAccess      `json:"access"`
-	ActiveModels    *[]string       `json:"active_models,omitempty"`
-	AutoReserve     UserAutoReserve `json:"auto_reserve"`
-	Clients         []Client        `json:"clients"`
-	Id              ID              `json:"id"`
-	LastActive      *time.Time      `json:"last_active,omitempty"`
-	Name            string          `json:"name"`
-	Pause           *Pause          `json:"pause,omitempty"`
-	Role            UserRole        `json:"role"`
-	SessionRequests int64           `json:"session_requests"`
-	SessionTokens   int64           `json:"session_tokens"`
+	Access       UserAccess      `json:"access"`
+	ActiveModels *[]string       `json:"active_models,omitempty"`
+	AutoReserve  UserAutoReserve `json:"auto_reserve"`
+
+	// AvailableAt Earliest estimated time when the user can run inference. Absent when available now or indefinite.
+	AvailableAt *time.Time `json:"available_at,omitempty"`
+	Clients     []Client   `json:"clients"`
+	Id          ID         `json:"id"`
+
+	// Indefinite True when the user is unavailable indefinitely (manual reservation, pause, or maintenance).
+	Indefinite      *bool      `json:"indefinite,omitempty"`
+	LastActive      *time.Time `json:"last_active,omitempty"`
+	Name            string     `json:"name"`
+	Pause           *Pause     `json:"pause,omitempty"`
+	Role            UserRole   `json:"role"`
+	SessionRequests int64      `json:"session_requests"`
+	SessionTokens   int64      `json:"session_tokens"`
 }
 
 // UserAccess The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
@@ -339,6 +614,29 @@ type Conflict = Error
 // NotFound defines model for NotFound.
 type NotFound = Error
 
+// ListActivityParams defines parameters for ListActivity.
+type ListActivityParams struct {
+	User     *ID                       `form:"user,omitempty" json:"user,omitempty"`
+	Client   *string                   `form:"client,omitempty" json:"client,omitempty"`
+	Model    *string                   `form:"model,omitempty" json:"model,omitempty"`
+	Kind     *ModelKind                `form:"kind,omitempty" json:"kind,omitempty"`
+	Endpoint *string                   `form:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Result   *ListActivityParamsResult `form:"result,omitempty" json:"result,omitempty"`
+	Reason   *string                   `form:"reason,omitempty" json:"reason,omitempty"`
+	Since    *time.Time                `form:"since,omitempty" json:"since,omitempty"`
+	Until    *time.Time                `form:"until,omitempty" json:"until,omitempty"`
+	Sort     *ListActivityParamsSort   `form:"sort,omitempty" json:"sort,omitempty"`
+	Before   *int64                    `form:"before,omitempty" json:"before,omitempty"`
+	After    *int64                    `form:"after,omitempty" json:"after,omitempty"`
+	Limit    *int                      `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListActivityParamsResult defines parameters for ListActivity.
+type ListActivityParamsResult string
+
+// ListActivityParamsSort defines parameters for ListActivity.
+type ListActivityParamsSort string
+
 // PruneModelParams defines parameters for PruneModel.
 type PruneModelParams struct {
 	Model ModelID `form:"model" json:"model"`
@@ -348,15 +646,6 @@ type PruneModelParams struct {
 type CancelReservationParams struct {
 	// User Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled.
 	User *ID `form:"user,omitempty" json:"user,omitempty"`
-}
-
-// GetStatusParams defines parameters for GetStatus.
-type GetStatusParams struct {
-	// Denied Filter recent activity. `true` returns only denials, `false` only admitted requests, absent returns both.
-	Denied *bool `form:"denied,omitempty" json:"denied,omitempty"`
-
-	// Limit Maximum number of recent activity events to return.
-	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // EnableMaintenanceJSONRequestBody defines body for EnableMaintenance for application/json ContentType.
@@ -379,6 +668,15 @@ type PauseUserJSONRequestBody = PauseRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
+	// (GET /activity)
+	ListActivity(w http.ResponseWriter, r *http.Request, params ListActivityParams)
+	// GetActivity Return one retained request record by ID.
+	// (GET /activity/{id})
+	GetActivity(w http.ResponseWriter, r *http.Request, id int64)
+	// GetConfig Return the effective configuration with secrets redacted.
+	// (GET /config)
+	GetConfig(w http.ResponseWriter, r *http.Request)
 	// DisableMaintenance End maintenance drain mode.
 	// (DELETE /maintenance)
 	DisableMaintenance(w http.ResponseWriter, r *http.Request)
@@ -412,9 +710,12 @@ type ServerInterface interface {
 	// SetReservation Reserve the upstream exclusively for one user.
 	// (PUT /reservation)
 	SetReservation(w http.ResponseWriter, r *http.Request)
-	// GetStatus The full current state, taken from one consistent snapshot.
+	// GetSession The current caller scope, role, and user identity.
+	// (GET /session)
+	GetSession(w http.ResponseWriter, r *http.Request)
+	// GetStatus The current operational state, taken from one consistent snapshot.
 	// (GET /status)
-	GetStatus(w http.ResponseWriter, r *http.Request, params GetStatusParams)
+	GetStatus(w http.ResponseWriter, r *http.Request)
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(w http.ResponseWriter, r *http.Request, user UserID)
@@ -434,6 +735,235 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ListActivity operation middleware
+func (siw *ServerInterfaceWrapper) ListActivity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListActivityParams
+
+	// ------------- Optional query parameter "user" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "user", r.URL.Query(), &params.User, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "client" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "client", r.URL.Query(), &params.Client, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "client"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "client", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "model" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "model", r.URL.Query(), &params.Model, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "model"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "model", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "endpoint" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "endpoint", r.URL.Query(), &params.Endpoint, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "endpoint"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "endpoint", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "result" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "result", r.URL.Query(), &params.Result, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "result"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "result", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "reason" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "reason", r.URL.Query(), &params.Reason, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "reason"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "reason", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "until" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "until", r.URL.Query(), &params.Until, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "until"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "until", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sort"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sort", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "after" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "after", r.URL.Query(), &params.After, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "after"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "after", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListActivity(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetActivity operation middleware
+func (siw *ServerInterfaceWrapper) GetActivity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetActivity(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetConfig operation middleware
+func (siw *ServerInterfaceWrapper) GetConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // DisableMaintenance operation middleware
 func (siw *ServerInterfaceWrapper) DisableMaintenance(w http.ResponseWriter, r *http.Request) {
@@ -639,43 +1169,25 @@ func (siw *ServerInterfaceWrapper) SetReservation(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// GetSession operation middleware
+func (siw *ServerInterfaceWrapper) GetSession(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSession(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetStatus operation middleware
 func (siw *ServerInterfaceWrapper) GetStatus(w http.ResponseWriter, r *http.Request) {
 
-	var err error
-	_ = err
-
-	// Parameter object where we will unmarshal all parameters from the context
-	var params GetStatusParams
-
-	// ------------- Optional query parameter "denied" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "denied", r.URL.Query(), &params.Denied, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "denied"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "denied", Err: err})
-		}
-		return
-	}
-
-	// ------------- Optional query parameter "limit" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
-		}
-		return
-	}
-
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetStatus(w, r, params)
+		siw.Handler.GetStatus(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -884,7 +1396,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/openapi.yaml", wrapper.GetOpenAPISpec)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/session", wrapper.GetSession)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/status", wrapper.GetStatus)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activity", wrapper.ListActivity)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activity/{id}", wrapper.GetActivity)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/config", wrapper.GetConfig)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/maintenance", wrapper.DisableMaintenance)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/maintenance", wrapper.EnableMaintenance)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/reservation", wrapper.CancelReservation)
@@ -909,6 +1425,113 @@ type BadRequestJSONResponse Error
 type ConflictJSONResponse Error
 
 type NotFoundJSONResponse Error
+
+type ListActivityRequestObject struct {
+	Params ListActivityParams
+}
+
+type ListActivityResponseObject interface {
+	VisitListActivityResponse(w http.ResponseWriter) error
+}
+
+type ListActivity200JSONResponse ActivityPage
+
+func (response ListActivity200JSONResponse) VisitListActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListActivity400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListActivity400JSONResponse) VisitListActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetActivityRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type GetActivityResponseObject interface {
+	VisitGetActivityResponse(w http.ResponseWriter) error
+}
+
+type GetActivity200JSONResponse ActivityEvent
+
+func (response GetActivity200JSONResponse) VisitGetActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetActivity400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetActivity400JSONResponse) VisitGetActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetActivity404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetActivity404JSONResponse) VisitGetActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetConfigRequestObject struct {
+}
+
+type GetConfigResponseObject interface {
+	VisitGetConfigResponse(w http.ResponseWriter) error
+}
+
+type GetConfig200JSONResponse ConfigSummary
+
+func (response GetConfig200JSONResponse) VisitGetConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type DisableMaintenanceRequestObject struct {
 }
@@ -1316,8 +1939,28 @@ func (response SetReservation404JSONResponse) VisitSetReservationResponse(w http
 	return err
 }
 
+type GetSessionRequestObject struct {
+}
+
+type GetSessionResponseObject interface {
+	VisitGetSessionResponse(w http.ResponseWriter) error
+}
+
+type GetSession200JSONResponse Session
+
+func (response GetSession200JSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetStatusRequestObject struct {
-	Params GetStatusParams
 }
 
 type GetStatusResponseObject interface {
@@ -1488,6 +2131,15 @@ func (response PauseUser404JSONResponse) VisitPauseUserResponse(w http.ResponseW
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
+	// (GET /activity)
+	ListActivity(ctx context.Context, request ListActivityRequestObject) (ListActivityResponseObject, error)
+	// GetActivity Return one retained request record by ID.
+	// (GET /activity/{id})
+	GetActivity(ctx context.Context, request GetActivityRequestObject) (GetActivityResponseObject, error)
+	// GetConfig Return the effective configuration with secrets redacted.
+	// (GET /config)
+	GetConfig(ctx context.Context, request GetConfigRequestObject) (GetConfigResponseObject, error)
 	// DisableMaintenance End maintenance drain mode.
 	// (DELETE /maintenance)
 	DisableMaintenance(ctx context.Context, request DisableMaintenanceRequestObject) (DisableMaintenanceResponseObject, error)
@@ -1521,7 +2173,10 @@ type StrictServerInterface interface {
 	// SetReservation Reserve the upstream exclusively for one user.
 	// (PUT /reservation)
 	SetReservation(ctx context.Context, request SetReservationRequestObject) (SetReservationResponseObject, error)
-	// GetStatus The full current state, taken from one consistent snapshot.
+	// GetSession The current caller scope, role, and user identity.
+	// (GET /session)
+	GetSession(ctx context.Context, request GetSessionRequestObject) (GetSessionResponseObject, error)
+	// GetStatus The current operational state, taken from one consistent snapshot.
 	// (GET /status)
 	GetStatus(ctx context.Context, request GetStatusRequestObject) (GetStatusResponseObject, error)
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
@@ -1575,6 +2230,82 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictHTTPServerOptions
+}
+
+// ListActivity operation middleware
+func (sh *strictHandler) ListActivity(w http.ResponseWriter, r *http.Request, params ListActivityParams) {
+	var request ListActivityRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListActivity(ctx, request.(ListActivityRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListActivity")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListActivityResponseObject); ok {
+		if err := validResponse.VisitListActivityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetActivity operation middleware
+func (sh *strictHandler) GetActivity(w http.ResponseWriter, r *http.Request, id int64) {
+	var request GetActivityRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetActivity(ctx, request.(GetActivityRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetActivity")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetActivityResponseObject); ok {
+		if err := validResponse.VisitGetActivityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetConfig operation middleware
+func (sh *strictHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
+	var request GetConfigRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetConfig(ctx, request.(GetConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetConfigResponseObject); ok {
+		if err := validResponse.VisitGetConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // DisableMaintenance operation middleware
@@ -1878,11 +2609,33 @@ func (sh *strictHandler) SetReservation(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// GetStatus operation middleware
-func (sh *strictHandler) GetStatus(w http.ResponseWriter, r *http.Request, params GetStatusParams) {
-	var request GetStatusRequestObject
+// GetSession operation middleware
+func (sh *strictHandler) GetSession(w http.ResponseWriter, r *http.Request) {
+	var request GetSessionRequestObject
 
-	request.Params = params
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSession(ctx, request.(GetSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSessionResponseObject); ok {
+		if err := validResponse.VisitGetSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetStatus operation middleware
+func (sh *strictHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
+	var request GetStatusRequestObject
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.GetStatus(ctx, request.(GetStatusRequestObject))

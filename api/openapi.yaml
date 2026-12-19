@@ -25,6 +25,8 @@ tags:
   - name: users
   - name: models
   - name: requests
+  - name: activity
+  - name: config
 paths:
   /openapi.yaml:
     get:
@@ -38,25 +40,23 @@ paths:
             application/yaml:
               schema:
                 type: string
+  /session:
+    get:
+      operationId: getSession
+      summary: The current caller scope, role, and user identity.
+      tags: [status]
+      responses:
+        "200":
+          description: Current session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
   /status:
     get:
       operationId: getStatus
-      summary: The full current state, taken from one consistent snapshot.
+      summary: The current operational state, taken from one consistent snapshot.
       tags: [status]
-      parameters:
-        - name: denied
-          in: query
-          description: Filter recent activity. `true` returns only denials, `false` only admitted requests, absent returns both.
-          schema:
-            type: boolean
-        - name: limit
-          in: query
-          description: Maximum number of recent activity events to return.
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 10000
-            default: 20
       responses:
         "200":
           description: Current state.
@@ -66,6 +66,122 @@ paths:
                 $ref: "#/components/schemas/Status"
         "400":
           $ref: "#/components/responses/BadRequest"
+  /activity:
+    get:
+      operationId: listActivity
+      summary: Query retained inference request records with filters, sorting, and cursor pagination.
+      tags: [activity]
+      parameters:
+        - name: user
+          in: query
+          schema:
+            $ref: "#/components/schemas/ID"
+        - name: client
+          in: query
+          schema:
+            type: string
+        - name: model
+          in: query
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModelKind"
+        - name: endpoint
+          in: query
+          schema:
+            type: string
+        - name: result
+          in: query
+          schema:
+            type: string
+            enum: [all, ok, denied, error]
+            default: all
+        - name: reason
+          in: query
+          schema:
+            type: string
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, oldest, duration_desc]
+            default: newest
+        - name: before
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: after
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        "200":
+          description: Filtered page of request records.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivityPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /activity/{id}:
+    get:
+      operationId: getActivity
+      summary: Return one retained request record by ID.
+      tags: [activity]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "200":
+          description: Request record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivityEvent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /config:
+    get:
+      operationId: getConfig
+      summary: Return the effective configuration with secrets redacted.
+      tags: [config]
+      responses:
+        "200":
+          description: Redacted effective configuration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigSummary"
   /maintenance:
     put:
       operationId: enableMaintenance
@@ -429,15 +545,33 @@ components:
       properties:
         aborted:
           type: integer
+    Session:
+      type: object
+      required: [scope, role]
+      properties:
+        scope:
+          type: string
+          enum: [admin, member]
+        role:
+          type: string
+          enum: [admin, member]
+        user:
+          $ref: "#/components/schemas/ID"
+        user_name:
+          type: string
     Status:
       type: object
-      required: [version, now, maintenance, upstream, concurrency, reservation, users, models, stale_models, requests, activity]
+      required: [version, now, maintenance, upstream, concurrency, reservation, users, models, stale_models, requests]
       properties:
         version:
           type: string
         now:
           type: string
           format: date-time
+        auto_reserve_cooldown:
+          $ref: "#/components/schemas/Duration"
+        ui:
+          $ref: "#/components/schemas/StatusUI"
         maintenance:
           $ref: "#/components/schemas/Maintenance"
         upstream:
@@ -466,8 +600,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ActiveRequest"
-        activity:
-          $ref: "#/components/schemas/Activity"
+    StatusUI:
+      type: object
+      properties:
+        dashboard_url:
+          type: string
+        proxy_url:
+          type: string
     Maintenance:
       type: object
       required: [enabled]
@@ -480,6 +619,12 @@ components:
       type: object
       required: [healthy]
       properties:
+        name:
+          type: string
+        type:
+          type: string
+        url:
+          type: string
         healthy:
           type: boolean
         checked_at:
@@ -550,6 +695,13 @@ components:
           description: |
             The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
             rejects every request while enabled.
+        available_at:
+          type: string
+          format: date-time
+          description: Earliest estimated time when the user can run inference. Absent when available now or indefinite.
+        indefinite:
+          type: boolean
+          description: True when the user is unavailable indefinitely (manual reservation, pause, or maintenance).
         pause:
           $ref: "#/components/schemas/Pause"
         auto_reserve:
@@ -597,17 +749,45 @@ components:
         auto_reserve:
           type: boolean
           description: True when the client is in the configured Auto-Reserve subset of its user.
+    ModelKind:
+      type: string
+      enum: [chat, embedding, image, audio, rerank, decision]
+    ModelScores:
+      type: object
+      properties:
+        overall:
+          type: integer
+        coding:
+          type: integer
+        general:
+          type: integer
+        source:
+          type: string
+        rank:
+          type: integer
+        scored_total:
+          type: integer
     Model:
       type: object
       required: [id, member_enabled]
       properties:
         id:
           type: string
+        kind:
+          $ref: "#/components/schemas/ModelKind"
         member_enabled:
           type: boolean
         last_used:
           type: string
           format: date-time
+        url:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        scores:
+          $ref: "#/components/schemas/ModelScores"
     ActiveRequest:
       type: object
       required: [id, user, user_name, client, model, started_at]
@@ -626,30 +806,47 @@ components:
         started_at:
           type: string
           format: date-time
-    Activity:
+    ActivityPage:
       type: object
-      required: [total, denied, matched, events]
+      required: [total, denied, matched, capacity, events]
       properties:
         total:
           type: integer
-          description: Events kept in memory.
+          description: Total events retained.
         denied:
           type: integer
-          description: Denied events kept in memory.
+          description: Denied events retained.
         matched:
           type: integer
-          description: Events that match the `denied` filter, of which at most `limit` are returned.
+          description: Events matching the active filters before cursor and limit.
+        capacity:
+          type: integer
+          description: Maximum number of events retained in memory.
+        oldest_at:
+          type: string
+          format: date-time
+        next_before:
+          type: integer
+          format: int64
         events:
           type: array
           items:
             $ref: "#/components/schemas/ActivityEvent"
     ActivityEvent:
       type: object
-      required: [at, user, user_name, client, model, endpoint, status, denied]
+      required: [id, at, upstream, user, user_name, client, model, endpoint, kind, stream, status, denied]
       properties:
+        id:
+          type: integer
+          format: int64
         at:
           type: string
           format: date-time
+        upstream:
+          type: string
+        listener:
+          type: string
+          enum: [proxy, trusted_proxy]
         user:
           type: string
         user_name:
@@ -660,18 +857,142 @@ components:
           type: string
         endpoint:
           type: string
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        stream:
+          type: boolean
         status:
           type: integer
         denied:
           type: boolean
         reason:
           type: string
-        duration:
-          type: string
-          description: How long the request took, as a Go duration string.
+        duration_ms:
+          type: integer
+          format: int64
+        ttft_ms:
+          type: integer
+          format: int64
+        decode_seconds:
+          type: number
+          format: double
         input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
           type: integer
           format: int64
         output_tokens:
           type: integer
           format: int64
+    ConfigSummary:
+      type: object
+      required: [proxy_listen, admin_listen, state_file, upstream, policy, ui, users, clients]
+      properties:
+        proxy_listen:
+          type: string
+        trusted_proxy_listen:
+          type: string
+        trusted_header:
+          type: string
+        admin_listen:
+          type: string
+        state_file:
+          type: string
+        upstream:
+          $ref: "#/components/schemas/ConfigUpstream"
+        policy:
+          $ref: "#/components/schemas/ConfigPolicy"
+        ui:
+          $ref: "#/components/schemas/ConfigUI"
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConfigUser"
+        clients:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConfigClient"
+    ConfigUpstream:
+      type: object
+      required: [url, has_api_key, inject_stream_usage, header_timeout, stream_write_timeout, max_body_bytes, max_concurrent_requests]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+        url:
+          type: string
+        has_api_key:
+          type: boolean
+        inject_stream_usage:
+          type: boolean
+        strip_model_prefixes:
+          type: array
+          items:
+            type: string
+        retry_on_status:
+          type: array
+          items:
+            type: integer
+        header_timeout:
+          type: string
+        stream_write_timeout:
+          type: string
+        max_body_bytes:
+          type: integer
+          format: int64
+        max_concurrent_requests:
+          type: integer
+    ConfigPolicy:
+      type: object
+      required: [default_member_access, auto_reserve_cooldown, drain_retry_timeout, member_auto_reserve_max_duration, member_auto_reserve_reacquire_cooldown, activity_buffer_size]
+      properties:
+        default_member_access:
+          type: string
+        auto_reserve_cooldown:
+          type: string
+        drain_retry_timeout:
+          type: string
+        member_auto_reserve_max_duration:
+          type: string
+        member_auto_reserve_reacquire_cooldown:
+          type: string
+        activity_buffer_size:
+          type: integer
+    ConfigUI:
+      type: object
+      properties:
+        dashboard_url:
+          type: string
+        proxy_url:
+          type: string
+        model_url_template:
+          type: string
+    ConfigUser:
+      type: object
+      required: [id, name, role, auto_reserve]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+          enum: [admin, member]
+        auto_reserve:
+          type: boolean
+    ConfigClient:
+      type: object
+      required: [id, user, has_key, auto_reserve]
+      properties:
+        id:
+          type: string
+        user:
+          type: string
+        has_key:
+          type: boolean
+        identity:
+          type: string
+        auto_reserve:
+          type: boolean

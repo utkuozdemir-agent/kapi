@@ -31,14 +31,23 @@ func newAPIFixture(t *testing.T) *apiFixture {
 	t.Helper()
 
 	cfg := config.Default()
+	cfg.Upstream.Name = "studio"
+	cfg.Upstream.Type = "omlx"
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Upstream.APIKey = "super-secret-upstream-key"
+	cfg.UI.DashboardURL = "https://grafana.example.com/d/kapi"
+	cfg.UI.ProxyURL = "https://proxy.example.com/v1"
+	overall := 88
+	cfg.Models = map[string]config.ModelConfig{
+		"m1": {URL: "https://example.com/m1", Tags: []string{"fast"}, Scores: config.ModelScores{Overall: &overall}},
+	}
 	cfg.Users = map[string]config.UserConfig{
 		"alice": {Name: "Alice", Role: config.RoleAdmin},
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli": {User: "alice", Key: "k1", AutoReserve: true},
-		"bob_cli":   {User: "bob", Key: "k2"},
+		"alice_cli": {User: "alice", Key: "super-secret-alice-key", AutoReserve: true},
+		"bob_cli":   {User: "bob", Key: "super-secret-bob-key"},
 	}
 
 	f := &apiFixture{logs: &bytes.Buffer{}, now: time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)}
@@ -52,6 +61,16 @@ func newAPIFixture(t *testing.T) *apiFixture {
 	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1", "org/m2"}}, nil, actStore,
 		slog.New(slog.NewTextHandler(f.logs, nil)))
 	require.NoError(t, err)
+	srv.SetMeta(admin.Meta{
+		Version:      "v1.0.0-test",
+		UpstreamName: cfg.Upstream.Name,
+		UpstreamType: cfg.Upstream.Type,
+		UpstreamURL:  cfg.Upstream.URL,
+		DashboardURL: cfg.UI.DashboardURL,
+		ProxyURL:     cfg.UI.ProxyURL,
+		Models:       cfg.Models,
+		Config:       &cfg,
+	})
 
 	f.eng = eng
 	f.activity = actStore
@@ -249,7 +268,12 @@ func TestAPIModels(t *testing.T) {
 	f.do(t, http.MethodPatch, "/api/v1/models", `{"model":"org/m2","member_enabled":true}`, http.StatusNoContent)
 
 	st := f.status(t)
-	require.Equal(t, []api.Model{{Id: "m1"}, {Id: "org/m2", MemberEnabled: true}}, st.Models)
+	require.Len(t, st.Models, 2)
+	require.Equal(t, "m1", st.Models[0].Id)
+	require.False(t, st.Models[0].MemberEnabled)
+	require.Equal(t, "org/m2", st.Models[1].Id)
+	require.True(t, st.Models[1].MemberEnabled)
+	require.Equal(t, "https://huggingface.co/org/m2", *st.Models[1].Url)
 
 	f.do(t, http.MethodPatch, "/api/v1/models", `{"all":true,"member_enabled":true}`, http.StatusNoContent)
 	require.True(t, f.status(t).Models[0].MemberEnabled)
@@ -339,7 +363,7 @@ func TestAPIErrorsAndSpec(t *testing.T) {
 	require.Equal(t, api.Spec, rec.Body.Bytes())
 
 	st := f.status(t)
-	require.Equal(t, "dev", st.Version)
+	require.Equal(t, "v1.0.0-test", st.Version)
 	require.False(t, st.Maintenance.Enabled)
 	require.Len(t, st.Users, 2)
 	require.Empty(t, f.logs.String(), "reads are not logged")
@@ -359,37 +383,140 @@ func TestAPIActivity(t *testing.T) {
 
 	f := newAPIFixture(t)
 
-	f.activity.Record(
-		activity.Record{UserID: "bob", Model: "m1", Status: 200, Duration: 1234567 * time.Microsecond},
-	)
-	f.activity.Record(
-		activity.Record{UserID: "bob", Model: "m1", Status: 503, Denied: true, Reason: "reservation"},
-	)
-	f.activity.Record(activity.Record{UserID: "alice", Model: "m1", Status: 200})
+	r1 := f.activity.Record(activity.Record{
+		Upstream:        "studio",
+		Listener:        activity.ListenerProxy,
+		UserID:          "bob",
+		UserName:        "Bob",
+		ClientID:        "bob_cli",
+		Model:           "m1",
+		Endpoint:        "/v1/chat/completions",
+		Kind:            activity.KindChat,
+		Stream:          true,
+		Status:          200,
+		Duration:        1234 * time.Millisecond,
+		TTFT:            120 * time.Millisecond,
+		DecodeSeconds:   0.5,
+		HasUsage:        true,
+		InputTokens:     100,
+		CacheReadTokens: 80,
+		OutputTokens:    20,
+	})
+	f.activity.Record(activity.Record{
+		Upstream: "studio",
+		Listener: activity.ListenerTrustedProxy,
+		UserID:   "bob",
+		UserName: "Bob",
+		ClientID: "bob_cli",
+		Model:    "m1",
+		Endpoint: "/v1/chat/completions",
+		Kind:     activity.KindChat,
+		Status:   503,
+		Denied:   true,
+		Reason:   "reservation",
+	})
+	f.activity.Record(activity.Record{
+		Upstream: "studio",
+		Listener: activity.ListenerProxy,
+		UserID:   "alice",
+		UserName: "Alice",
+		ClientID: "alice_cli",
+		Model:    "m1",
+		Endpoint: "/v1/embeddings",
+		Kind:     activity.KindEmbedding,
+		Status:   200,
+	})
 
-	var st api.Status
-	require.NoError(t, json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/status?denied=true", "", http.StatusOK), &st))
-	require.Equal(t, 3, st.Activity.Total)
-	require.Equal(t, 1, st.Activity.Denied)
-	require.Equal(t, 1, st.Activity.Matched)
-	require.Equal(t, "reservation", *st.Activity.Events[0].Reason)
+	// /status no longer carries activity, and now includes enriched upstream/model/ui fields.
+	st := f.status(t)
+	require.Equal(t, "studio", *st.Upstream.Name)
+	require.Equal(t, "omlx", *st.Upstream.Type)
+	require.Equal(t, "http://127.0.0.1:8000", *st.Upstream.Url)
+	require.NotNil(t, st.AutoReserveCooldown)
+	require.NotNil(t, st.Ui)
+	require.Equal(t, "https://grafana.example.com/d/kapi", *st.Ui.DashboardUrl)
+	require.Equal(t, "m1", st.Models[0].Id)
+	require.Equal(t, api.Chat, *st.Models[0].Kind)
+	require.Equal(t, "https://example.com/m1", *st.Models[0].Url)
+	require.Equal(t, 88, *st.Models[0].Scores.Overall)
 
+	// Denied filter.
+	var page api.ActivityPage
 	require.NoError(
 		t,
-		json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/status?denied=false&limit=1", "", http.StatusOK), &st),
+		json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/activity?result=denied", "", http.StatusOK), &page),
 	)
-	require.Equal(t, 2, st.Activity.Matched)
-	require.Len(t, st.Activity.Events, 1)
+	require.Equal(t, 3, page.Total)
+	require.Equal(t, 1, page.Denied)
+	require.Equal(t, 1, page.Matched)
+	require.Equal(t, 100, page.Capacity)
+	require.Equal(t, "reservation", *page.Events[0].Reason)
 
-	require.NoError(t, json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/status", "", http.StatusOK), &st))
-	require.Len(t, st.Activity.Events, 3)
-	durations := []string{}
-	for _, ev := range st.Activity.Events {
-		if ev.Duration != nil {
-			durations = append(durations, *ev.Duration)
+	// Limit + cursor pagination.
+	require.NoError(
+		t,
+		json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/activity?result=ok&limit=1", "", http.StatusOK), &page),
+	)
+	require.Equal(t, 2, page.Matched)
+	require.Len(t, page.Events, 1)
+	require.NotNil(t, page.NextBefore)
+
+	// Single event detail.
+	var ev api.ActivityEvent
+	require.NoError(t, json.Unmarshal(
+		f.do(t, http.MethodGet, "/api/v1/activity/"+strconv.FormatUint(r1.ID, 10), "", http.StatusOK),
+		&ev,
+	))
+	require.Equal(t, strconv.FormatUint(r1.ID, 10), strconv.FormatInt(ev.Id, 10))
+	require.Equal(t, int64(1234), *ev.DurationMs)
+	require.Equal(t, int64(120), *ev.TtftMs)
+	require.Equal(t, int64(80), *ev.CacheReadTokens)
+
+	// Missing ID returns 404; invalid filter returns 400.
+	f.do(t, http.MethodGet, "/api/v1/activity/999", "", http.StatusNotFound)
+	f.do(t, http.MethodGet, "/api/v1/activity?result=invalid", "", http.StatusBadRequest)
+}
+
+func TestAPISessionAndConfigRedactsSecrets(t *testing.T) {
+	t.Parallel()
+
+	f := newAPIFixture(t)
+
+	var sess api.Session
+	require.NoError(t, json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/session", "", http.StatusOK), &sess))
+	require.Equal(t, api.SessionScopeAdmin, sess.Scope)
+	require.Equal(t, api.SessionRoleAdmin, sess.Role)
+
+	raw := f.do(t, http.MethodGet, "/api/v1/config", "", http.StatusOK)
+	require.NotContains(t, string(raw), "super-secret-upstream-key")
+	require.NotContains(t, string(raw), "super-secret-alice-key")
+	require.NotContains(t, string(raw), "super-secret-bob-key")
+
+	var cfg api.ConfigSummary
+	require.NoError(t, json.Unmarshal(raw, &cfg))
+	require.True(t, cfg.Upstream.HasApiKey)
+	require.Len(t, cfg.Users, 2)
+	require.Len(t, cfg.Clients, 2)
+	require.True(t, cfg.Clients[0].HasKey)
+	require.True(t, cfg.Clients[1].HasKey)
+}
+
+func FuzzActivityAPI(f *testing.F) {
+	f.Add("result=denied&limit=10")
+	f.Add("sort=duration_desc&before=2&after=1")
+	f.Add("since=not-a-time")
+	f.Add("unknown=1")
+
+	f.Fuzz(func(t *testing.T, query string) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/activity?"+query, nil)
+		if err != nil {
+			return
 		}
-	}
-	require.Equal(t, []string{"1.235s"}, durations)
+
+		fix := newAPIFixture(t)
+		rec := httptest.NewRecorder()
+		fix.h.ServeHTTP(rec, req)
+	})
 }
 
 func findUser(t *testing.T, st api.Status, id string) api.User {

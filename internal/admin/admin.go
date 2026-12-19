@@ -53,6 +53,7 @@ type Meta struct {
 	ProxyURL         string
 	ModelURLTemplate string
 	Models           map[string]config.ModelConfig
+	Config           *config.Config
 }
 
 // Server serves the loginless control UI, Prometheus /metrics, and /healthz on --admin-listen.

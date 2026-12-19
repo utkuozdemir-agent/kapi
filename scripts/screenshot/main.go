@@ -260,6 +260,7 @@ func run(outPath string, width, height int) error {
 		DashboardURL: cfg.UI.DashboardURL,
 		ProxyURL:     cfg.UI.ProxyURL,
 		Models:       cfg.Models,
+		Config:       &cfg,
 	})
 
 	adminTS := httptest.NewServer(adminSrv.Handler())

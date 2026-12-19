@@ -102,6 +102,7 @@ func run() error {
 		ProxyURL:         cfg.UI.ProxyURL,
 		ModelURLTemplate: cfg.UI.ModelURLTemplate,
 		Models:           cfg.Models,
+		Config:           &cfg,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

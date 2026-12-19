@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -257,13 +258,121 @@ func (c controlAPI) GetOpenAPISpec(
 	}, nil
 }
 
-func (c controlAPI) GetStatus(_ context.Context, req api.GetStatusRequestObject) (api.GetStatusResponseObject, error) {
-	limit := defaultActivityLimit
-	if req.Params.Limit != nil {
-		limit = *req.Params.Limit
+func (c controlAPI) GetSession(
+	context.Context, api.GetSessionRequestObject,
+) (api.GetSessionResponseObject, error) {
+	return api.GetSession200JSONResponse{
+		Scope: api.SessionScopeAdmin,
+		Role:  api.SessionRoleAdmin,
+	}, nil
+}
+
+func (c controlAPI) GetStatus(context.Context, api.GetStatusRequestObject) (api.GetStatusResponseObject, error) {
+	return api.GetStatus200JSONResponse(c.s.buildStatus()), nil
+}
+
+func (c controlAPI) ListActivity(
+	_ context.Context, req api.ListActivityRequestObject,
+) (api.ListActivityResponseObject, error) {
+	q := activity.Query{}
+	if req.Params.User != nil {
+		q.User = *req.Params.User
 	}
 
-	return api.GetStatus200JSONResponse(c.s.buildStatus(req.Params.Denied, limit)), nil
+	if req.Params.Client != nil {
+		q.Client = *req.Params.Client
+	}
+
+	if req.Params.Model != nil {
+		q.Model = *req.Params.Model
+	}
+
+	if req.Params.Kind != nil {
+		q.Kind = activity.Kind(*req.Params.Kind)
+	}
+
+	if req.Params.Endpoint != nil {
+		q.Endpoint = *req.Params.Endpoint
+	}
+
+	if req.Params.Result != nil {
+		q.Result = activity.ResultFilter(*req.Params.Result)
+	}
+
+	if req.Params.Reason != nil {
+		q.Reason = *req.Params.Reason
+	}
+
+	if req.Params.Since != nil {
+		q.Since = *req.Params.Since
+	}
+
+	if req.Params.Until != nil {
+		q.Until = *req.Params.Until
+	}
+
+	if req.Params.Sort != nil {
+		q.Sort = activity.SortOrder(*req.Params.Sort)
+	}
+
+	if req.Params.Before != nil {
+		q.Before = uint64(*req.Params.Before) //nolint:gosec // schema requires >= 1
+	}
+
+	if req.Params.After != nil {
+		q.After = uint64(*req.Params.After) //nolint:gosec // schema requires >= 1
+	}
+
+	if req.Params.Limit != nil {
+		q.Limit = *req.Params.Limit
+	}
+
+	var page activity.Page
+	if c.s.activity != nil {
+		page = c.s.activity.Query(q)
+	} else {
+		page.Events = []activity.Record{}
+	}
+
+	out := api.ActivityPage{
+		Total:    page.Total,
+		Denied:   page.Denied,
+		Matched:  page.Matched,
+		Capacity: page.Capacity,
+		OldestAt: optional(page.OldestAt),
+		Events:   make([]api.ActivityEvent, 0, len(page.Events)),
+	}
+	if page.NextBefore > 0 {
+		nb := int64(page.NextBefore) //nolint:gosec // sequence counter never reaches 2^63
+		out.NextBefore = &nb
+	}
+
+	for _, ev := range page.Events {
+		out.Events = append(out.Events, apiActivityEvent(ev))
+	}
+
+	return api.ListActivity200JSONResponse(out), nil
+}
+
+func (c controlAPI) GetActivity(
+	_ context.Context, req api.GetActivityRequestObject,
+) (api.GetActivityResponseObject, error) {
+	if c.s.activity == nil {
+		return nil, &apiError{status: http.StatusNotFound, code: "not_found", msg: "activity event not found"}
+	}
+
+	rec, ok := c.s.activity.Get(uint64(req.Id)) //nolint:gosec // schema requires >= 1
+	if !ok {
+		return nil, &apiError{status: http.StatusNotFound, code: "not_found", msg: "activity event not found"}
+	}
+
+	return api.GetActivity200JSONResponse(apiActivityEvent(rec)), nil
+}
+
+func (c controlAPI) GetConfig(
+	context.Context, api.GetConfigRequestObject,
+) (api.GetConfigResponseObject, error) {
+	return api.GetConfig200JSONResponse(c.s.buildConfigSummary()), nil
 }
 
 func (c controlAPI) EnableMaintenance(
@@ -498,7 +607,7 @@ func (c controlAPI) CancelRequest(
 	return api.CancelRequest204Response{}, nil
 }
 
-func (s *Server) buildStatus(denied *bool, limit int) api.Status {
+func (s *Server) buildStatus() api.Status {
 	snap := s.engine.Snapshot()
 
 	ver := s.meta.Version
@@ -506,19 +615,18 @@ func (s *Server) buildStatus(denied *bool, limit int) api.Status {
 		ver = "dev"
 	}
 
-	var recent []activity.Record
-	if s.activity != nil {
-		recent = s.activity.Recent()
-	}
-
 	st := api.Status{
-		Version: ver,
-		Now:     snap.Now,
+		Version:             ver,
+		Now:                 snap.Now,
+		AutoReserveCooldown: optional(formatCooldown(snap.AutoReserveCooldown)),
 		Maintenance: api.Maintenance{
 			Enabled: snap.Maintenance,
 			Reason:  optional(snap.MaintenanceReason),
 		},
 		Upstream: api.Upstream{
+			Name:       optional(s.meta.UpstreamName),
+			Type:       optional(s.meta.UpstreamType),
+			Url:        optional(s.meta.UpstreamURL),
 			Healthy:    snap.Upstream.Healthy,
 			CheckedAt:  optional(snap.Upstream.LastCheck),
 			Error:      optional(snap.Upstream.LastError),
@@ -534,19 +642,57 @@ func (s *Server) buildStatus(denied *bool, limit int) api.Status {
 		Models:      make([]api.Model, 0, len(snap.DiscoveredModels)),
 		StaleModels: append([]string{}, snap.StaleModels...),
 		Requests:    make([]api.ActiveRequest, 0, len(snap.ActiveRequestList)),
-		Activity:    apiActivity(recent, denied, limit),
+	}
+
+	if s.meta.DashboardURL != "" || s.meta.ProxyURL != "" {
+		st.Ui = &api.StatusUI{
+			DashboardUrl: optional(s.meta.DashboardURL),
+			ProxyUrl:     optional(s.meta.ProxyURL),
+		}
 	}
 
 	for _, u := range snap.Users {
 		st.Users = append(st.Users, apiUser(u))
 	}
 
+	ranks, scoredTotal := computeOverallRanks(snap.DiscoveredModels, s.meta.Models)
 	for _, m := range snap.DiscoveredModels {
-		st.Models = append(st.Models, api.Model{
+		mc := s.meta.Models[m]
+		kind := api.Chat
+		am := api.Model{
 			Id:            m,
+			Kind:          &kind,
 			MemberEnabled: snap.ModelMemberEnabled[m],
 			LastUsed:      optional(snap.ModelLastUsed[m]),
-		})
+			Url:           optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
+		}
+
+		tags := make([]string, 0, len(mc.Tags))
+		for _, raw := range mc.Tags {
+			if t := strings.TrimSpace(raw); t != "" {
+				tags = append(tags, t)
+			}
+		}
+		if len(tags) > 0 {
+			am.Tags = &tags
+		}
+
+		if mc.Scores.HasAny() {
+			sc := &api.ModelScores{
+				Overall: mc.Scores.Overall,
+				Coding:  mc.Scores.Coding,
+				General: mc.Scores.General,
+				Source:  optional(strings.TrimSpace(mc.Scores.Source)),
+			}
+			if r := ranks[m]; r > 0 && scoredTotal >= 2 {
+				sc.Rank = &r
+				sc.ScoredTotal = &scoredTotal
+			}
+
+			am.Scores = sc
+		}
+
+		st.Models = append(st.Models, am)
 	}
 
 	for _, r := range snap.ActiveRequestList {
@@ -626,6 +772,14 @@ func apiUser(u policy.UserSnapshot) api.User {
 		SessionTokens:   u.SessionTokens,
 	}
 
+	if u.AvailableAt < 0 {
+		indef := true
+		out.Indefinite = &indef
+	} else if u.AvailableAt > 0 {
+		at := time.Unix(u.AvailableAt, 0).UTC()
+		out.AvailableAt = &at
+	}
+
 	if u.AutoReserveEnabled && u.AutoReserveCooldown > 0 {
 		out.AutoReserve.Cooldown = optional(formatCooldown(u.AutoReserveCooldown))
 	}
@@ -661,42 +815,147 @@ func apiAccess(state policy.AccessState) api.UserAccess {
 	return api.Allowed
 }
 
-func apiActivity(events []activity.Record, denied *bool, limit int) api.Activity {
-	out := api.Activity{Total: len(events), Events: make([]api.ActivityEvent, 0, min(len(events), limit))}
-
-	for _, ev := range events {
-		if ev.Denied {
-			out.Denied++
-		}
-
-		if denied != nil && ev.Denied != *denied {
-			continue
-		}
-
-		out.Matched++
-		if len(out.Events) >= limit {
-			continue
-		}
-
-		e := api.ActivityEvent{
-			At:           ev.At,
-			User:         ev.UserID,
-			UserName:     ev.UserName,
-			Client:       ev.ClientID,
-			Model:        ev.Model,
-			Endpoint:     ev.Endpoint,
-			Status:       ev.Status,
-			Denied:       ev.Denied,
-			Reason:       optional(ev.Reason),
-			InputTokens:  optional(ev.InputTokens),
-			OutputTokens: optional(ev.OutputTokens),
-		}
-		if ev.Duration > 0 {
-			e.Duration = optional(ev.Duration.Round(time.Millisecond).String())
-		}
-
-		out.Events = append(out.Events, e)
+func apiActivityEvent(ev activity.Record) api.ActivityEvent {
+	kind := api.ModelKind(ev.Kind)
+	if kind == "" {
+		kind = api.Chat
 	}
 
-	return out
+	e := api.ActivityEvent{
+		Id:       int64(ev.ID), //nolint:gosec // sequence counter never reaches 2^63
+		At:       ev.At,
+		Upstream: ev.Upstream,
+		User:     ev.UserID,
+		UserName: ev.UserName,
+		Client:   ev.ClientID,
+		Model:    ev.Model,
+		Endpoint: ev.Endpoint,
+		Kind:     kind,
+		Stream:   ev.Stream,
+		Status:   ev.Status,
+		Denied:   ev.Denied,
+		Reason:   optional(ev.Reason),
+	}
+	if ev.Listener != "" {
+		l := api.ActivityEventListener(ev.Listener)
+		e.Listener = &l
+	}
+
+	if ev.Duration > 0 {
+		ms := ev.Duration.Milliseconds()
+		e.DurationMs = &ms
+	}
+
+	if ev.TTFT > 0 {
+		ms := ev.TTFT.Milliseconds()
+		e.TtftMs = &ms
+	}
+
+	if ev.DecodeSeconds > 0 {
+		ds := ev.DecodeSeconds
+		e.DecodeSeconds = &ds
+	}
+
+	if ev.HasUsage || ev.InputTokens > 0 || ev.CacheReadTokens > 0 || ev.OutputTokens > 0 {
+		e.InputTokens = optional(ev.InputTokens)
+		e.CacheReadTokens = optional(ev.CacheReadTokens)
+		e.OutputTokens = optional(ev.OutputTokens)
+	}
+
+	return e
+}
+
+func (s *Server) buildConfigSummary() api.ConfigSummary {
+	if s.meta.Config == nil {
+		return api.ConfigSummary{
+			Upstream: api.ConfigUpstream{
+				Name: optional(s.meta.UpstreamName),
+				Type: optional(s.meta.UpstreamType),
+				Url:  s.meta.UpstreamURL,
+			},
+			Ui: api.ConfigUI{
+				DashboardUrl:     optional(s.meta.DashboardURL),
+				ProxyUrl:         optional(s.meta.ProxyURL),
+				ModelUrlTemplate: optional(s.meta.ModelURLTemplate),
+			},
+			Users:   []api.ConfigUser{},
+			Clients: []api.ConfigClient{},
+		}
+	}
+
+	cfg := s.meta.Config
+	users := make([]api.ConfigUser, 0, len(cfg.Users))
+	for id, u := range cfg.Users {
+		users = append(users, api.ConfigUser{
+			Id:          id,
+			Name:        u.Name,
+			Role:        api.ConfigUserRole(u.Role),
+			AutoReserve: u.AutoReserve,
+		})
+	}
+	slices.SortFunc(users, func(a, b api.ConfigUser) int {
+		return strings.Compare(a.Id, b.Id)
+	})
+
+	clients := make([]api.ConfigClient, 0, len(cfg.Clients))
+	for id, cl := range cfg.Clients {
+		clients = append(clients, api.ConfigClient{
+			Id:          id,
+			User:        cl.User,
+			HasKey:      strings.TrimSpace(cl.Key) != "",
+			Identity:    optional(cl.Identity),
+			AutoReserve: cl.AutoReserve,
+		})
+	}
+	slices.SortFunc(clients, func(a, b api.ConfigClient) int {
+		return strings.Compare(a.Id, b.Id)
+	})
+
+	var prefixes *[]string
+	if len(cfg.Upstream.StripModelPrefixes) > 0 {
+		p := slices.Clone(cfg.Upstream.StripModelPrefixes)
+		prefixes = &p
+	}
+
+	var retryStatuses *[]int
+	if len(cfg.Upstream.RetryOnStatus) > 0 {
+		rs := slices.Clone(cfg.Upstream.RetryOnStatus)
+		retryStatuses = &rs
+	}
+
+	return api.ConfigSummary{
+		ProxyListen:        cfg.ProxyListen,
+		TrustedProxyListen: optional(cfg.TrustedProxyListen),
+		TrustedHeader:      optional(cfg.TrustedHeader),
+		AdminListen:        cfg.AdminListen,
+		StateFile:          cfg.StateFile,
+		Upstream: api.ConfigUpstream{
+			Name:                  optional(cfg.Upstream.Name),
+			Type:                  optional(cfg.Upstream.Type),
+			Url:                   cfg.Upstream.URL,
+			HasApiKey:             strings.TrimSpace(cfg.Upstream.APIKey) != "",
+			InjectStreamUsage:     cfg.Upstream.InjectStreamUsage,
+			StripModelPrefixes:    prefixes,
+			RetryOnStatus:         retryStatuses,
+			HeaderTimeout:         cfg.Upstream.HeaderTimeout.String(),
+			StreamWriteTimeout:    cfg.Upstream.StreamWriteTimeout.String(),
+			MaxBodyBytes:          cfg.Upstream.MaxBodyBytes,
+			MaxConcurrentRequests: cfg.Upstream.MaxConcurrentRequests,
+		},
+		Policy: api.ConfigPolicy{
+			DefaultMemberAccess:                string(cfg.Policy.DefaultMemberAccess),
+			AutoReserveCooldown:                cfg.Policy.AutoReserveCooldown.String(),
+			DrainRetryTimeout:                  cfg.Policy.DrainRetryTimeout.String(),
+			MemberAutoReserveMaxDuration:       cfg.Policy.MemberAutoReserveMaxDuration.String(),
+			MemberAutoReserveReacquireCooldown: cfg.Policy.MemberAutoReserveReacquireCooldown.String(),
+			ActivityBufferSize:                 cfg.Policy.ActivityBufferSize,
+		},
+		Ui: api.ConfigUI{
+			DashboardUrl:     optional(cfg.UI.DashboardURL),
+			ProxyUrl:         optional(cfg.UI.ProxyURL),
+			ModelUrlTemplate: optional(cfg.UI.ModelURLTemplate),
+		},
+		Users:   users,
+		Clients: clients,
+	}
 }

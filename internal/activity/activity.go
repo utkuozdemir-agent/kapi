@@ -1,13 +1,18 @@
 package activity
 
 import (
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/utkuozdemir/kapi/internal/usage"
 )
 
-const defaultCapacity = 100
+const (
+	defaultCapacity   = 100
+	defaultQueryLimit = 50
+	maxQueryLimit     = 500
+)
 
 // Listener identifies which proxy listener received an inference request.
 type Listener string
@@ -23,7 +28,58 @@ type Kind string
 const (
 	KindChat      Kind = "chat"
 	KindEmbedding Kind = "embedding"
+	KindImage     Kind = "image"
+	KindAudio     Kind = "audio"
+	KindRerank    Kind = "rerank"
+	KindDecision  Kind = "decision"
 )
+
+// ResultFilter selects which request outcomes match a Query.
+type ResultFilter string
+
+const (
+	ResultAll    ResultFilter = "all"
+	ResultOK     ResultFilter = "ok"
+	ResultDenied ResultFilter = "denied"
+	ResultError  ResultFilter = "error"
+)
+
+// SortOrder selects how Query results are ordered.
+type SortOrder string
+
+const (
+	SortNewest       SortOrder = "newest"
+	SortOldest       SortOrder = "oldest"
+	SortDurationDesc SortOrder = "duration_desc"
+)
+
+// Query describes filters, ordering, and cursor bounds for Store.Query.
+type Query struct {
+	User     string
+	Client   string
+	Model    string
+	Kind     Kind
+	Endpoint string
+	Result   ResultFilter
+	Reason   string
+	Since    time.Time
+	Until    time.Time
+	Sort     SortOrder
+	Before   uint64
+	After    uint64
+	Limit    int
+}
+
+// Page holds one filtered, sorted page of request records and retention metadata.
+type Page struct {
+	Total      int
+	Denied     int
+	Matched    int
+	Capacity   int
+	OldestAt   time.Time
+	NextBefore uint64
+	Events     []Record
+}
 
 // KindForEndpoint returns the workload Kind for an allowlisted inference endpoint.
 func KindForEndpoint(endpoint usage.Endpoint) Kind {
@@ -154,4 +210,146 @@ func (s *Store) Count() int {
 // Capacity returns the maximum number of retained records.
 func (s *Store) Capacity() int {
 	return len(s.buf)
+}
+
+// Query filters, sorts, and cursor-paginates retained records.
+func (s *Store) Query(q Query) Page {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultQueryLimit
+	}
+
+	limit = min(limit, maxQueryLimit)
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	page := Page{
+		Capacity: len(s.buf),
+		Events:   []Record{},
+	}
+	if s.count > 0 {
+		page.OldestAt = s.buf[s.head].At
+	}
+
+	matched := make([]Record, 0, s.count)
+	for i := range s.count {
+		rec := s.buf[(s.head+i)%len(s.buf)]
+		if rec.Denied {
+			page.Denied++
+		}
+
+		page.Total++
+
+		if !matchesQuery(rec, q) {
+			continue
+		}
+
+		page.Matched++
+
+		if q.Before > 0 && rec.ID >= q.Before {
+			continue
+		}
+
+		if q.After > 0 && rec.ID <= q.After {
+			continue
+		}
+
+		matched = append(matched, rec)
+	}
+
+	sortOrder := q.Sort
+	if sortOrder == "" {
+		sortOrder = SortNewest
+	}
+
+	slices.SortFunc(matched, func(a, b Record) int {
+		switch sortOrder {
+		case SortOldest:
+			return cmpUint64(a.ID, b.ID)
+		case SortDurationDesc:
+			if a.Duration != b.Duration {
+				if a.Duration > b.Duration {
+					return -1
+				}
+
+				return 1
+			}
+
+			return cmpUint64(b.ID, a.ID)
+		case SortNewest:
+			return cmpUint64(b.ID, a.ID)
+		default:
+			return cmpUint64(b.ID, a.ID)
+		}
+	})
+
+	if len(matched) > limit {
+		page.Events = matched[:limit]
+		if sortOrder == SortNewest {
+			page.NextBefore = page.Events[len(page.Events)-1].ID
+		}
+	} else if len(matched) > 0 {
+		page.Events = matched
+	}
+
+	return page
+}
+
+func matchesQuery(rec Record, q Query) bool {
+	if q.User != "" && rec.UserID != q.User {
+		return false
+	}
+
+	if q.Client != "" && rec.ClientID != q.Client {
+		return false
+	}
+
+	if q.Model != "" && rec.Model != q.Model {
+		return false
+	}
+
+	if q.Kind != "" && rec.Kind != q.Kind {
+		return false
+	}
+
+	if q.Endpoint != "" && rec.Endpoint != q.Endpoint {
+		return false
+	}
+
+	if q.Reason != "" && rec.Reason != q.Reason {
+		return false
+	}
+
+	if !q.Since.IsZero() && rec.At.Before(q.Since) {
+		return false
+	}
+
+	if !q.Until.IsZero() && rec.At.After(q.Until) {
+		return false
+	}
+
+	switch q.Result {
+	case "", ResultAll:
+		return true
+	case ResultOK:
+		return !rec.Denied && rec.Status >= 200 && rec.Status < 400
+	case ResultDenied:
+		return rec.Denied
+	case ResultError:
+		return !rec.Denied && (rec.Status < 200 || rec.Status >= 400)
+	default:
+		return true
+	}
+}
+
+func cmpUint64(a, b uint64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	default:
+		return 0
+	}
 }

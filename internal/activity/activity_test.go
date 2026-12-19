@@ -82,3 +82,76 @@ func TestStoreConcurrentAccess(t *testing.T) {
 	wg.Wait()
 	require.Equal(t, 16, store.Count())
 }
+
+func TestStoreQueryFiltersSortAndCursors(t *testing.T) {
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	store := activity.NewStore(10, func() time.Time { return base })
+
+	empty := store.Query(activity.Query{})
+	require.Equal(t, 0, empty.Total)
+	require.Equal(t, 10, empty.Capacity)
+	require.True(t, empty.OldestAt.IsZero())
+	require.Empty(t, empty.Events)
+
+	store.Record(activity.Record{
+		At: base, UserID: "alice", ClientID: "alice_cli", Model: "m1",
+		Endpoint: "/v1/chat/completions", Kind: activity.KindChat, Status: 200, Duration: 2 * time.Second,
+	})
+	store.Record(activity.Record{
+		At: base.Add(time.Minute), UserID: "bob", ClientID: "bob_cli", Model: "m2",
+		Endpoint: "/v1/embeddings", Kind: activity.KindEmbedding, Status: 200, Duration: 100 * time.Millisecond,
+	})
+	store.Record(activity.Record{
+		At: base.Add(2 * time.Minute), UserID: "bob", ClientID: "bob_cli", Model: "m1",
+		Endpoint: "/v1/chat/completions", Kind: activity.KindChat, Status: 503, Denied: true, Reason: "reservation",
+	})
+	store.Record(activity.Record{
+		At: base.Add(3 * time.Minute), UserID: "alice", ClientID: "alice_cli", Model: "m1",
+		Endpoint: "/v1/chat/completions", Kind: activity.KindChat, Status: 502, Reason: "upstream_error",
+		Duration: 5 * time.Second,
+	})
+
+	// All metadata and newest-first default.
+	p := store.Query(activity.Query{Limit: 2})
+	require.Equal(t, 4, p.Total)
+	require.Equal(t, 1, p.Denied)
+	require.Equal(t, 4, p.Matched)
+	require.Equal(t, base, p.OldestAt)
+	require.Len(t, p.Events, 2)
+	require.Equal(t, uint64(4), p.Events[0].ID)
+	require.Equal(t, uint64(3), p.Events[1].ID)
+	require.Equal(t, uint64(3), p.NextBefore)
+
+	// Cursor pagination via before.
+	p2 := store.Query(activity.Query{Before: p.NextBefore, Limit: 2})
+	require.Len(t, p2.Events, 2)
+	require.Equal(t, uint64(2), p2.Events[0].ID)
+	require.Equal(t, uint64(1), p2.Events[1].ID)
+	require.Equal(t, uint64(0), p2.NextBefore)
+
+	// Live tail cursor via after.
+	tail := store.Query(activity.Query{After: 2})
+	require.Len(t, tail.Events, 2)
+	require.Equal(t, uint64(4), tail.Events[0].ID)
+	require.Equal(t, uint64(3), tail.Events[1].ID)
+
+	// Sort oldest and duration_desc.
+	oldest := store.Query(activity.Query{Sort: activity.SortOldest})
+	require.Equal(t, uint64(1), oldest.Events[0].ID)
+	byDur := store.Query(activity.Query{Sort: activity.SortDurationDesc})
+	require.Equal(t, uint64(4), byDur.Events[0].ID)
+	require.Equal(t, uint64(1), byDur.Events[1].ID)
+
+	// Filters.
+	require.Equal(t, 2, store.Query(activity.Query{User: "alice"}).Matched)
+	require.Equal(t, 1, store.Query(activity.Query{Client: "bob_cli", Kind: activity.KindEmbedding}).Matched)
+	require.Equal(t, 1, store.Query(activity.Query{Model: "m2", Endpoint: "/v1/embeddings"}).Matched)
+	require.Equal(t, 2, store.Query(activity.Query{Result: activity.ResultOK}).Matched)
+	require.Equal(t, 1, store.Query(activity.Query{Result: activity.ResultDenied, Reason: "reservation"}).Matched)
+	require.Equal(t, 1, store.Query(activity.Query{Result: activity.ResultError, Reason: "upstream_error"}).Matched)
+	require.Equal(
+		t,
+		2,
+		store.Query(activity.Query{Since: base.Add(time.Minute), Until: base.Add(2 * time.Minute)}).Matched,
+	)
+}
