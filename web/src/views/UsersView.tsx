@@ -255,7 +255,14 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
 
       <section class="panel">
         <div class="table-wrap">
-          <table class="data">
+          <table class="data users-table">
+            <colgroup>
+              <col style={{ width: '26%' }} />
+              <col style={{ width: '24%' }} />
+              <col style={{ width: '16%' }} />
+              <col style={{ width: '18%' }} />
+              <col style={{ width: '16%' }} />
+            </colgroup>
             <thead>
               <tr>
                 <th>User</th>
@@ -310,13 +317,15 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
                     !COOLDOWN_PRESETS.includes(u.auto_reserve.cooldown)
                       ? u.auto_reserve.cooldown
                       : null
-                  const subText = u.pause?.reason
-                    ? u.pause.reason
-                    : u.available_at
-                      ? `Available ${formatClockWithRemaining(u.available_at, nowMs)}`
-                      : u.indefinite && u.access !== 'holding_reservation'
-                        ? 'Indefinite'
-                        : ''
+                  const subText = status.maintenance.enabled
+                    ? ''
+                    : u.pause?.reason
+                      ? u.pause.reason
+                      : u.available_at
+                        ? `Available ${formatClockWithRemaining(u.available_at, nowMs)}`
+                        : u.indefinite && u.access !== 'holding_reservation'
+                          ? 'Indefinite'
+                          : ''
 
                   return (
                     <tr

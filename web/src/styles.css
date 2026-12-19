@@ -259,6 +259,7 @@ a:hover {
   justify-content: space-between;
   gap: 10px 16px;
   flex-wrap: wrap;
+  min-height: 46px;
   background: var(--card);
   border: 1px solid var(--line);
   border-left-width: 3px;
@@ -733,6 +734,15 @@ table.data tbody tr.row-offline {
 table.data th.right,
 table.data td.right {
   text-align: right;
+}
+
+table.users-table {
+  table-layout: fixed;
+  min-width: 740px;
+}
+
+table.users-table tbody td {
+  height: 54px;
 }
 
 .cell-main {
