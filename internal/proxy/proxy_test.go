@@ -210,6 +210,12 @@ func TestProxy507DrainAndRetry(t *testing.T) {
 
 func FuzzProxyHTTP(f *testing.F) {
 	f.Add("POST", "/v1/chat/completions", `{"model":"m1","stream":true}`)
+	f.Add("POST", "/v1/audio/transcriptions", "not-multipart")
+	f.Add("POST", "/v1/audio/speech", `{"model":"m1","input":"hello"}`)
+	f.Add("POST", "/v1/rerank", `{"model":"m1","query":"q","documents":["a"]}`)
+	f.Add("POST", "/v1/systemone", `{"model":"m1","input":"x"}`)
+	f.Add("POST", "/v1/images/generations", `{"model":"m1","prompt":"sun"}`)
+	f.Add("POST", "/v1/images/edits", "not-multipart")
 	f.Add("GET", "/v1/models", "")
 	f.Add("GET", "/v1/kapi/status", "")
 	f.Add("POST", "/v1/admin/hack", "{}")

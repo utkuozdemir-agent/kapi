@@ -557,10 +557,36 @@ func FuzzLoadBytes(f *testing.F) {
 			"upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\nmodels:\n  m1:\n    tags: [fast]\n    scores:\n      overall: 80\n",
 		),
 	)
+	f.Add(
+		[]byte(
+			"upstream:\n  url: http://127.0.0.1:8000\n  default_model_kind: chat\nupstreams:\n  images:\n    url: http://127.0.0.1:8001\n    default_model_kind: image\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\nmodels:\n  m1:\n    kind: decision\n    tags: [fast]\n    scores:\n      overall: 80\n",
+		),
+	)
 	f.Add([]byte(""))
 
 	f.Fuzz(func(_ *testing.T, data []byte) {
 		_, _ = config.LoadBytes(data)
+	})
+}
+
+func FuzzNormalizeModelKind(f *testing.F) {
+	for _, seed := range []string{"", "chat", "vlm", "llm", "audio_stt", "audio_tts", "embedding", "reranker", "decision", "image", "unknown"} {
+		f.Add(seed)
+	}
+
+	valid := map[string]bool{
+		"":                                true,
+		string(config.ModelKindChat):      true,
+		string(config.ModelKindEmbedding): true,
+		string(config.ModelKindImage):     true,
+		string(config.ModelKindAudio):     true,
+		string(config.ModelKindRerank):    true,
+		string(config.ModelKindDecision):  true,
+	}
+
+	f.Fuzz(func(t *testing.T, raw string) {
+		got := config.NormalizeModelKind(raw)
+		require.True(t, valid[got], "unexpected normalized kind %q for %q", got, raw)
 	})
 }
 

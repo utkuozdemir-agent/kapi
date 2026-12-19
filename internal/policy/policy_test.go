@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -141,7 +142,7 @@ func FuzzPolicyActions(f *testing.F) {
 			}
 
 			dur := time.Duration(int(op)*60) * time.Second
-			switch op % 14 {
+			switch op % 18 {
 			case 0:
 				_ = eng.SetReservationWithReason("alice", dur, "fuzz\nnote")
 			case 1:
@@ -181,10 +182,41 @@ func FuzzPolicyActions(f *testing.F) {
 					dur,
 					eng.Snapshot().ReservationStartAt.Add(-time.Duration(op%2)*time.Second),
 				)
+			case 14:
+				modes := []policy.ModelAccess{
+					policy.ModelAccessInherit,
+					policy.ModelAccessAllow,
+					policy.ModelAccessDeny,
+				}
+				user := "bob"
+				if op%2 == 0 {
+					user = "alice"
+				}
+				_ = eng.SetUserModelAccessBatch([]policy.UserModelAccessRule{
+					{User: user, Model: "m1", Access: modes[int(op)%len(modes)]},
+				})
+			case 15:
+				_ = eng.SetModelMemberEnabledWithOptions("m1", op%2 == 0, op%3 == 0)
+			case 16:
+				eng.UpdateDiscoveredModelsWithMeta([]policy.DiscoveredModel{
+					{ID: "m1", Kind: "chat", Upstream: "llm"},
+				})
+			case 17:
+				eng.RecordNamedUpstreamHealth("llm", "llm", "omlx", "http://127.0.0.1:8000", op%2 == 0, 1, "")
 			}
+
+			// Core invariants checked on every step.
+			require.True(t, eng.IsModelAllowedForUser("alice", "m1"))
+			bobAllowed := eng.IsModelAllowedForUser("bob", "m1")
+			bobSt := eng.StatusForUser("bob", "bob_cli")
+			require.Equal(t, bobAllowed, slices.Contains(bobSt.Models, "m1"))
 		}
 
-		_ = eng.Snapshot()
+		snap := eng.Snapshot()
+		for i := 1; i < len(snap.UserModelAccess); i++ {
+			prev, cur := snap.UserModelAccess[i-1], snap.UserModelAccess[i]
+			require.LessOrEqual(t, prev.User+"\x00"+prev.Model, cur.User+"\x00"+cur.Model)
+		}
 	})
 }
 

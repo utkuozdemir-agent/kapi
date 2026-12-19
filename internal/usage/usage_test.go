@@ -354,3 +354,36 @@ func FuzzExtractMultipartModel(f *testing.F) {
 		_, _ = usage.ExtractMultipartModel(ct, data)
 	})
 }
+
+func FuzzReplaceMultipartModel(f *testing.F) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("model", "prefix/m1")
+	fw, _ := w.CreateFormFile("file", "audio.wav")
+	_, _ = fw.Write([]byte("RIFF"))
+	_ = w.Close()
+
+	f.Add(w.FormDataContentType(), buf.Bytes(), "m1")
+	f.Add(
+		"multipart/form-data; boundary=x",
+		[]byte("--x\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\na\r\n--x--"),
+		"b",
+	)
+	f.Add("text/plain", []byte("not multipart"), "m1")
+
+	f.Fuzz(func(t *testing.T, ct string, data []byte, newModel string) {
+		orig, origErr := usage.ExtractMultipartModel(ct, data)
+		newCT, replaced, err := usage.ReplaceMultipartModel(ct, data, newModel)
+		if err != nil {
+			return
+		}
+
+		if origErr == nil && orig != "" && len(newModel) <= usage.MaxModelBytes {
+			got, gotErr := usage.ExtractMultipartModel(newCT, replaced)
+			if gotErr == nil {
+				trimmed := bytes.TrimSpace([]byte(newModel))
+				require.Equal(t, string(trimmed), got)
+			}
+		}
+	})
+}
