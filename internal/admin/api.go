@@ -293,15 +293,6 @@ func (c controlAPI) GetOpenAPISpec(
 	}, nil
 }
 
-func (c controlAPI) GetSession(
-	context.Context, api.GetSessionRequestObject,
-) (api.GetSessionResponseObject, error) {
-	return api.GetSession200JSONResponse{
-		Scope: api.SessionScopeAdmin,
-		Role:  api.SessionRoleAdmin,
-	}, nil
-}
-
 func (c controlAPI) GetStatus(ctx context.Context, _ api.GetStatusRequestObject) (api.GetStatusResponseObject, error) {
 	c.s.maybeLazyRefresh(ctx)
 
@@ -664,6 +655,17 @@ func (c controlAPI) CancelRequest(
 	return api.CancelRequest204Response{}, nil
 }
 
+func defaultUpstreamID(upstreamURL string, upstreams []policy.NamedUpstreamHealth) string {
+	if upstreamURL != "" {
+		return "default"
+	}
+	if len(upstreams) > 0 {
+		return upstreams[0].ID
+	}
+
+	return ""
+}
+
 func (s *Server) buildStatus() api.Status {
 	snap := s.engine.Snapshot()
 
@@ -681,6 +683,7 @@ func (s *Server) buildStatus() api.Status {
 			Reason:  optional(snap.MaintenanceReason),
 		},
 		Upstream: api.Upstream{
+			Id:         optional(defaultUpstreamID(s.meta.UpstreamURL, snap.Upstreams)),
 			Name:       optional(s.meta.UpstreamName),
 			Type:       optional(s.meta.UpstreamType),
 			Url:        optional(s.meta.UpstreamURL),
@@ -725,6 +728,7 @@ func (s *Server) buildStatus() api.Status {
 		ups := make([]api.Upstream, 0, len(snap.Upstreams))
 		for _, u := range snap.Upstreams {
 			ups = append(ups, api.Upstream{
+				Id:         optional(u.ID),
 				Name:       optional(u.Name),
 				Type:       optional(u.Type),
 				Url:        optional(u.URL),

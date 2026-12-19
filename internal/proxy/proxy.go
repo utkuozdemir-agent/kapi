@@ -486,7 +486,7 @@ func (s *Server) fetchOneUpstreamModels(ctx context.Context, target *upstreamTar
 		return res
 	}
 
-	models, err := parseDiscoveredModels(body, target.name, target.defaultModelKind)
+	models, err := parseDiscoveredModels(body, target.id, target.defaultModelKind)
 	if err != nil {
 		res.err = err
 		return res
@@ -608,7 +608,7 @@ func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
-func parseDiscoveredModels(body []byte, upstreamName, defaultKind string) ([]policy.DiscoveredModel, error) {
+func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]policy.DiscoveredModel, error) {
 	var list struct {
 		Data []struct {
 			ID        string `json:"id"`
@@ -638,7 +638,7 @@ func parseDiscoveredModels(body []byte, upstreamName, defaultKind string) ([]pol
 		out = append(out, policy.DiscoveredModel{
 			ID:       item.ID,
 			Kind:     kind,
-			Upstream: upstreamName,
+			Upstream: upstreamID,
 		})
 	}
 
@@ -705,9 +705,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientE
 	_, _ = w.Write(out)
 }
 
-func (s *Server) upstreamName() string {
-	if s.cfg.Upstream.Name != "" {
-		return s.cfg.Upstream.Name
+func (s *Server) defaultUpstreamID() string {
+	if len(s.upstreams) > 0 {
+		return s.upstreams[0].id
 	}
 
 	return "default"
@@ -715,7 +715,7 @@ func (s *Server) upstreamName() string {
 
 func (s *Server) recordRequest(rec activity.Record) {
 	if rec.Upstream == "" {
-		rec.Upstream = s.upstreamName()
+		rec.Upstream = s.defaultUpstreamID()
 	}
 
 	if rec.Kind == "" {
@@ -936,7 +936,7 @@ func (s *Server) runInferenceAttempt(
 	)
 	if !dec.Allowed {
 		s.recordRequest(activity.Record{
-			Upstream: target.name,
+			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
@@ -1036,7 +1036,7 @@ func (s *Server) handleUpstreamError(
 
 	dur := time.Since(startedAt)
 	s.recordRequest(activity.Record{
-		Upstream: target.name,
+		Upstream: target.id,
 		Listener: listener,
 		UserID:   cl.userID,
 		UserName: cl.userName,
@@ -1073,7 +1073,7 @@ func (s *Server) waitForDrainRetry(
 
 		dur := time.Since(startedAt)
 		s.recordRequest(activity.Record{
-			Upstream: target.name,
+			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
@@ -1102,7 +1102,7 @@ func (s *Server) waitForDrainRetry(
 	case <-r.Context().Done():
 		dur := time.Since(startedAt)
 		s.recordRequest(activity.Record{
-			Upstream: target.name,
+			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
@@ -1213,7 +1213,7 @@ func (s *Server) relayResponse(
 		)
 		dur := time.Since(startedAt)
 		s.recordRequest(activity.Record{
-			Upstream: target.name,
+			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
@@ -1240,7 +1240,7 @@ func (s *Server) relayResponse(
 		)
 		dur := time.Since(startedAt)
 		s.recordRequest(activity.Record{
-			Upstream: target.name,
+			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
 			UserName: cl.userName,
@@ -1267,7 +1267,7 @@ func (s *Server) relayResponse(
 	dur := time.Since(startedAt)
 	durSec := dur.Seconds()
 	s.recordRequest(activity.Record{
-		Upstream:        target.name,
+		Upstream:        target.id,
 		Listener:        listener,
 		UserID:          cl.userID,
 		UserName:        cl.userName,
@@ -1438,7 +1438,7 @@ func (s *Server) relayPassthrough(
 
 	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, false)
 	s.recordRequest(activity.Record{
-		Upstream: target.name,
+		Upstream: target.id,
 		Listener: listener,
 		UserID:   cl.userID,
 		UserName: cl.userName,
@@ -1515,7 +1515,7 @@ func (s *Server) relaySSE(
 	dur := time.Since(startedAt)
 	durSec := dur.Seconds()
 	s.recordRequest(activity.Record{
-		Upstream:        target.name,
+		Upstream:        target.id,
 		Listener:        listener,
 		UserID:          cl.userID,
 		UserName:        cl.userName,

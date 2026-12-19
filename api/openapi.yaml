@@ -40,18 +40,6 @@ paths:
             application/yaml:
               schema:
                 type: string
-  /session:
-    get:
-      operationId: getSession
-      summary: The current caller scope, role, and user identity.
-      tags: [status]
-      responses:
-        "200":
-          description: Current session.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Session"
   /status:
     get:
       operationId: getStatus
@@ -657,20 +645,6 @@ components:
       properties:
         aborted:
           type: integer
-    Session:
-      type: object
-      required: [scope, role]
-      properties:
-        scope:
-          type: string
-          enum: [admin, member]
-        role:
-          type: string
-          enum: [admin, member]
-        user:
-          $ref: "#/components/schemas/ID"
-        user_name:
-          type: string
     Status:
       type: object
       required: [version, now, maintenance, upstream, concurrency, reservation, users, models, user_model_access, stale_models, requests]
@@ -741,6 +715,8 @@ components:
       type: object
       required: [healthy]
       properties:
+        id:
+          type: string
         name:
           type: string
         type:

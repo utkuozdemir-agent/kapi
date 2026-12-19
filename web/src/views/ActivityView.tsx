@@ -18,6 +18,7 @@ import {
   formatElapsedMs,
   formatTimestamp,
   formatTokens,
+  upstreamDisplayName,
 } from '../format'
 
 interface ActivityViewProps {
@@ -145,12 +146,6 @@ function eventStatusTone(ev: ActivityEvent): 'ok' | 'warn' | 'fail' {
   return 'ok'
 }
 
-function unknownIdentitySnippet(ev: ActivityEvent): string {
-  const safeId = (ev.client || 'new_client').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'new_client'
-  const identity = ev.client || '<trusted-header-value>'
-  return `clients:\n  ${safeId}:\n    user: <user_id>\n    identity: ${identity}`
-}
-
 export function ActivityView({ status, search, nowMs, onNavigate }: ActivityViewProps) {
   const filters = useMemo(() => parseFilters(search), [search])
   const [page, setPage] = useState<ActivityPage | null>(null)
@@ -162,7 +157,6 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
   const [selectedEvent, setSelectedEvent] = useState<ActivityEvent | null>(null)
   const [detailError, setDetailError] = useState<string | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
-  const [copiedYaml, setCopiedYaml] = useState(false)
   const reqGenRef = useRef(0)
   const resolvedDetailIdRef = useRef<number | null>(null)
   const nowMsRef = useRef(nowMs)
@@ -310,7 +304,6 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
       setSelectedEvent(null)
       setDetailError(null)
       setDetailLoading(false)
-      setCopiedYaml(false)
       return
     }
 
@@ -392,16 +385,6 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
     setNewCount(0)
     window.scrollTo({ top: 0, behavior: 'smooth' })
     void fetchPage(false)
-  }
-
-  const copyYaml = async (ev: ActivityEvent) => {
-    try {
-      await navigator.clipboard.writeText(unknownIdentitySnippet(ev))
-      setCopiedYaml(true)
-      window.setTimeout(() => setCopiedYaml(false), 2000)
-    } catch {
-      setCopiedYaml(false)
-    }
   }
 
   const canGoOlder = Boolean(page?.next_before && filters.sort === 'newest')
@@ -800,7 +783,9 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
               <dt>Timestamp</dt>
               <dd class="mono">{selectedEvent.at}</dd>
               <dt>Upstream</dt>
-              <dd class="mono">{selectedEvent.upstream || '-'}</dd>
+              <dd class="mono" title={selectedEvent.upstream || undefined}>
+                {upstreamDisplayName(selectedEvent.upstream, status.upstreams)}
+              </dd>
               <dt>Listener</dt>
               <dd class="mono">{selectedEvent.listener || '-'}</dd>
               <dt>User</dt>
@@ -854,19 +839,6 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
               <dt>Output tokens</dt>
               <dd class="mono num">{selectedEvent.output_tokens ?? 0}</dd>
             </dl>
-
-            {(selectedEvent.reason === 'unknown_identity' ||
-              (selectedEvent.user === 'unknown' && Boolean(selectedEvent.client))) && (
-              <div>
-                <div class="toolbar" style={{ marginBottom: '4px' }}>
-                  <h3 class="panel-title">Add client mapping</h3>
-                  <button type="button" class="btn sm" onClick={() => void copyYaml(selectedEvent)}>
-                    {copiedYaml ? 'Copied' : 'Copy YAML'}
-                  </button>
-                </div>
-                <pre class="code-block">{unknownIdentitySnippet(selectedEvent)}</pre>
-              </div>
-            )}
           </div>
         )}
       </Drawer>

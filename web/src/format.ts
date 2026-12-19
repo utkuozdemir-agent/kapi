@@ -136,6 +136,17 @@ export function upstreamTypeLabel(t: string | undefined): string {
   }
 }
 
+export function upstreamDisplayName(
+  id: string | undefined,
+  upstreams?: ReadonlyArray<{ id?: string; name?: string }>,
+): string {
+  if (!id) {
+    return '-'
+  }
+  const found = upstreams?.find((u) => u.id === id)
+  return found?.name?.trim() || id
+}
+
 export function scoreTone(score: number): 'ok' | 'info' | 'warn' | 'muted' {
   if (score >= 80) {
     return 'ok'

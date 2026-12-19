@@ -472,6 +472,10 @@ clients:
 
 func TestActivityBufferSizeValidation(t *testing.T) {
 	base := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n"
+	defaultCfg, err := config.LoadBytes([]byte(base))
+	require.NoError(t, err)
+	require.Equal(t, 1000, defaultCfg.Policy.ActivityBufferSize)
+
 	cfg, err := config.LoadBytes([]byte(base + "policy:\n  activity_buffer_size: 500\n"))
 	require.NoError(t, err)
 	require.Equal(t, 500, cfg.Policy.ActivityBufferSize)

@@ -27,6 +27,8 @@ import (
 
 const (
 	startupRefreshTimeout = 10 * time.Second
+	modelRefreshInterval  = time.Minute
+	modelRefreshTimeout   = 15 * time.Second
 	shutdownTimeout       = 45 * time.Second
 	readHeaderTimeout     = 30 * time.Second
 	idleTimeout           = 120 * time.Second
@@ -181,11 +183,34 @@ func run() error {
 	initCancel()
 	if demoMode {
 		demo.StartTrafficLoop(ctx, actStore, col)
+	} else {
+		startModelRefreshLoop(ctx, proxySrv, logger)
 	}
 
 	servers := buildHTTPServers(cfg, ver, proxySrv, adminSrv)
 
 	return serveAndShutdown(ctx, logger, servers)
+}
+
+func startModelRefreshLoop(ctx context.Context, proxySrv *proxy.Server, logger *slog.Logger) {
+	go func() {
+		ticker := time.NewTicker(modelRefreshInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				refreshCtx, cancel := context.WithTimeout(ctx, modelRefreshTimeout)
+				_, err := proxySrv.RefreshModels(refreshCtx)
+				cancel()
+				if err != nil && ctx.Err() == nil {
+					logger.Warn("periodic model refresh failed", "error", err)
+				}
+			}
+		}
+	}()
 }
 
 func buildHTTPServers(

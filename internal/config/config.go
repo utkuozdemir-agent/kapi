@@ -32,7 +32,7 @@ const (
 	defaultDrainRetryTimeout          = 60 * time.Second
 	defaultMemberAutoReserveMax       = time.Hour
 	defaultMemberAutoReserveReacquire = 15 * time.Minute
-	defaultActivityBufferSize         = 100
+	defaultActivityBufferSize         = 1000
 	maxActivityBufferSize             = 10000
 	defaultStorageRetention           = 30 * 24 * time.Hour
 )

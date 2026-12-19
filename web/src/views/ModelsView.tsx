@@ -11,7 +11,7 @@ import {
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { Popover } from '../components/Popover'
-import { formatAge, scoreTone, scoreTooltip } from '../format'
+import { formatAge, scoreTone, scoreTooltip, upstreamDisplayName } from '../format'
 
 interface ModelsViewProps {
   status: Status
@@ -369,7 +369,11 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                           <td>
                             <KindPill kind={m.kind} />
                           </td>
-                          {showUpstreamCol && <td class="mono muted">{m.upstream || '-'}</td>}
+                          {showUpstreamCol && (
+                            <td class="mono muted" title={m.upstream || undefined}>
+                              {upstreamDisplayName(m.upstream, status.upstreams)}
+                            </td>
+                          )}
                           <td>
                             {m.tags && m.tags.length > 0 ? (
                               <div class="pill-list">

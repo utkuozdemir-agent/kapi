@@ -122,42 +122,6 @@ func (e ReservationKind) Valid() bool {
 	}
 }
 
-// Defines values for SessionRole.
-const (
-	SessionRoleAdmin  SessionRole = "admin"
-	SessionRoleMember SessionRole = "member"
-)
-
-// Valid indicates whether the value is a known member of the SessionRole enum.
-func (e SessionRole) Valid() bool {
-	switch e {
-	case SessionRoleAdmin:
-		return true
-	case SessionRoleMember:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for SessionScope.
-const (
-	SessionScopeAdmin  SessionScope = "admin"
-	SessionScopeMember SessionScope = "member"
-)
-
-// Valid indicates whether the value is a known member of the SessionScope enum.
-func (e SessionScope) Valid() bool {
-	switch e {
-	case SessionScopeAdmin:
-		return true
-	case SessionScopeMember:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for UsageGroupBy.
 const (
 	UsageGroupByClient UsageGroupBy = "client"
@@ -625,20 +589,6 @@ type ReservationUpdate struct {
 	StartAt *time.Time `json:"start_at,omitempty"`
 }
 
-// Session defines model for Session.
-type Session struct {
-	Role     SessionRole  `json:"role"`
-	Scope    SessionScope `json:"scope"`
-	User     *ID          `json:"user,omitempty"`
-	UserName *string      `json:"user_name,omitempty"`
-}
-
-// SessionRole defines model for Session.Role.
-type SessionRole string
-
-// SessionScope defines model for Session.Scope.
-type SessionScope string
-
 // SharedModelUsage defines model for SharedModelUsage.
 type SharedModelUsage struct {
 	ActiveSeconds   float64   `json:"active_seconds"`
@@ -766,6 +716,7 @@ type Upstream struct {
 	CheckedAt  *time.Time `json:"checked_at,omitempty"`
 	Error      *string    `json:"error,omitempty"`
 	Healthy    bool       `json:"healthy"`
+	Id         *string    `json:"id,omitempty"`
 	ModelCount *int       `json:"model_count,omitempty"`
 	Name       *string    `json:"name,omitempty"`
 	Type       *string    `json:"type,omitempty"`
@@ -1037,9 +988,6 @@ type ServerInterface interface {
 	// SetReservation Reserve the upstream exclusively for one user.
 	// (PUT /reservation)
 	SetReservation(w http.ResponseWriter, r *http.Request)
-	// GetSession The current caller scope, role, and user identity.
-	// (GET /session)
-	GetSession(w http.ResponseWriter, r *http.Request)
 	// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
 	// (GET /shared/usage)
 	GetSharedUsage(w http.ResponseWriter, r *http.Request, params GetSharedUsageParams)
@@ -1516,20 +1464,6 @@ func (siw *ServerInterfaceWrapper) SetReservation(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
-// GetSession operation middleware
-func (siw *ServerInterfaceWrapper) GetSession(w http.ResponseWriter, r *http.Request) {
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetSession(w, r)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
 // GetSharedUsage operation middleware
 func (siw *ServerInterfaceWrapper) GetSharedUsage(w http.ResponseWriter, r *http.Request) {
 
@@ -1887,7 +1821,6 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/openapi.yaml", wrapper.GetOpenAPISpec)
-	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/session", wrapper.GetSession)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/status", wrapper.GetStatus)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activity", wrapper.ListActivity)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activity/{id}", wrapper.GetActivity)
@@ -2477,27 +2410,6 @@ func (response SetReservation404JSONResponse) VisitSetReservationResponse(w http
 	return err
 }
 
-type GetSessionRequestObject struct {
-}
-
-type GetSessionResponseObject interface {
-	VisitGetSessionResponse(w http.ResponseWriter) error
-}
-
-type GetSession200JSONResponse Session
-
-func (response GetSession200JSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
 type GetSharedUsageRequestObject struct {
 	Params GetSharedUsageParams
 }
@@ -2786,9 +2698,6 @@ type StrictServerInterface interface {
 	// SetReservation Reserve the upstream exclusively for one user.
 	// (PUT /reservation)
 	SetReservation(ctx context.Context, request SetReservationRequestObject) (SetReservationResponseObject, error)
-	// GetSession The current caller scope, role, and user identity.
-	// (GET /session)
-	GetSession(ctx context.Context, request GetSessionRequestObject) (GetSessionResponseObject, error)
 	// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
 	// (GET /shared/usage)
 	GetSharedUsage(ctx context.Context, request GetSharedUsageRequestObject) (GetSharedUsageResponseObject, error)
@@ -3252,30 +3161,6 @@ func (sh *strictHandler) SetReservation(w http.ResponseWriter, r *http.Request) 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SetReservationResponseObject); ok {
 		if err := validResponse.VisitSetReservationResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// GetSession operation middleware
-func (sh *strictHandler) GetSession(w http.ResponseWriter, r *http.Request) {
-	var request GetSessionRequestObject
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.GetSession(ctx, request.(GetSessionRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "GetSession")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(GetSessionResponseObject); ok {
-		if err := validResponse.VisitGetSessionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -21,23 +21,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/session": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The current caller scope, role, and user identity. */
-        get: operations["getSession"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/status": {
         parameters: {
             query?: never;
@@ -403,14 +386,6 @@ export interface components {
         AbortRequestsResponse: {
             aborted: number;
         };
-        Session: {
-            /** @enum {string} */
-            scope: "admin" | "member";
-            /** @enum {string} */
-            role: "admin" | "member";
-            user?: components["schemas"]["ID"];
-            user_name?: string;
-        };
         Status: {
             version: string;
             /** Format: date-time */
@@ -441,6 +416,7 @@ export interface components {
             reason?: string;
         };
         Upstream: {
+            id?: string;
             name?: string;
             type?: string;
             url?: string;
@@ -981,26 +957,6 @@ export interface operations {
                 };
                 content: {
                     "application/yaml": string;
-                };
-            };
-        };
-    };
-    getSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current session. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Session"];
                 };
             };
         };

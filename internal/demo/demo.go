@@ -344,14 +344,6 @@ func sampleDiurnalTime(rng *rand.Rand, start, end time.Time) time.Time {
 	}
 }
 
-func upstreamDisplayName(upstreamID string) string {
-	if upstreamID == "images" {
-		return "demo-images"
-	}
-
-	return "demo-workstation"
-}
-
 func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 	u := pickUser(rng)
 	c := pickClientForUser(rng, u.id)
@@ -361,7 +353,7 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 	if rng.Float64() < 0.055 {
 		return activity.Record{
 			At:       at,
-			Upstream: upstreamDisplayName(m.upstream),
+			Upstream: m.upstream,
 			Listener: activity.ListenerProxy,
 			UserID:   u.id,
 			UserName: u.name,
@@ -425,7 +417,7 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 
 	return activity.Record{
 		At:              at,
-		Upstream:        upstreamDisplayName(m.upstream),
+		Upstream:        m.upstream,
 		Listener:        activity.ListenerProxy,
 		UserID:          u.id,
 		UserName:        u.name,

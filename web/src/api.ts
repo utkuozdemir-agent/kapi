@@ -14,7 +14,6 @@ export type Maintenance = components['schemas']['Maintenance']
 export type ActivityPage = components['schemas']['ActivityPage']
 export type ActivityEvent = components['schemas']['ActivityEvent']
 export type ConfigSummary = components['schemas']['ConfigSummary']
-export type Session = components['schemas']['Session']
 export type ErrorPayload = components['schemas']['Error']
 export type UsageRange = components['schemas']['UsageRange']
 export type UsageGroupBy = components['schemas']['UsageGroupBy']
@@ -83,10 +82,6 @@ export async function apiRequest<T = void>(
 
 export function getStatus(signal?: AbortSignal): Promise<Status> {
   return apiRequest<Status>('GET', '/status', undefined, signal)
-}
-
-export function getSession(signal?: AbortSignal): Promise<Session> {
-  return apiRequest<Session>('GET', '/session', undefined, signal)
 }
 
 export function getConfig(signal?: AbortSignal): Promise<ConfigSummary> {

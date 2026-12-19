@@ -480,15 +480,10 @@ func TestAPIActivity(t *testing.T) {
 	f.do(t, http.MethodGet, "/api/v1/activity?result=invalid", "", http.StatusBadRequest)
 }
 
-func TestAPISessionAndConfigRedactsSecrets(t *testing.T) {
+func TestAPIConfigRedactsSecrets(t *testing.T) {
 	t.Parallel()
 
 	f := newAPIFixture(t)
-
-	var sess api.Session
-	require.NoError(t, json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/session", "", http.StatusOK), &sess))
-	require.Equal(t, api.SessionScopeAdmin, sess.Scope)
-	require.Equal(t, api.SessionRoleAdmin, sess.Role)
 
 	raw := f.do(t, http.MethodGet, "/api/v1/config", "", http.StatusOK)
 	require.NotContains(t, string(raw), "super-secret-upstream-key")

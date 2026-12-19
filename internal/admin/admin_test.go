@@ -283,7 +283,6 @@ func FuzzAdminEndpoints(f *testing.F) {
 	f.Add(http.MethodGet, "/assets/missing.js", "")
 	f.Add(http.MethodGet, "/api/v1/status", "")
 	f.Add(http.MethodGet, "/api/v1/config", "")
-	f.Add(http.MethodGet, "/api/v1/session", "")
 	f.Add(http.MethodGet, "/api/v1/activity?result=denied&limit=5", "")
 	f.Add(http.MethodPut, "/api/v1/reservation", `{"user":"alice","duration":"2h"}`)
 	f.Add(http.MethodPut, "/api/v1/users/alice/pause", `{"duration":"30m","reason":"busy"}`)

@@ -1155,7 +1155,7 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	require.Equal(t, "Bearer sk-chat-up", chatAuth.Load())
 
 	snap := eng.Snapshot()
-	require.Equal(t, "llm", snap.ModelUpstreams["chat-1"])
+	require.Equal(t, "default", snap.ModelUpstreams["chat-1"])
 	require.Equal(t, "images", snap.ModelUpstreams["img-1"])
 	require.Equal(t, "image", snap.ModelKinds["img-1"])
 	require.Len(t, snap.Upstreams, 2)
