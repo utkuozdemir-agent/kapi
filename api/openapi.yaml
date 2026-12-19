@@ -1027,6 +1027,9 @@ components:
         until:
           type: string
           format: date-time
+        oldest_at:
+          type: string
+          format: date-time
         bucket_seconds:
           type: integer
         group_by:
@@ -1068,6 +1071,7 @@ components:
         - ttft_p95_ms
         - active_users
         - active_models
+        - has_prev_window
         - prev_requests
         - prev_total_tokens
         - prev_active_seconds
@@ -1113,6 +1117,8 @@ components:
           type: integer
         active_models:
           type: integer
+        has_prev_window:
+          type: boolean
         prev_requests:
           type: integer
           format: int64
@@ -1319,6 +1325,93 @@ components:
         share:
           type: number
           format: double
+    SharedUsageTimeseries:
+      type: object
+      required: [timestamps, requests, tokens, input_tokens, output_tokens, cache_read_tokens]
+      properties:
+        timestamps:
+          type: array
+          items:
+            type: string
+            format: date-time
+        requests:
+          type: array
+          items:
+            type: integer
+            format: int64
+        tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        input_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        output_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        cache_read_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+    SharedModelUsage:
+      type: object
+      required:
+        - model
+        - kind
+        - requests
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - decode_tps
+        - ttft_p50_ms
+        - ttft_p95_ms
+        - stream_samples
+      properties:
+        model:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        requests:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        stream_samples:
+          type: integer
     SharedUsageReport:
       type: object
       required: [range, since, until, bucket_seconds, server, timeseries, leaderboard, models, kinds]
@@ -1331,6 +1424,9 @@ components:
         until:
           type: string
           format: date-time
+        oldest_at:
+          type: string
+          format: date-time
         bucket_seconds:
           type: integer
         server:
@@ -1338,7 +1434,7 @@ components:
         self:
           $ref: "#/components/schemas/SharedSelfUsage"
         timeseries:
-          $ref: "#/components/schemas/UsageTimeseries"
+          $ref: "#/components/schemas/SharedUsageTimeseries"
         leaderboard:
           type: array
           items:
@@ -1346,7 +1442,7 @@ components:
         models:
           type: array
           items:
-            $ref: "#/components/schemas/ModelUsage"
+            $ref: "#/components/schemas/SharedModelUsage"
         kinds:
           type: array
           items:

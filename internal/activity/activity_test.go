@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/utkuozdemir/kapi/internal/activity"
-	"github.com/utkuozdemir/kapi/internal/usage"
 )
 
 func TestStoreRingWrapOrderAndLookup(t *testing.T) {
@@ -55,14 +54,6 @@ func TestStoreRingWrapOrderAndLookup(t *testing.T) {
 	got, ok := store.Get(ids[3])
 	require.True(t, ok)
 	require.Equal(t, "u3", got.UserID)
-}
-
-func TestKindForEndpoint(t *testing.T) {
-	require.Equal(t, activity.KindEmbedding, activity.KindForEndpoint(usage.EndpointEmbeddings))
-	require.Equal(t, activity.KindChat, activity.KindForEndpoint(usage.EndpointChatCompletions))
-	require.Equal(t, activity.KindChat, activity.KindForEndpoint(usage.EndpointResponses))
-	require.Equal(t, activity.KindChat, activity.KindForEndpoint(usage.EndpointCompletions))
-	require.Equal(t, activity.KindChat, activity.KindForEndpoint(usage.EndpointMessages))
 }
 
 func TestStoreConcurrentAccess(t *testing.T) {

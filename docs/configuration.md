@@ -81,7 +81,7 @@ The OpenAI-compatible server `kapi` proxies to.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `url` | required | Base URL without `/v1`, for example `http://127.0.0.1:8000`. Must be `http` or `https`. |
+| `url` | required unless `upstreams` is set | Base URL without `/v1`, for example `http://127.0.0.1:8000`. Must be `http` or `https`. |
 | `api_key` | empty | Sent to the upstream as `Authorization: Bearer <api_key>` on every request, including model discovery. Only for upstreams that require a key. |
 | `name` | empty | Display name in the control UI header. |
 | `type` | empty | Display label in the control UI. One of `omlx`, `ollama`, `vllm`, `llamacpp`, `lmstudio`, `sglang`, `generic`. It changes no behavior. |
@@ -96,7 +96,7 @@ The OpenAI-compatible server `kapi` proxies to.
 
 ## `upstreams`
 
-Optional map of additional upstreams sharing the same hardware, reservations, pauses, and concurrency cap (for example dedicated image-generation servers running next to an LLM server). Each entry accepts the same keys as `upstream` and inherits `header_timeout`, `stream_write_timeout`, `max_body_bytes`, `retry_on_status`, and `strip_model_prefixes` when omitted. `GET /v1/models` merges catalogs from all configured upstreams, and inference requests are routed by model ID. Keys follow the same lowercase underscore rule as user and client IDs.
+Optional map of additional upstreams sharing the same hardware, reservations, pauses, global `max_body_bytes`, global `max_concurrent_requests`, and global `strip_model_prefixes` (for example dedicated image-generation servers running next to an LLM server). Each entry supports `name`, `type`, `url`, `api_key`, `default_model_kind`, `inject_stream_usage`, `header_timeout`, `stream_write_timeout`, and `retry_on_status`, inheriting omitted settings from `upstream`. `GET /v1/models` merges catalogs from all configured upstreams (preserving last-known routes if one upstream fails a refresh), and inference requests are routed by model ID. Keys follow the same lowercase underscore rule as user and client IDs, and `default` is reserved when `upstream.url` is set.
 
 ## `policy`
 
@@ -167,4 +167,4 @@ models:
 
 ## State file
 
-The state file holds what changes at runtime: the manual Reservation, maintenance mode, user Pauses, per-model member toggles, and Auto-Reserve overrides. `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.
+The state file holds what changes at runtime: the manual Reservation, maintenance mode, user Pauses, per-model member toggles, per-user per-model access overrides (`user_model_access`), and Auto-Reserve overrides. `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.

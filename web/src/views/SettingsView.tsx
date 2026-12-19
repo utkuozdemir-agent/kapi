@@ -182,7 +182,7 @@ export function SettingsView({ status }: SettingsViewProps) {
         </section>
       </div>
 
-      {cfg.upstreams && cfg.upstreams.length > 1 && (
+      {cfg.upstreams && (cfg.upstreams.length > 1 || (cfg.upstreams.length > 0 && !cfg.upstream.url)) && (
         <section class="panel">
           <div class="panel-head">
             <h2 class="panel-title">

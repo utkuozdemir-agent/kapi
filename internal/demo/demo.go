@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"time"
 
@@ -218,7 +219,7 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 		StreamWriteTimeout:    5 * time.Minute,
 		MaxBodyBytes:          32 << 20,
 	}
-	cfg.Upstreams = map[string]config.UpstreamConfig{
+	cfg.Upstreams = map[string]config.NamedUpstreamConfig{
 		"images": {
 			Name:             "demo-images",
 			Type:             "generic",
@@ -290,9 +291,15 @@ func Seed(store *activity.Store, engine *policy.Engine, now time.Time) {
 	rng := rand.New(rand.NewPCG(demoSeed, 1)) //nolint:gosec // deterministic synthetic demo data
 	start := now.Add(-30 * 24 * time.Hour)
 
+	events := make([]activity.Record, demoEventCount)
 	for i := range demoEventCount {
 		at := sampleDiurnalTime(rng, start, now)
-		rec := synthesizeEvent(rng, at)
+		events[i] = synthesizeEvent(rng, at)
+	}
+	slices.SortFunc(events, func(a, b activity.Record) int {
+		return a.At.Compare(b.At)
+	})
+	for i, rec := range events {
 		store.Record(rec)
 		if (i+1)%250 == 0 {
 			store.Flush()
@@ -337,6 +344,14 @@ func sampleDiurnalTime(rng *rand.Rand, start, end time.Time) time.Time {
 	}
 }
 
+func upstreamDisplayName(upstreamID string) string {
+	if upstreamID == "images" {
+		return "demo-images"
+	}
+
+	return "demo-workstation"
+}
+
 func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 	u := pickUser(rng)
 	c := pickClientForUser(rng, u.id)
@@ -346,7 +361,7 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 	if rng.Float64() < 0.055 {
 		return activity.Record{
 			At:       at,
-			Upstream: m.upstream,
+			Upstream: upstreamDisplayName(m.upstream),
 			Listener: activity.ListenerProxy,
 			UserID:   u.id,
 			UserName: u.name,
@@ -410,7 +425,7 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 
 	return activity.Record{
 		At:              at,
-		Upstream:        m.upstream,
+		Upstream:        upstreamDisplayName(m.upstream),
 		Listener:        activity.ListenerProxy,
 		UserID:          u.id,
 		UserName:        u.name,

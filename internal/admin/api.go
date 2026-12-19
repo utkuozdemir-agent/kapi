@@ -1059,6 +1059,7 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 			Type:                  optional(cfg.Upstream.Type),
 			Url:                   cfg.Upstream.URL,
 			HasApiKey:             strings.TrimSpace(cfg.Upstream.APIKey) != "",
+			DefaultModelKind:      optional(cfg.Upstream.DefaultModelKind),
 			InjectStreamUsage:     cfg.Upstream.InjectStreamUsage,
 			StripModelPrefixes:    prefixes,
 			RetryOnStatus:         retryStatuses,

@@ -2,6 +2,7 @@ package activity
 
 import (
 	"context"
+	"database/sql"
 	"math"
 	"slices"
 	"strings"
@@ -39,6 +40,7 @@ type UsageQuery struct {
 type UsageReport struct {
 	Since      time.Time
 	Until      time.Time
+	OldestAt   time.Time
 	Bucket     time.Duration
 	GroupBy    UsageGroupBy
 	Summary    UsageSummary
@@ -65,6 +67,7 @@ type UsageSummary struct {
 	TTFTP95Ms         float64
 	ActiveUsers       int
 	ActiveModels      int
+	HasPrevWindow     bool
 	PrevRequests      int64
 	PrevTotalTokens   int64
 	PrevActiveSeconds float64
@@ -204,19 +207,48 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 	}
 
 	ctx := context.Background()
-	events := s.loadUsageEvents(ctx, since, until, q)
-	if len(events) > 0 {
-		aggregateUsage(&report, events, startAligned, bucket, numBuckets, groupBy)
+	var oldestNs sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(at_unix_ns) FROM request_events`).Scan(&oldestNs); err != nil {
+		s.reportError("usage_oldest_query", err)
+	} else if oldestNs.Valid {
+		report.OldestAt = time.Unix(0, oldestNs.Int64).UTC()
 	}
 
-	// Prior window summary for KPI deltas.
+	bucketNs := bucket.Nanoseconds()
+	if bucketNs <= 0 {
+		bucketNs = int64(time.Hour)
+	}
+
+	acc := &usageAccumulator{
+		groups:     map[string]*groupAccum{},
+		users:      map[string]*userAccum{},
+		models:     map[string]*modelAccum{},
+		kinds:      map[Kind]*KindUsage{},
+		denials:    map[string]int64{},
+		startNs:    startAligned.UnixNano(),
+		bucketNs:   bucketNs,
+		numBuckets: numBuckets,
+		groupBy:    groupBy,
+	}
+
+	hasRows := s.scanUsageEvents(ctx, since, until, q, func(r usageRow) {
+		acc.recordRow(&report, r)
+	})
+	if hasRows {
+		acc.finalize(&report)
+	}
+
+	// Only compute prior-window deltas when retained history covers the start of the prior window.
 	span := until.Sub(since)
 	prevSince := since.Add(-span)
-	prevSummary := s.loadPrevSummary(ctx, prevSince, since, q)
-	report.Summary.PrevRequests = prevSummary.requests
-	report.Summary.PrevTotalTokens = prevSummary.totalTokens
-	report.Summary.PrevActiveSeconds = prevSummary.activeSeconds
-	report.Summary.PrevCacheHitRate = prevSummary.cacheHitRate
+	if !report.OldestAt.IsZero() && !report.OldestAt.After(prevSince) {
+		prevSummary := s.loadPrevSummary(ctx, prevSince, since, q)
+		report.Summary.HasPrevWindow = true
+		report.Summary.PrevRequests = prevSummary.requests
+		report.Summary.PrevTotalTokens = prevSummary.totalTokens
+		report.Summary.PrevActiveSeconds = prevSummary.activeSeconds
+		report.Summary.PrevCacheHitRate = prevSummary.cacheHitRate
+	}
 
 	return report
 }
@@ -283,7 +315,12 @@ func buildUsageWhere(since, until time.Time, q UsageQuery, includeUntilExclusive
 	return " WHERE " + strings.Join(clauses, " AND "), args
 }
 
-func (s *Store) loadUsageEvents(ctx context.Context, since, until time.Time, q UsageQuery) []usageRow {
+func (s *Store) scanUsageEvents(
+	ctx context.Context,
+	since, until time.Time,
+	q UsageQuery,
+	fn func(usageRow),
+) bool {
 	where, args := buildUsageWhere(since, until, q, false)
 	//nolint:gosec // predicates are constant strings, all values are bound parameters
 	query := `SELECT at_unix_ns, upstream, user_id, user_name, client_id, model, kind, stream, status, denied, reason,
@@ -293,11 +330,11 @@ func (s *Store) loadUsageEvents(ctx context.Context, since, until time.Time, q U
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		s.reportError("usage_query", err)
-		return nil
+		return false
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []usageRow
+	saw := false
 	for rows.Next() {
 		var (
 			r         usageRow
@@ -325,19 +362,20 @@ func (s *Store) loadUsageEvents(ctx context.Context, since, until time.Time, q U
 			&r.outputTokens,
 		); scanErr != nil {
 			s.reportError("usage_query", scanErr)
-			return out
+			return saw
 		}
 		r.kind = Kind(kindStr)
 		r.stream = streamInt != 0
 		r.denied = deniedInt != 0
-		out = append(out, r)
+		saw = true
+		fn(r)
 	}
 
 	if err = rows.Err(); err != nil {
 		s.reportError("usage_query", err)
 	}
 
-	return out
+	return saw
 }
 
 type prevSummaryStats struct {
@@ -482,110 +520,86 @@ func (a *usageAccumulator) recordModel(r usageRow, isErr bool, inTok, cacheTok, 
 	}
 }
 
-func aggregateUsage(
-	report *UsageReport,
-	events []usageRow,
-	startAligned time.Time,
-	bucket time.Duration,
-	numBuckets int,
-	groupBy UsageGroupBy,
-) {
-	bucketNs := bucket.Nanoseconds()
-	if bucketNs <= 0 {
-		bucketNs = int64(time.Hour)
+func (a *usageAccumulator) recordRow(report *UsageReport, r usageRow) {
+	ua := ensureUserAccum(a.users, r.userID, r.userName)
+	if r.denied {
+		a.recordDenied(report, ua, r.reason)
+		return
 	}
 
-	acc := &usageAccumulator{
-		groups:     map[string]*groupAccum{},
-		users:      map[string]*userAccum{},
-		models:     map[string]*modelAccum{},
-		kinds:      map[Kind]*KindUsage{},
-		denials:    map[string]int64{},
-		startNs:    startAligned.UnixNano(),
-		bucketNs:   bucketNs,
-		numBuckets: numBuckets,
-		groupBy:    groupBy,
+	durSec := max(0.0, float64(r.durationNs)/float64(time.Second))
+	isErr := r.status < 200 || r.status >= 400
+	inTok := max(int64(0), r.inputTokens)
+	cacheTok := max(int64(0), r.cacheReadTokens)
+	outTok := max(int64(0), r.outputTokens)
+	totTok := inTok + outTok
+
+	report.Summary.Requests++
+	if isErr {
+		report.Summary.Errors++
+	}
+	report.Summary.InputTokens += inTok
+	report.Summary.CacheReadTokens += cacheTok
+	report.Summary.OutputTokens += outTok
+	report.Summary.TotalTokens += totTok
+	a.totalActiveSecs += durSec
+
+	bIdx := max(0, min(int((r.atNs-a.startNs)/a.bucketNs), a.numBuckets-1))
+	report.Timeseries.BucketInputTokens[bIdx] += inTok
+	report.Timeseries.BucketCacheReadTokens[bIdx] += cacheTok
+	a.recordBucket(r, inTok, cacheTok, outTok, totTok)
+
+	ua.u.Requests++
+	if isErr {
+		ua.u.Errors++
+	}
+	ua.u.InputTokens += inTok
+	ua.u.CacheReadTokens += cacheTok
+	ua.u.OutputTokens += outTok
+	ua.u.TotalTokens += totTok
+	ua.u.ActiveSeconds += durSec
+	if r.model != "" {
+		cnt := ua.modelCounts[r.model] + 1
+		ua.modelCounts[r.model] = cnt
+		if cnt > ua.modelFavCnt || (cnt == ua.modelFavCnt && r.model < ua.modelFavName) {
+			ua.modelFavCnt = cnt
+			ua.modelFavName = r.model
+		}
 	}
 
-	for _, r := range events {
-		ua := ensureUserAccum(acc.users, r.userID, r.userName)
-		if r.denied {
-			acc.recordDenied(report, ua, r.reason)
-			continue
-		}
+	a.recordModel(r, isErr, inTok, cacheTok, outTok, totTok, durSec)
 
-		durSec := max(0.0, float64(r.durationNs)/float64(time.Second))
-		isErr := r.status < 200 || r.status >= 400
-		inTok := max(int64(0), r.inputTokens)
-		cacheTok := max(int64(0), r.cacheReadTokens)
-		outTok := max(int64(0), r.outputTokens)
-		totTok := inTok + outTok
-
-		report.Summary.Requests++
-		if isErr {
-			report.Summary.Errors++
-		}
-		report.Summary.InputTokens += inTok
-		report.Summary.CacheReadTokens += cacheTok
-		report.Summary.OutputTokens += outTok
-		report.Summary.TotalTokens += totTok
-		acc.totalActiveSecs += durSec
-
-		bIdx := max(0, min(int((r.atNs-acc.startNs)/acc.bucketNs), numBuckets-1))
-		report.Timeseries.BucketInputTokens[bIdx] += inTok
-		report.Timeseries.BucketCacheReadTokens[bIdx] += cacheTok
-		acc.recordBucket(r, inTok, cacheTok, outTok, totTok)
-
-		ua.u.Requests++
-		if isErr {
-			ua.u.Errors++
-		}
-		ua.u.InputTokens += inTok
-		ua.u.CacheReadTokens += cacheTok
-		ua.u.OutputTokens += outTok
-		ua.u.TotalTokens += totTok
-		ua.u.ActiveSeconds += durSec
-		if r.model != "" {
-			cnt := ua.modelCounts[r.model] + 1
-			ua.modelCounts[r.model] = cnt
-			if cnt > ua.modelFavCnt || (cnt == ua.modelFavCnt && r.model < ua.modelFavName) {
-				ua.modelFavCnt = cnt
-				ua.modelFavName = r.model
-			}
-		}
-
-		acc.recordModel(r, isErr, inTok, cacheTok, outTok, totTok, durSec)
-
-		k := r.kind
-		if k == "" {
-			k = KindChat
-		}
-		ka, ok := acc.kinds[k]
-		if !ok {
-			ka = &KindUsage{Kind: k}
-			acc.kinds[k] = ka
-		}
-		ka.Requests++
-		ka.TotalTokens += totTok
-		ka.ActiveSeconds += durSec
+	k := r.kind
+	if k == "" {
+		k = KindChat
 	}
+	ka, ok := a.kinds[k]
+	if !ok {
+		ka = &KindUsage{Kind: k}
+		a.kinds[k] = ka
+	}
+	ka.Requests++
+	ka.TotalTokens += totTok
+	ka.ActiveSeconds += durSec
+}
 
-	report.Summary.ActiveSeconds = cleanFloat(acc.totalActiveSecs)
+func (a *usageAccumulator) finalize(report *UsageReport) {
+	report.Summary.ActiveSeconds = cleanFloat(a.totalActiveSecs)
 	report.Summary.CacheHitRate = clamp01(
 		safeRatio(float64(report.Summary.CacheReadTokens), float64(report.Summary.InputTokens)),
 	)
-	report.Summary.AvgDecodeTPS = cleanFloat(safeRatio(float64(acc.totalStreamOut), acc.totalStreamSecs))
-	if len(acc.allTTFTMs) > 0 {
-		slices.Sort(acc.allTTFTMs)
-		report.Summary.TTFTP50Ms = cleanFloat(percentile(acc.allTTFTMs, 0.50))
-		report.Summary.TTFTP95Ms = cleanFloat(percentile(acc.allTTFTMs, 0.95))
+	report.Summary.AvgDecodeTPS = cleanFloat(safeRatio(float64(a.totalStreamOut), a.totalStreamSecs))
+	if len(a.allTTFTMs) > 0 {
+		slices.Sort(a.allTTFTMs)
+		report.Summary.TTFTP50Ms = cleanFloat(percentile(a.allTTFTMs, 0.50))
+		report.Summary.TTFTP95Ms = cleanFloat(percentile(a.allTTFTMs, 0.95))
 	}
 
-	report.Timeseries.Series = finalizeSeries(acc.groups, numBuckets)
-	report.Users = finalizeUsers(acc.users, acc.totalActiveSecs)
-	report.Models = finalizeModels(acc.models)
-	report.Kinds = finalizeKinds(acc.kinds)
-	report.Denials = finalizeDenials(acc.denials, report.Summary.Denied)
+	report.Timeseries.Series = finalizeSeries(a.groups, a.numBuckets)
+	report.Users = finalizeUsers(a.users, a.totalActiveSecs)
+	report.Models = finalizeModels(a.models)
+	report.Kinds = finalizeKinds(a.kinds)
+	report.Denials = finalizeDenials(a.denials, report.Summary.Denied)
 
 	for _, u := range report.Users {
 		if u.Requests > 0 {

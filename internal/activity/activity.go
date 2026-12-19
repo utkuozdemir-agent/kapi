@@ -14,8 +14,6 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite" // register pure-Go sqlite driver
-
-	"github.com/utkuozdemir/kapi/internal/usage"
 )
 
 const (
@@ -95,26 +93,6 @@ type Page struct {
 	OldestAt   time.Time
 	NextBefore uint64
 	Events     []Record
-}
-
-// KindForEndpoint returns the workload Kind for an allowlisted inference endpoint.
-func KindForEndpoint(endpoint usage.Endpoint) Kind {
-	switch endpoint {
-	case usage.EndpointEmbeddings:
-		return KindEmbedding
-	case usage.EndpointAudioTranscriptions, usage.EndpointAudioSpeech:
-		return KindAudio
-	case usage.EndpointRerank:
-		return KindRerank
-	case usage.EndpointSystemOne:
-		return KindDecision
-	case usage.EndpointImagesGenerations, usage.EndpointImagesEdits:
-		return KindImage
-	case usage.EndpointChatCompletions, usage.EndpointResponses, usage.EndpointCompletions, usage.EndpointMessages:
-		return KindChat
-	default:
-		return KindChat
-	}
 }
 
 // Record holds the normalized metadata and usage of one completed or denied inference request.

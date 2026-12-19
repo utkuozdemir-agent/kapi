@@ -639,6 +639,23 @@ type SessionRole string
 // SessionScope defines model for Session.Scope.
 type SessionScope string
 
+// SharedModelUsage defines model for SharedModelUsage.
+type SharedModelUsage struct {
+	ActiveSeconds   float64   `json:"active_seconds"`
+	CacheHitRate    float64   `json:"cache_hit_rate"`
+	CacheReadTokens int64     `json:"cache_read_tokens"`
+	DecodeTps       float64   `json:"decode_tps"`
+	InputTokens     int64     `json:"input_tokens"`
+	Kind            ModelKind `json:"kind"`
+	Model           string    `json:"model"`
+	OutputTokens    int64     `json:"output_tokens"`
+	Requests        int64     `json:"requests"`
+	StreamSamples   int       `json:"stream_samples"`
+	TotalTokens     int64     `json:"total_tokens"`
+	TtftP50Ms       float64   `json:"ttft_p50_ms"`
+	TtftP95Ms       float64   `json:"ttft_p95_ms"`
+}
+
 // SharedRejectionEntry defines model for SharedRejectionEntry.
 type SharedRejectionEntry struct {
 	Code  string  `json:"code"`
@@ -659,16 +676,17 @@ type SharedSelfUsage struct {
 
 // SharedUsageReport defines model for SharedUsageReport.
 type SharedUsageReport struct {
-	BucketSeconds int                `json:"bucket_seconds"`
-	Kinds         []KindUsage        `json:"kinds"`
-	Leaderboard   []SharedUserEntry  `json:"leaderboard"`
-	Models        []ModelUsage       `json:"models"`
-	Range         UsageRange         `json:"range"`
-	Self          *SharedSelfUsage   `json:"self,omitempty"`
-	Server        SharedUsageSummary `json:"server"`
-	Since         time.Time          `json:"since"`
-	Timeseries    UsageTimeseries    `json:"timeseries"`
-	Until         time.Time          `json:"until"`
+	BucketSeconds int                   `json:"bucket_seconds"`
+	Kinds         []KindUsage           `json:"kinds"`
+	Leaderboard   []SharedUserEntry     `json:"leaderboard"`
+	Models        []SharedModelUsage    `json:"models"`
+	OldestAt      *time.Time            `json:"oldest_at,omitempty"`
+	Range         UsageRange            `json:"range"`
+	Self          *SharedSelfUsage      `json:"self,omitempty"`
+	Server        SharedUsageSummary    `json:"server"`
+	Since         time.Time             `json:"since"`
+	Timeseries    SharedUsageTimeseries `json:"timeseries"`
+	Until         time.Time             `json:"until"`
 }
 
 // SharedUsageSummary defines model for SharedUsageSummary.
@@ -685,6 +703,16 @@ type SharedUsageSummary struct {
 	TotalTokens     int64   `json:"total_tokens"`
 	TtftP50Ms       float64 `json:"ttft_p50_ms"`
 	TtftP95Ms       float64 `json:"ttft_p95_ms"`
+}
+
+// SharedUsageTimeseries defines model for SharedUsageTimeseries.
+type SharedUsageTimeseries struct {
+	CacheReadTokens []int64     `json:"cache_read_tokens"`
+	InputTokens     []int64     `json:"input_tokens"`
+	OutputTokens    []int64     `json:"output_tokens"`
+	Requests        []int64     `json:"requests"`
+	Timestamps      []time.Time `json:"timestamps"`
+	Tokens          []int64     `json:"tokens"`
 }
 
 // SharedUserEntry defines model for SharedUserEntry.
@@ -757,6 +785,7 @@ type UsageReport struct {
 	GroupBy       UsageGroupBy    `json:"group_by"`
 	Kinds         []KindUsage     `json:"kinds"`
 	Models        []ModelUsage    `json:"models"`
+	OldestAt      *time.Time      `json:"oldest_at,omitempty"`
 	Range         UsageRange      `json:"range"`
 	Since         time.Time       `json:"since"`
 	Summary       UsageSummary    `json:"summary"`
@@ -786,6 +815,7 @@ type UsageSummary struct {
 	CacheReadTokens   int64   `json:"cache_read_tokens"`
 	Denied            int64   `json:"denied"`
 	Errors            int64   `json:"errors"`
+	HasPrevWindow     bool    `json:"has_prev_window"`
 	InputTokens       int64   `json:"input_tokens"`
 	OutputTokens      int64   `json:"output_tokens"`
 	PrevActiveSeconds float64 `json:"prev_active_seconds"`

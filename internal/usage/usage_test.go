@@ -387,3 +387,13 @@ func FuzzReplaceMultipartModel(f *testing.F) {
 		}
 	})
 }
+
+func TestExtractMultipartModelRejectsOversizedBeforeTrim(t *testing.T) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	require.NoError(t, w.WriteField("model", "m"+string(bytes.Repeat([]byte(" "), 257))+"other"))
+	require.NoError(t, w.Close())
+
+	_, err := usage.ExtractMultipartModel(w.FormDataContentType(), buf.Bytes())
+	require.ErrorIs(t, err, usage.ErrModelTooLong)
+}

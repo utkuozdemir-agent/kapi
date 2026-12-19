@@ -124,7 +124,17 @@ func run() error {
 			"error", openErr,
 		)
 		col.RecordStorageError("open")
-		actStore = activity.NewStore(cfg.Policy.ActivityBufferSize, time.Now)
+		actStore, openErr = activity.Open(activity.Options{
+			Path:      ":memory:",
+			Capacity:  cfg.Policy.ActivityBufferSize,
+			Retention: cfg.Storage.Retention,
+			Now:       time.Now,
+			Logger:    logger,
+			OnError:   col.RecordStorageError,
+		})
+		if openErr != nil {
+			return openErr
+		}
 	}
 	defer func() {
 		if closeErr := actStore.Close(); closeErr != nil {
@@ -161,16 +171,15 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Best-effort initial model discovery on startup.
-	if !demoMode {
-		initCtx, initCancel := context.WithTimeout(ctx, startupRefreshTimeout)
-		if ids, refreshErr := proxySrv.RefreshModels(initCtx); refreshErr != nil {
-			logger.Warn("initial model discovery failed", "error", refreshErr)
-		} else {
-			logger.Info("discovered upstream models", "count", len(ids))
-		}
-		initCancel()
+	// Best-effort initial model discovery on startup (also runs against mock upstreams in demo mode).
+	initCtx, initCancel := context.WithTimeout(ctx, startupRefreshTimeout)
+	if ids, refreshErr := proxySrv.RefreshModels(initCtx); refreshErr != nil {
+		logger.Warn("initial model discovery failed", "error", refreshErr)
 	} else {
+		logger.Info("discovered upstream models", "count", len(ids))
+	}
+	initCancel()
+	if demoMode {
 		demo.StartTrafficLoop(ctx, actStore, col)
 	}
 

@@ -57,19 +57,19 @@ var idPattern = regexp.MustCompile(`^[a-z0-9]+(_[a-z0-9]+)*$`)
 
 // Config holds the full declarative configuration for kapi.
 type Config struct {
-	ProxyListen        string                    `koanf:"proxy_listen"`
-	TrustedProxyListen string                    `koanf:"trusted_proxy_listen"`
-	TrustedHeader      string                    `koanf:"trusted_header"`
-	AdminListen        string                    `koanf:"admin_listen"`
-	StateFile          string                    `koanf:"state_file"`
-	Storage            StorageConfig             `koanf:"storage"`
-	Upstream           UpstreamConfig            `koanf:"upstream"`
-	Upstreams          map[string]UpstreamConfig `koanf:"upstreams"`
-	Policy             PolicyConfig              `koanf:"policy"`
-	UI                 UIConfig                  `koanf:"ui"`
-	Users              map[string]UserConfig     `koanf:"users"`
-	Clients            map[string]ClientConfig   `koanf:"clients"`
-	Models             map[string]ModelConfig    `koanf:"models"`
+	ProxyListen        string                         `koanf:"proxy_listen"`
+	TrustedProxyListen string                         `koanf:"trusted_proxy_listen"`
+	TrustedHeader      string                         `koanf:"trusted_header"`
+	AdminListen        string                         `koanf:"admin_listen"`
+	StateFile          string                         `koanf:"state_file"`
+	Storage            StorageConfig                  `koanf:"storage"`
+	Upstream           UpstreamConfig                 `koanf:"upstream"`
+	Upstreams          map[string]NamedUpstreamConfig `koanf:"upstreams"`
+	Policy             PolicyConfig                   `koanf:"policy"`
+	UI                 UIConfig                       `koanf:"ui"`
+	Users              map[string]UserConfig          `koanf:"users"`
+	Clients            map[string]ClientConfig        `koanf:"clients"`
+	Models             map[string]ModelConfig         `koanf:"models"`
 }
 
 // ModelScores holds optional 0-100 capability and benchmark scores for display.
@@ -131,6 +131,20 @@ type UIConfig struct {
 	DashboardURL     string `koanf:"dashboard_url"`
 	ProxyURL         string `koanf:"proxy_url"`
 	ModelURLTemplate string `koanf:"model_url_template"`
+}
+
+// NamedUpstreamConfig describes an additional upstream sharing hardware, reservations, and limits.
+// Global request limits (max_body_bytes, max_concurrent_requests, strip_model_prefixes) stay on upstream.
+type NamedUpstreamConfig struct {
+	Name               string        `koanf:"name"`
+	Type               string        `koanf:"type"`
+	URL                string        `koanf:"url"`
+	APIKey             string        `koanf:"api_key"`
+	DefaultModelKind   string        `koanf:"default_model_kind"`
+	InjectStreamUsage  *bool         `koanf:"inject_stream_usage"`
+	RetryOnStatus      []int         `koanf:"retry_on_status"`
+	HeaderTimeout      time.Duration `koanf:"header_timeout"`
+	StreamWriteTimeout time.Duration `koanf:"stream_write_timeout"`
 }
 
 // UpstreamConfig describes the OpenAI-compatible inference server behind kapi.
@@ -633,7 +647,25 @@ func (c Config) ResolvedUpstreams() []NamedUpstream {
 	slices.Sort(keys)
 
 	for _, id := range keys {
-		uc := c.Upstreams[id]
+		nc := c.Upstreams[id]
+		uc := UpstreamConfig{
+			Name:                  nc.Name,
+			Type:                  nc.Type,
+			URL:                   nc.URL,
+			APIKey:                nc.APIKey,
+			DefaultModelKind:      nc.DefaultModelKind,
+			InjectStreamUsage:     c.Upstream.InjectStreamUsage,
+			HeaderTimeout:         nc.HeaderTimeout,
+			StreamWriteTimeout:    nc.StreamWriteTimeout,
+			RetryOnStatus:         nc.RetryOnStatus,
+			MaxBodyBytes:          c.Upstream.MaxBodyBytes,
+			MaxConcurrentRequests: c.Upstream.MaxConcurrentRequests,
+			StripModelPrefixes:    c.Upstream.StripModelPrefixes,
+		}
+		if nc.InjectStreamUsage != nil {
+			uc.InjectStreamUsage = *nc.InjectStreamUsage
+		}
+
 		if uc.Name == "" {
 			uc.Name = id
 		}
@@ -646,16 +678,8 @@ func (c Config) ResolvedUpstreams() []NamedUpstream {
 			uc.StreamWriteTimeout = c.Upstream.StreamWriteTimeout
 		}
 
-		if uc.MaxBodyBytes <= 0 {
-			uc.MaxBodyBytes = c.Upstream.MaxBodyBytes
-		}
-
-		if len(uc.RetryOnStatus) == 0 {
+		if uc.RetryOnStatus == nil {
 			uc.RetryOnStatus = c.Upstream.RetryOnStatus
-		}
-
-		if len(uc.StripModelPrefixes) == 0 {
-			uc.StripModelPrefixes = c.Upstream.StripModelPrefixes
 		}
 
 		out = append(out, NamedUpstream{ID: id, Config: uc})
@@ -708,6 +732,16 @@ func validateNamedUpstream(prefix string, uc *UpstreamConfig, requireURL bool) e
 	return nil
 }
 
+func validateRetryStatuses(field string, statuses []int) error {
+	for _, status := range statuses {
+		if status < 400 || status > 599 {
+			return fmt.Errorf("%s contains invalid HTTP status %d", field, status)
+		}
+	}
+
+	return nil
+}
+
 func (c Config) validateUpstream() error {
 	if strings.TrimSpace(c.Upstream.URL) == "" && len(c.Upstreams) == 0 {
 		return errors.New("upstream.url or upstreams is required")
@@ -725,20 +759,47 @@ func (c Config) validateUpstream() error {
 		return errors.New("upstream.stream_write_timeout must be positive")
 	}
 
-	for id, uc := range c.Upstreams {
+	if err := validateRetryStatuses("upstream.retry_on_status", c.Upstream.RetryOnStatus); err != nil {
+		return err
+	}
+
+	hasPrimary := strings.TrimSpace(c.Upstream.URL) != ""
+	for id, nc := range c.Upstreams {
 		if !idPattern.MatchString(id) {
 			return fmt.Errorf("upstreams.%s: id must match %s", id, idPattern.String())
 		}
 
-		if err := validateNamedUpstream("upstreams."+id, &uc, true); err != nil {
-			return err
+		if hasPrimary && id == "default" {
+			return errors.New("upstreams.default conflicts with primary upstream")
 		}
 
-		if uc.HeaderTimeout < 0 {
+		tmp := UpstreamConfig{
+			Name:             nc.Name,
+			Type:             nc.Type,
+			URL:              nc.URL,
+			DefaultModelKind: nc.DefaultModelKind,
+		}
+		if err := validateNamedUpstream("upstreams."+id, &tmp, true); err != nil {
+			return err
+		}
+		nc.Name = tmp.Name
+		nc.Type = tmp.Type
+		nc.URL = tmp.URL
+		nc.DefaultModelKind = tmp.DefaultModelKind
+
+		if nc.HeaderTimeout < 0 {
 			return fmt.Errorf("upstreams.%s.header_timeout must not be negative", id)
 		}
 
-		c.Upstreams[id] = uc
+		if nc.StreamWriteTimeout < 0 {
+			return fmt.Errorf("upstreams.%s.stream_write_timeout must not be negative", id)
+		}
+
+		if err := validateRetryStatuses("upstreams."+id+".retry_on_status", nc.RetryOnStatus); err != nil {
+			return err
+		}
+
+		c.Upstreams[id] = nc
 	}
 
 	if c.Upstream.MaxBodyBytes <= 0 {
@@ -747,12 +808,6 @@ func (c Config) validateUpstream() error {
 
 	if c.Upstream.MaxConcurrentRequests < 0 {
 		return errors.New("upstream.max_concurrent_requests must not be negative")
-	}
-
-	for _, status := range c.Upstream.RetryOnStatus {
-		if status < 400 || status > 599 {
-			return fmt.Errorf("upstream.retry_on_status contains invalid HTTP status %d", status)
-		}
 	}
 
 	return nil

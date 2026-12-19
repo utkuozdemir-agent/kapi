@@ -74,10 +74,18 @@ func (c controlAPI) GetSharedUsage(
 		})
 	}
 
+	var sharedOldest *time.Time
+	if !rep.OldestAt.IsZero() {
+		// Round down to the bucket boundary so shared output never reveals a raw request timestamp.
+		t := rep.OldestAt.Truncate(rep.Bucket)
+		sharedOldest = &t
+	}
+
 	out := api.SharedUsageReport{
 		Range:         rangeLabel,
 		Since:         rep.Since,
 		Until:         rep.Until,
+		OldestAt:      sharedOldest,
 		BucketSeconds: int(rep.Bucket.Seconds()),
 		Server: api.SharedUsageSummary{
 			Requests:        rep.Summary.Requests,
@@ -93,13 +101,18 @@ func (c controlAPI) GetSharedUsage(
 			ActiveUsers:     rep.Summary.ActiveUsers,
 			ActiveModels:    rep.Summary.ActiveModels,
 		},
-		Timeseries:  toAPIUsageTimeseries(rep.Timeseries),
+		Timeseries:  toAPISharedTimeseries(rep.Timeseries),
 		Leaderboard: make([]api.SharedUserEntry, 0, len(rep.Users)),
-		Models:      toAPIModelUsage(rep.Models),
+		Models:      toAPISharedModelUsage(rep.Models),
 		Kinds:       toAPIKindUsage(rep.Kinds),
 	}
 
 	for _, u := range rep.Users {
+		// Never expose users whose only activity in the window was denied requests.
+		if u.Requests == 0 {
+			continue
+		}
+
 		out.Leaderboard = append(out.Leaderboard, api.SharedUserEntry{
 			User:          u.UserID,
 			UserName:      u.UserName,
@@ -187,6 +200,7 @@ func toAPIUsageReport(rangeLabel api.UsageRange, rep activity.UsageReport) api.U
 		Range:         rangeLabel,
 		Since:         rep.Since,
 		Until:         rep.Until,
+		OldestAt:      optional(rep.OldestAt),
 		BucketSeconds: int(rep.Bucket.Seconds()),
 		GroupBy:       api.UsageGroupBy(rep.GroupBy),
 		Summary: api.UsageSummary{
@@ -204,6 +218,7 @@ func toAPIUsageReport(rangeLabel api.UsageRange, rep activity.UsageReport) api.U
 			TtftP95Ms:         rep.Summary.TTFTP95Ms,
 			ActiveUsers:       rep.Summary.ActiveUsers,
 			ActiveModels:      rep.Summary.ActiveModels,
+			HasPrevWindow:     rep.Summary.HasPrevWindow,
 			PrevRequests:      rep.Summary.PrevRequests,
 			PrevTotalTokens:   rep.Summary.PrevTotalTokens,
 			PrevActiveSeconds: rep.Summary.PrevActiveSeconds,
@@ -215,6 +230,64 @@ func toAPIUsageReport(rangeLabel api.UsageRange, rep activity.UsageReport) api.U
 		Kinds:      toAPIKindUsage(rep.Kinds),
 		Denials:    denials,
 	}
+}
+
+func toAPISharedTimeseries(ts activity.UsageTimeseries) api.SharedUsageTimeseries {
+	timestamps := ts.Timestamps
+	if timestamps == nil {
+		timestamps = []time.Time{}
+	}
+
+	n := len(timestamps)
+	reqs := make([]int64, n)
+	toks := make([]int64, n)
+	inTok := make([]int64, n)
+	outTok := make([]int64, n)
+	cacheTok := make([]int64, n)
+	for _, s := range ts.Series {
+		for i := range min(n, len(s.Requests)) {
+			reqs[i] += s.Requests[i]
+			toks[i] += s.Tokens[i]
+			inTok[i] += s.InputTokens[i]
+			outTok[i] += s.OutputTokens[i]
+			cacheTok[i] += s.CacheReadTokens[i]
+		}
+	}
+
+	return api.SharedUsageTimeseries{
+		Timestamps:      timestamps,
+		Requests:        reqs,
+		Tokens:          toks,
+		InputTokens:     inTok,
+		OutputTokens:    outTok,
+		CacheReadTokens: cacheTok,
+	}
+}
+
+func toAPISharedModelUsage(models []activity.ModelUsage) []api.SharedModelUsage {
+	out := make([]api.SharedModelUsage, 0, len(models))
+	for _, m := range models {
+		kind := api.ModelKind(m.Kind)
+		if kind == "" {
+			kind = api.Chat
+		}
+		out = append(out, api.SharedModelUsage{
+			Model:           m.Model,
+			Kind:            kind,
+			Requests:        m.Requests,
+			InputTokens:     m.InputTokens,
+			CacheReadTokens: m.CacheReadTokens,
+			OutputTokens:    m.OutputTokens,
+			TotalTokens:     m.TotalTokens,
+			CacheHitRate:    m.CacheHitRate,
+			ActiveSeconds:   m.ActiveSeconds,
+			DecodeTps:       m.DecodeTPS,
+			TtftP50Ms:       m.TTFTP50Ms,
+			TtftP95Ms:       m.TTFTP95Ms,
+			StreamSamples:   m.StreamSamples,
+		})
+	}
+	return out
 }
 
 func toAPIUsageTimeseries(ts activity.UsageTimeseries) api.UsageTimeseries {

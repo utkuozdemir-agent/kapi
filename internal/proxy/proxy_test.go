@@ -1086,12 +1086,18 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	var chatAuth atomic.Value
 	var imgAuth atomic.Value
 	var imgDown atomic.Bool
+	var chatImgHits atomic.Int64
 
 	chatUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chatAuth.Store(r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/models" {
 			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"chat-1","model_type":"vlm"}]}`))
+			return
+		}
+		if r.URL.Path == "/v1/images/generations" {
+			chatImgHits.Add(1)
+			http.Error(w, "wrong upstream", http.StatusNotFound)
 			return
 		}
 		_, _ = w.Write([]byte(`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}`))
@@ -1118,7 +1124,7 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	cfg.Upstream.Type = "omlx"
 	cfg.Upstream.URL = chatUp.URL
 	cfg.Upstream.APIKey = "sk-chat-up"
-	cfg.Upstreams = map[string]config.UpstreamConfig{
+	cfg.Upstreams = map[string]config.NamedUpstreamConfig{
 		"images": { //nolint:gosec // test fixture key
 			Name:             "images",
 			Type:             "generic",
@@ -1139,6 +1145,7 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	eng, err := policy.New(cfg, "", time.Now)
 	require.NoError(t, err)
 	actStore := activity.NewStore(50, time.Now)
+	t.Cleanup(func() { _ = actStore.Close() })
 	srv, err := proxy.New(cfg, eng, nil, actStore, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 
@@ -1187,7 +1194,8 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, bobImgRec.Code)
 	require.NoError(t, eng.CancelReservation())
 
-	// Partial outage: when image upstream is down, /v1/models still returns 200 with chat-1.
+	// Partial outage: when image upstream is down, /v1/models still returns 200 with chat-1,
+	// and img-1 routes are preserved so image requests never misroute to the chat server.
 	imgDown.Store(true)
 	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
 	req2.Header.Set("Authorization", "Bearer sk-alice")
@@ -1196,6 +1204,28 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec2.Code)
 	require.Contains(t, rec2.Body.String(), `"chat-1"`)
 	require.False(t, eng.Snapshot().Upstream.Healthy)
+
+	imgAfterOutage := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"img-1","prompt":"star"}`),
+	)
+	imgAfterOutage.Header.Set("Authorization", "Bearer sk-alice")
+	imgAfterRec := httptest.NewRecorder()
+	h.ServeHTTP(imgAfterRec, imgAfterOutage)
+	require.Equal(t, http.StatusServiceUnavailable, imgAfterRec.Code)
+	require.Zero(t, chatImgHits.Load(), "image request must not fall back to chat upstream")
+
+	// Unknown model in multi-upstream mode returns 404 instead of guessing upstreams[0].
+	unknownReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"nonexistent","messages":[]}`),
+	)
+	unknownReq.Header.Set("Authorization", "Bearer sk-alice")
+	unknownRec := httptest.NewRecorder()
+	h.ServeHTTP(unknownRec, unknownReq)
+	require.Equal(t, http.StatusNotFound, unknownRec.Code)
+	require.Contains(t, unknownRec.Body.String(), "model_not_found")
 
 	events := actStore.Recent()
 	foundImgUpstream := false

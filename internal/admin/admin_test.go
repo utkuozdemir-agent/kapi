@@ -319,12 +319,11 @@ func FuzzAdminEndpoints(f *testing.F) {
 			method = http.MethodGet
 		}
 
-		req, err := http.NewRequestWithContext(context.Background(), method, path, nil)
+		req, err := http.NewRequestWithContext(context.Background(), method, path, strings.NewReader(body))
 		if err != nil {
 			return
 		}
 		if body != "" {
-			req = httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/api/v1/reservation", nil)
 			req.Header.Set("Content-Type", "application/json")
 		}
 

@@ -60,6 +60,7 @@ func newAPIFixture(t *testing.T) *apiFixture {
 	eng.UpdateDiscoveredModels([]string{"m1", "org/m2"})
 
 	actStore := activity.NewStore(100, func() time.Time { return f.now })
+	t.Cleanup(func() { _ = actStore.Close() })
 	srv, err := admin.New(eng, &fakeRefresher{eng: eng, models: []string{"m1", "org/m2"}}, nil, actStore,
 		slog.New(slog.NewTextHandler(f.logs, nil)))
 	require.NoError(t, err)
@@ -564,6 +565,17 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 		Denied:   true,
 		Reason:   "paused",
 	})
+	f.activity.Record(activity.Record{
+		At:       f.now.Add(-10 * time.Minute),
+		UserID:   "charlie_denied_only",
+		UserName: "CharlieDeniedOnly",
+		ClientID: "charlie_canary_client",
+		Model:    "m1",
+		Kind:     activity.KindChat,
+		Status:   503,
+		Denied:   true,
+		Reason:   "reservation",
+	})
 
 	// Admin usage report includes everything.
 	var adminRep api.UsageReport
@@ -572,9 +584,9 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 		&adminRep,
 	))
 	require.Equal(t, int64(2), adminRep.Summary.Requests)
-	require.Equal(t, int64(2), adminRep.Summary.Denied)
+	require.Equal(t, int64(3), adminRep.Summary.Denied)
 	require.Equal(t, int64(1400), adminRep.Summary.InputTokens)
-	require.Len(t, adminRep.Denials, 2)
+	require.Len(t, adminRep.Denials, 3)
 
 	// Shared usage report without user must redact all private fields and canaries (fail-closed).
 	sharedRaw := f.do(t, http.MethodGet, "/api/v1/shared/usage?range=24h", "", http.StatusOK)
@@ -582,6 +594,9 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 	for _, canary := range []string{
 		"alice_canary_client",
 		"bob_canary_client",
+		"charlie_canary_client",
+		"charlie_denied_only",
+		"CharlieDeniedOnly",
 		canaryPause,
 		"alice_canary_denial",
 		exactTS.Format(time.RFC3339Nano),
@@ -597,6 +612,8 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 		"denied",
 		"denial",
 		"reason",
+		"errors",
+		"upstream",
 		"cost",
 		"price",
 		"usd",
@@ -604,6 +621,9 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 		"kwh",
 	}
 	assertNoForbiddenKeys(t, decoded, forbiddenKeys, "$")
+	tsMap, ok := decoded.(map[string]any)["timeseries"].(map[string]any)
+	require.True(t, ok)
+	require.NotContains(t, tsMap, "series")
 
 	// With ?user=bob, self contains only bob's own rejection code and never alice's or client names.
 	var selfRep api.SharedUsageReport

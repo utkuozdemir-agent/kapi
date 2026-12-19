@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 
-import { getSession, getStatus, type Session, type Status } from './api'
+import { getStatus, type Status } from './api'
 
 const POLL_INTERVAL_MS = 5000
 
@@ -17,7 +17,6 @@ export function useNow(intervalMs = 1000): number {
 
 export function useStatusPoller() {
   const [status, setStatus] = useState<Status | null>(null)
-  const [session, setSession] = useState<Session | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [version, setVersion] = useState(0)
   const [serverOffsetMs, setServerOffsetMs] = useState(0)
@@ -51,16 +50,6 @@ export function useStatusPoller() {
   }, [])
 
   useEffect(() => {
-    const controller = new AbortController()
-    getSession(controller.signal)
-      .then(setSession)
-      .catch(() => {
-        // Non-fatal: admin listener defaults to admin scope.
-      })
-    return () => controller.abort()
-  }, [])
-
-  useEffect(() => {
     void refresh()
 
     const tick = () => {
@@ -79,5 +68,5 @@ export function useStatusPoller() {
     }
   }, [refresh])
 
-  return { status, session, error, version, serverOffsetMs, refresh }
+  return { status, error, version, serverOffsetMs, refresh }
 }

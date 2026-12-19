@@ -38,6 +38,15 @@ func TestExamplesLoad(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("multi upstream", func(t *testing.T) {
+		t.Setenv("KAPI_UPSTREAM__API_KEY", "k-llm")
+		t.Setenv("KAPI_UPSTREAMS__IMAGE_FAST__API_KEY", "k-img")
+
+		cfg, err := config.Load([]string{filepath.Join(dir, "multi-upstream.yaml")}, nil)
+		require.NoError(t, err)
+		require.Len(t, cfg.ResolvedUpstreams(), 2)
+	})
+
 	t.Run("helm values", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join(dir, "helm-values.yaml"))
 		require.NoError(t, err)

@@ -43,6 +43,9 @@ const MaxModelBytes = 256
 // top-level key matching "model" case-insensitively.
 var ErrDuplicateModelKey = errors.New("duplicate model key")
 
+// ErrModelTooLong is returned when a multipart model field exceeds MaxModelBytes before trimming.
+var ErrModelTooLong = errors.New("model name exceeds maximum length")
+
 // ExtractRequestMeta decodes only the exact top-level model, stream, and stream_options fields.
 func ExtractRequestMeta(body []byte) (RequestMeta, error) {
 	if !json.Valid(body) {
@@ -159,13 +162,17 @@ func ExtractMultipartModel(contentType string, body []byte) (string, error) {
 			return "", ErrDuplicateModelKey
 		}
 
-		raw, readErr := io.ReadAll(io.LimitReader(part, MaxModelBytes+2))
+		raw, readErr := io.ReadAll(io.LimitReader(part, MaxModelBytes+1))
 		_ = part.Close()
 		if readErr != nil {
 			return "", fmt.Errorf("read multipart model field: %w", readErr)
 		}
 
 		if name == "model" {
+			if len(raw) > MaxModelBytes {
+				return "", ErrModelTooLong
+			}
+
 			model = strings.TrimSpace(string(raw))
 		}
 	}

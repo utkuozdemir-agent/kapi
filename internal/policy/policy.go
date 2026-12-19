@@ -1586,6 +1586,10 @@ func (e *Engine) SetUserModelAccessBatch(rules []UserModelAccessRule) error {
 			return errors.New("model must not be empty")
 		}
 
+		if _, known := e.state.ModelMemberEnabled[model]; !known && !slices.Contains(e.discoveredModels, model) {
+			return fmt.Errorf("%w %q", ErrUnknownModel, model)
+		}
+
 		key := userModelKey{user: user, model: model}
 		switch r.Access {
 		case ModelAccessInherit:

@@ -183,12 +183,18 @@ export function denialReasonLabel(reason: string | undefined): string {
       return 'Model disabled'
     case 'server_busy':
       return 'Server busy'
-    case 'unknown_identity':
-      return 'Unknown identity'
-    case 'aborted':
+    case 'upstream_capacity':
+      return 'Upstream capacity'
+    case 'upstream_response_too_large':
+      return 'Response too large'
+    case 'upstream_stream_error':
+      return 'Stream error'
+    case 'stream_interrupted':
+      return 'Stream interrupted'
+    case 'request_aborted':
       return 'Aborted'
-    case 'client_disconnected':
-      return 'Disconnected'
+    case 'client_canceled':
+      return 'Canceled'
     case 'upstream_error':
       return 'Upstream error'
     default:

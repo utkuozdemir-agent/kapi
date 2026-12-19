@@ -62,9 +62,12 @@ const REASON_OPTIONS = [
   'maintenance',
   'model_disabled',
   'server_busy',
-  'unknown_identity',
-  'aborted',
-  'client_disconnected',
+  'upstream_capacity',
+  'upstream_response_too_large',
+  'upstream_stream_error',
+  'stream_interrupted',
+  'request_aborted',
+  'client_canceled',
   'upstream_error',
 ]
 
@@ -162,6 +165,8 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
   const [copiedYaml, setCopiedYaml] = useState(false)
   const reqGenRef = useRef(0)
   const resolvedDetailIdRef = useRef<number | null>(null)
+  const nowMsRef = useRef(nowMs)
+  nowMsRef.current = nowMs
 
   const currentBefore = beforeStack[beforeStack.length - 1]
   const isFirstPage = beforeStack.length === 1
@@ -188,7 +193,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
     (overrides?: Partial<ActivityQuery>): ActivityQuery => {
       const rangeDef = TIME_RANGES.find((t) => t.value === filters.range)
       const since =
-        rangeDef && rangeDef.ms > 0 ? new Date(nowMs - rangeDef.ms).toISOString() : undefined
+        rangeDef && rangeDef.ms > 0 ? new Date(nowMsRef.current - rangeDef.ms).toISOString() : undefined
       return {
         user: filters.user || undefined,
         client: filters.client || undefined,
@@ -204,7 +209,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
         ...overrides,
       }
     },
-    [filters, currentBefore, nowMs],
+    [filters, currentBefore],
   )
 
   const updateFilters = useCallback(
@@ -349,6 +354,10 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
       })
     return () => {
       controller.abort()
+      if (resolvedDetailIdRef.current === filters.selectedId) {
+        resolvedDetailIdRef.current = null
+      }
+      setDetailLoading(false)
     }
   }, [filters.selectedId, page])
 

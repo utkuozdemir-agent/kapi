@@ -645,6 +645,58 @@ clients:
 `))
 	require.Error(t, err)
 
+	// Duplicate "default" ID rejected when upstream.url is set.
+	_, err = config.LoadBytes([]byte(`
+upstream:
+  url: http://127.0.0.1:8000
+upstreams:
+  default:
+    url: http://127.0.0.1:8001
+users:
+  a:
+    name: A
+    role: admin
+clients:
+  c:
+    user: a
+    key: k
+`))
+	require.Error(t, err)
+
+	// Invalid retry_on_status rejected on named upstream.
+	_, err = config.LoadBytes([]byte(`
+upstreams:
+  img:
+    url: http://127.0.0.1:8001
+    retry_on_status: [200]
+users:
+  a:
+    name: A
+    role: admin
+clients:
+  c:
+    user: a
+    key: k
+`))
+	require.Error(t, err)
+
+	// Global-only key rejected on named upstream.
+	_, err = config.LoadBytes([]byte(`
+upstreams:
+  img:
+    url: http://127.0.0.1:8001
+    max_concurrent_requests: 1
+users:
+  a:
+    name: A
+    role: admin
+clients:
+  c:
+    user: a
+    key: k
+`))
+	require.Error(t, err)
+
 	// Invalid default_model_kind rejected.
 	_, err = config.LoadBytes([]byte(`
 upstream:

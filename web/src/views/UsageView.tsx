@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
 import {
   getSharedUsage,
   getUsage,
-  type ModelUsage,
   type SharedUsageReport,
   type Status,
   type UsageGroupBy,
@@ -15,6 +14,7 @@ import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import {
   denialReasonLabel,
+  formatAge,
   formatDelta,
   formatDurationSeconds,
   formatNumber,
@@ -127,6 +127,15 @@ function shortModelName(name: string): string {
   return tail.length > 26 ? `${tail.slice(0, 24)}..` : tail
 }
 
+function buildModelLabels(models: { model: string }[]): string[] {
+  const counts = new Map<string, number>()
+  const shorts = models.map((m) => shortModelName(m.model))
+  for (const s of shorts) {
+    counts.set(s, (counts.get(s) ?? 0) + 1)
+  }
+  return models.map((m, i) => ((counts.get(shorts[i]) ?? 0) > 1 ? m.model : shorts[i]))
+}
+
 export function UsageView({ status, search, onNavigate }: UsageViewProps) {
   const params = useMemo(() => parseParams(search), [search])
   const [adminReport, setAdminReport] = useState<UsageReport | null>(null)
@@ -146,51 +155,166 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
     [params, onNavigate],
   )
 
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    try {
-      if (params.shared) {
-        const rep = await getSharedUsage(params.range, params.previewUser || undefined)
-        setSharedReport(rep)
-        setError(null)
-      } else {
-        const rep = await getUsage({
-          range: params.range,
-          group_by: params.groupBy,
-          user: params.user || undefined,
-          model: params.model || undefined,
-          kind: params.kind || undefined,
-        })
-        setAdminReport(rep)
-        setError(null)
+  const loadData = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true)
+      try {
+        if (params.shared) {
+          const rep = await getSharedUsage(params.range, params.previewUser || undefined, signal)
+          if (signal?.aborted) return
+          setSharedReport(rep)
+          setError(null)
+        } else {
+          const rep = await getUsage(
+            {
+              range: params.range,
+              group_by: params.groupBy,
+              user: params.user || undefined,
+              model: params.model || undefined,
+              kind: params.kind || undefined,
+            },
+            signal,
+          )
+          if (signal?.aborted) return
+          setAdminReport(rep)
+          setError(null)
+        }
+      } catch (err: unknown) {
+        if (signal?.aborted) return
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false)
+        }
       }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [params.shared, params.range, params.groupBy, params.user, params.model, params.kind, params.previewUser])
+    },
+    [params.shared, params.range, params.groupBy, params.user, params.model, params.kind, params.previewUser],
+  )
 
   useEffect(() => {
-    void loadData()
+    const controller = new AbortController()
+    void loadData(controller.signal)
+    return () => controller.abort()
   }, [loadData])
 
   const theme = useMemo(() => readChartTheme(), [params.shared]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeReport = params.shared ? sharedReport : adminReport
   const summary = params.shared ? sharedReport?.server : adminReport?.summary
-  const timeseries = activeReport?.timeseries
-  const models: ModelUsage[] = activeReport?.models ?? []
+  const models = activeReport?.models ?? []
   const kinds = activeReport?.kinds ?? []
 
-  const hasData = (summary?.requests ?? 0) > 0 || (!params.shared && (adminReport?.summary.denied ?? 0) > 0)
+  const hasData =
+    (summary?.requests ?? 0) > 0 ||
+    (!params.shared && (adminReport?.summary.denied ?? 0) > 0) ||
+    (params.shared && (sharedReport?.self?.rejections.length ?? 0) > 0)
+
+  const historyTruncated = Boolean(
+    activeReport?.oldest_at &&
+      activeReport?.since &&
+      Date.parse(activeReport.oldest_at) > Date.parse(activeReport.since),
+  )
 
   const timelineOption = useMemo<ECOption>(() => {
+    const tip = baseTooltip(theme)
+    const isTokens = timelineMetric === 'tokens'
+
+    if (params.shared) {
+      const sts = sharedReport?.timeseries
+      if (!sts || sts.timestamps.length === 0) {
+        return {}
+      }
+      const labels = sts.timestamps.map((t) => formatBucketLabel(t, params.range))
+      if (timelineMetric === 'cache') {
+        const rates = sts.input_tokens.map((inTok, i) =>
+          inTok <= 0 ? 0 : Math.round((sts.cache_read_tokens[i] / inTok) * 1000) / 10,
+        )
+        return {
+          grid: { top: 20, right: 18, bottom: 28, left: 48 },
+          tooltip: { ...tip, trigger: 'axis', valueFormatter: (v) => `${v}%` },
+          xAxis: {
+            type: 'category',
+            data: labels,
+            axisLine: { lineStyle: { color: theme.lineSubtle } },
+            axisTick: { show: false },
+            axisLabel: { color: theme.muted, fontSize: 11 },
+          },
+          yAxis: {
+            type: 'value',
+            min: 0,
+            max: 100,
+            splitLine: { lineStyle: { color: theme.lineSubtle } },
+            axisLabel: { color: theme.muted, fontSize: 11, formatter: '{value}%' },
+          },
+          series: [
+            {
+              name: 'Server cache hit rate',
+              type: 'line',
+              data: rates,
+              smooth: 0.35,
+              showSymbol: false,
+              symbolSize: 6,
+              lineStyle: { width: 2.5, color: theme.ok },
+              itemStyle: { color: theme.ok },
+              areaStyle: {
+                color: {
+                  type: 'linear',
+                  x: 0,
+                  y: 0,
+                  x2: 0,
+                  y2: 1,
+                  colorStops: [
+                    { offset: 0, color: 'rgba(63, 185, 80, 0.28)' },
+                    { offset: 1, color: 'rgba(63, 185, 80, 0.02)' },
+                  ],
+                },
+              },
+            },
+          ],
+        }
+      }
+
+      return {
+        grid: { top: 20, right: 16, bottom: 28, left: 54 },
+        tooltip: {
+          ...tip,
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          valueFormatter: (v) => (isTokens ? formatTokens(Number(v)) : formatNumber(Number(v))),
+        },
+        xAxis: {
+          type: 'category',
+          data: labels,
+          axisLine: { lineStyle: { color: theme.lineSubtle } },
+          axisTick: { show: false },
+          axisLabel: { color: theme.muted, fontSize: 11 },
+        },
+        yAxis: {
+          type: 'value',
+          splitLine: { lineStyle: { color: theme.lineSubtle } },
+          axisLabel: {
+            color: theme.muted,
+            fontSize: 11,
+            formatter: (val: number) => (isTokens ? formatTokens(val) : String(val)),
+          },
+        },
+        series: [
+          {
+            name: isTokens ? 'Server tokens' : 'Server requests',
+            type: 'bar',
+            barMaxWidth: 28,
+            itemStyle: { color: theme.info, borderRadius: [3, 3, 0, 0] },
+            data: isTokens ? sts.tokens : sts.requests,
+          },
+        ],
+      }
+    }
+
+    const timeseries = adminReport?.timeseries
     if (!timeseries || timeseries.timestamps.length === 0) {
       return {}
     }
     const labels = timeseries.timestamps.map((t) => formatBucketLabel(t, params.range))
-    const tip = baseTooltip(theme)
 
     if (timelineMetric === 'cache') {
       const rates = timeseries.bucket_input_tokens.map((inTok, i) => {
@@ -246,7 +370,6 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
       }
     }
 
-    const isTokens = timelineMetric === 'tokens'
     const series = timeseries.series.map((s, idx) => ({
       name: s.label,
       type: 'bar' as const,
@@ -292,7 +415,7 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
       },
       series,
     }
-  }, [timeseries, timelineMetric, params.range, theme])
+  }, [params.shared, sharedReport, adminReport, timelineMetric, params.range, theme])
 
   const leaderboardEntries = useMemo(() => {
     if (params.shared) {
@@ -401,7 +524,7 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
       return {}
     }
 
-    const names = rows.map((m) => shortModelName(m.model))
+    const names = buildModelLabels(rows)
 
     if (modelMetric === 'ttft') {
       return {
@@ -548,18 +671,22 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
 
   const totalKindSeconds = kinds.reduce((acc, k) => acc + k.active_seconds, 0)
 
-  const tokDelta = adminReport && !params.shared
-    ? formatDelta(adminReport.summary.total_tokens, adminReport.summary.prev_total_tokens)
-    : null
-  const reqDelta = adminReport && !params.shared
-    ? formatDelta(adminReport.summary.requests, adminReport.summary.prev_requests)
-    : null
-  const cacheDelta = adminReport && !params.shared
-    ? formatDelta(adminReport.summary.cache_hit_rate, adminReport.summary.prev_cache_hit_rate, true)
-    : null
-  const activeDelta = adminReport && !params.shared
-    ? formatDelta(adminReport.summary.active_seconds, adminReport.summary.prev_active_seconds)
-    : null
+  const tokDelta =
+    adminReport && !params.shared && adminReport.summary.has_prev_window
+      ? formatDelta(adminReport.summary.total_tokens, adminReport.summary.prev_total_tokens)
+      : null
+  const reqDelta =
+    adminReport && !params.shared && adminReport.summary.has_prev_window
+      ? formatDelta(adminReport.summary.requests, adminReport.summary.prev_requests)
+      : null
+  const cacheDelta =
+    adminReport && !params.shared && adminReport.summary.has_prev_window
+      ? formatDelta(adminReport.summary.cache_hit_rate, adminReport.summary.prev_cache_hit_rate, true)
+      : null
+  const activeDelta =
+    adminReport && !params.shared && adminReport.summary.has_prev_window
+      ? formatDelta(adminReport.summary.active_seconds, adminReport.summary.prev_active_seconds)
+      : null
 
   const cacheHitShown = params.shared && sharedReport?.self
     ? sharedReport.self.cache_hit_rate
@@ -645,7 +772,19 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
             </>
           )}
 
-          {params.shared && (
+          {historyTruncated && activeReport?.oldest_at && (
+        <div class="holds-strip">
+          <div class="hold-chip">
+            <span class="badge warn">PARTIAL HISTORY</span>
+            <span>
+              Retained history starts {formatAge(activeReport.oldest_at, Date.parse(activeReport.until))}. Totals
+              cover only retained events.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {params.shared && (
             <select
               id="usage-preview-as"
               class="select sm"
@@ -681,6 +820,18 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
           </button>
         </div>
       </div>
+
+      {historyTruncated && activeReport?.oldest_at && (
+        <div class="holds-strip">
+          <div class="hold-chip">
+            <span class="badge warn">PARTIAL HISTORY</span>
+            <span>
+              Retained history starts {formatAge(activeReport.oldest_at, Date.parse(activeReport.until))}. Totals
+              cover only retained events.
+            </span>
+          </div>
+        </div>
+      )}
 
       {params.shared && (
         <div class="holds-strip">
@@ -1071,7 +1222,11 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
               </div>
               <div class="panel-body">
                 {Object.keys(modelChartOption).length === 0 ? (
-                  <div class="empty-state">No streaming samples in this window.</div>
+                  <div class="empty-state">
+                    {modelMetric === 'tokens'
+                      ? 'No token usage recorded in this window.'
+                      : 'No streaming samples in this window.'}
+                  </div>
                 ) : (
                   <Chart
                     option={modelChartOption}

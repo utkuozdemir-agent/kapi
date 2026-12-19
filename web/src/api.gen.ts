@@ -616,6 +616,8 @@ export interface components {
             since: string;
             /** Format: date-time */
             until: string;
+            /** Format: date-time */
+            oldest_at?: string;
             bucket_seconds: number;
             group_by: components["schemas"]["UsageGroupBy"];
             summary: components["schemas"]["UsageSummary"];
@@ -652,6 +654,7 @@ export interface components {
             ttft_p95_ms: number;
             active_users: number;
             active_models: number;
+            has_prev_window: boolean;
             /** Format: int64 */
             prev_requests: number;
             /** Format: int64 */
@@ -745,18 +748,53 @@ export interface components {
             /** Format: double */
             share: number;
         };
+        SharedUsageTimeseries: {
+            timestamps: string[];
+            requests: number[];
+            tokens: number[];
+            input_tokens: number[];
+            output_tokens: number[];
+            cache_read_tokens: number[];
+        };
+        SharedModelUsage: {
+            model: string;
+            kind: components["schemas"]["ModelKind"];
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            cache_read_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            cache_hit_rate: number;
+            /** Format: double */
+            active_seconds: number;
+            /** Format: double */
+            decode_tps: number;
+            /** Format: double */
+            ttft_p50_ms: number;
+            /** Format: double */
+            ttft_p95_ms: number;
+            stream_samples: number;
+        };
         SharedUsageReport: {
             range: components["schemas"]["UsageRange"];
             /** Format: date-time */
             since: string;
             /** Format: date-time */
             until: string;
+            /** Format: date-time */
+            oldest_at?: string;
             bucket_seconds: number;
             server: components["schemas"]["SharedUsageSummary"];
             self?: components["schemas"]["SharedSelfUsage"];
-            timeseries: components["schemas"]["UsageTimeseries"];
+            timeseries: components["schemas"]["SharedUsageTimeseries"];
             leaderboard: components["schemas"]["SharedUserEntry"][];
-            models: components["schemas"]["ModelUsage"][];
+            models: components["schemas"]["SharedModelUsage"][];
             kinds: components["schemas"]["KindUsage"][];
         };
         SharedUsageSummary: {

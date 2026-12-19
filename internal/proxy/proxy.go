@@ -51,8 +51,8 @@ type upstreamTarget struct {
 	rawURL             string
 	apiKey             string
 	defaultModelKind   string
+	injectStreamUsage  bool
 	retryOnStatus      []int
-	maxBodyBytes       int64
 	streamWriteTimeout time.Duration
 	httpClient         *http.Client
 }
@@ -60,19 +60,19 @@ type upstreamTarget struct {
 // Server is the OpenAI-compatible inference reverse proxy served on --proxy-listen
 // and optionally on --trusted-proxy-listen.
 type Server struct {
-	cfg              config.Config
-	upstreams        []*upstreamTarget
-	allStripPrefixes []string
-	routeMu          sync.RWMutex
-	modelRoutes      map[string]*upstreamTarget
-	engine           *policy.Engine
-	metrics          *metrics.Collector
-	activity         *activity.Store
-	logger           *slog.Logger
-	clients          []clientEntry
-	trustedHeader    string
-	identities       map[string]clientEntry
-	bodyReadTimeout  time.Duration
+	cfg             config.Config
+	upstreams       []*upstreamTarget
+	routeMu         sync.RWMutex
+	modelRoutes     map[string]*upstreamTarget
+	lastModels      map[string][]policy.DiscoveredModel
+	engine          *policy.Engine
+	metrics         *metrics.Collector
+	activity        *activity.Store
+	logger          *slog.Logger
+	clients         []clientEntry
+	trustedHeader   string
+	identities      map[string]clientEntry
+	bodyReadTimeout time.Duration
 }
 
 // SetBodyReadTimeout configures the deadline for reading an inference request body.
@@ -94,8 +94,6 @@ func New(
 	}
 
 	targets := make([]*upstreamTarget, 0, len(resolved))
-	var stripPrefixes []string
-	seenPrefix := make(map[string]struct{})
 
 	for _, nu := range resolved {
 		u, err := url.Parse(strings.TrimRight(nu.Config.URL, "/"))
@@ -111,16 +109,6 @@ func New(
 		}
 		transport.ResponseHeaderTimeout = nu.Config.HeaderTimeout
 
-		for _, p := range nu.Config.StripModelPrefixes {
-			if p == "" {
-				continue
-			}
-			if _, ok := seenPrefix[p]; !ok {
-				seenPrefix[p] = struct{}{}
-				stripPrefixes = append(stripPrefixes, p)
-			}
-		}
-
 		targets = append(targets, &upstreamTarget{
 			id:                 nu.ID,
 			name:               nu.Config.Name,
@@ -129,8 +117,8 @@ func New(
 			rawURL:             nu.Config.URL,
 			apiKey:             nu.Config.APIKey,
 			defaultModelKind:   nu.Config.DefaultModelKind,
+			injectStreamUsage:  nu.Config.InjectStreamUsage,
 			retryOnStatus:      slices.Clone(nu.Config.RetryOnStatus),
-			maxBodyBytes:       nu.Config.MaxBodyBytes,
 			streamWriteTimeout: nu.Config.StreamWriteTimeout,
 			httpClient: &http.Client{
 				Transport: transport,
@@ -168,18 +156,18 @@ func New(
 	}
 
 	return &Server{
-		cfg:              cfg,
-		upstreams:        targets,
-		allStripPrefixes: stripPrefixes,
-		modelRoutes:      make(map[string]*upstreamTarget),
-		engine:           engine,
-		metrics:          col,
-		activity:         store,
-		logger:           logger,
-		clients:          entries,
-		trustedHeader:    trustedHeader,
-		identities:       identities,
-		bodyReadTimeout:  defaultBodyReadTimeout,
+		cfg:             cfg,
+		upstreams:       targets,
+		modelRoutes:     make(map[string]*upstreamTarget),
+		lastModels:      make(map[string][]policy.DiscoveredModel),
+		engine:          engine,
+		metrics:         col,
+		activity:        store,
+		logger:          logger,
+		clients:         entries,
+		trustedHeader:   trustedHeader,
+		identities:      identities,
+		bodyReadTimeout: defaultBodyReadTimeout,
 	}, nil
 }
 
@@ -448,8 +436,15 @@ func (s *Server) upstreamForModel(model string) *upstreamTarget {
 		return target
 	}
 
-	return s.upstreams[0]
+	// Only fall back implicitly when there is a single upstream.
+	if len(s.upstreams) == 1 {
+		return s.upstreams[0]
+	}
+
+	return nil
 }
+
+const discoveryTimeout = 10 * time.Second
 
 type upstreamModelsResult struct {
 	target   *upstreamTarget
@@ -458,64 +453,67 @@ type upstreamModelsResult struct {
 	err      error
 }
 
+func (s *Server) fetchOneUpstreamModels(ctx context.Context, target *upstreamTarget) upstreamModelsResult {
+	res := upstreamModelsResult{target: target}
+	fetchCtx, fetchCancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer fetchCancel()
+
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, target.url.String()+"/v1/models", nil)
+	if err != nil {
+		res.err = err
+		return res
+	}
+
+	if target.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+target.apiKey)
+	}
+
+	resp, err := target.httpClient.Do(req)
+	if err != nil {
+		res.err = err
+		return res
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		res.err = fmt.Errorf("upstream /v1/models returned HTTP %d", resp.StatusCode)
+		return res
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBodyBytes))
+	if err != nil {
+		res.err = err
+		return res
+	}
+
+	models, err := parseDiscoveredModels(body, target.name, target.defaultModelKind)
+	if err != nil {
+		res.err = err
+		return res
+	}
+
+	res.models = models
+	res.rawItems = parseRawModelItems(body)
+
+	return res
+}
+
 func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []policy.DiscoveredModel, int, error) {
 	results := make([]upstreamModelsResult, len(s.upstreams))
 	var wg sync.WaitGroup
 
 	for i, target := range s.upstreams {
 		wg.Go(func() {
-			res := upstreamModelsResult{target: target}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.url.String()+"/v1/models", nil)
-			if err != nil {
-				res.err = err
-				results[i] = res
-
-				return
-			}
-
-			if target.apiKey != "" {
-				req.Header.Set("Authorization", "Bearer "+target.apiKey)
-			}
-
-			resp, err := target.httpClient.Do(req)
-			if err != nil {
-				res.err = err
-				results[i] = res
-
-				return
-			}
-			defer func() { _ = resp.Body.Close() }()
-
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				res.err = fmt.Errorf("upstream /v1/models returned HTTP %d", resp.StatusCode)
-				results[i] = res
-
-				return
-			}
-
-			body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBodyBytes))
-			if err != nil {
-				res.err = err
-				results[i] = res
-
-				return
-			}
-
-			models, err := parseDiscoveredModels(body, target.name, target.defaultModelKind)
-			if err != nil {
-				res.err = err
-				results[i] = res
-
-				return
-			}
-
-			res.models = models
-			res.rawItems = parseRawModelItems(body)
-			results[i] = res
+			results[i] = s.fetchOneUpstreamModels(ctx, target)
 		})
 	}
 
 	wg.Wait()
+
+	// If caller canceled the discovery context, avoid clobbering health or cached routes.
+	if ctx.Err() != nil {
+		return results, nil, 0, ctx.Err()
+	}
 
 	seen := make(map[string]struct{})
 	routes := make(map[string]*upstreamTarget)
@@ -523,7 +521,9 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 	healthyCount := 0
 	var lastErr error
 
+	s.routeMu.Lock()
 	for _, res := range results {
+		var modelsForTarget []policy.DiscoveredModel
 		if res.err != nil {
 			lastErr = res.err
 			s.engine.RecordNamedUpstreamHealth(
@@ -535,22 +535,24 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 				0,
 				res.err.Error(),
 			)
-
-			continue
+			// Preserve last-known models for failed upstreams so traffic never misroutes.
+			modelsForTarget = s.lastModels[res.target.id]
+		} else {
+			healthyCount++
+			s.engine.RecordNamedUpstreamHealth(
+				res.target.id,
+				res.target.name,
+				res.target.upType,
+				res.target.rawURL,
+				true,
+				len(res.models),
+				"",
+			)
+			modelsForTarget = res.models
+			s.lastModels[res.target.id] = res.models
 		}
 
-		healthyCount++
-		s.engine.RecordNamedUpstreamHealth(
-			res.target.id,
-			res.target.name,
-			res.target.upType,
-			res.target.rawURL,
-			true,
-			len(res.models),
-			"",
-		)
-
-		for _, dm := range res.models {
+		for _, dm := range modelsForTarget {
 			if _, dup := seen[dm.ID]; dup {
 				s.logger.Warn(
 					"duplicate model id across upstreams; keeping earlier upstream",
@@ -568,10 +570,10 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 	}
 
 	if healthyCount == 0 {
+		s.routeMu.Unlock()
 		return results, nil, 0, lastErr
 	}
 
-	s.routeMu.Lock()
 	s.modelRoutes = routes
 	s.routeMu.Unlock()
 
@@ -717,7 +719,7 @@ func (s *Server) recordRequest(rec activity.Record) {
 	}
 
 	if rec.Kind == "" {
-		rec.Kind = activity.KindForEndpoint(usage.Endpoint(rec.Endpoint))
+		rec.Kind = activity.KindChat
 	}
 
 	if s.activity != nil {
@@ -838,6 +840,10 @@ func extractInferenceMeta(spec routeSpec, contentType string, body []byte) (usag
 			return meta, "invalid_request", "duplicate model key in request body"
 		}
 
+		if errors.Is(err, usage.ErrModelTooLong) {
+			return meta, "invalid_model", "model name exceeds 256 bytes"
+		}
+
 		return meta, "invalid_request", invalidMsg
 	}
 
@@ -861,25 +867,34 @@ func (s *Server) rewriteInferenceBody(
 	forwardBody := body
 	forwardContentType := ""
 
-	for _, prefix := range s.allStripPrefixes {
+	for _, prefix := range s.cfg.Upstream.StripModelPrefixes {
 		if prefix == "" || !strings.HasPrefix(meta.Model, prefix) {
 			continue
 		}
 
-		meta.Model = strings.TrimPrefix(meta.Model, prefix)
+		candidate := strings.TrimPrefix(meta.Model, prefix)
 		if spec.BodyFormat == bodyFormatMultipart {
-			if ct, rewritten, err := usage.ReplaceMultipartModel(contentType, forwardBody, meta.Model); err == nil {
+			ct, rewritten, err := usage.ReplaceMultipartModel(contentType, forwardBody, candidate)
+			if err == nil {
+				meta.Model = candidate
 				forwardContentType = ct
 				forwardBody = rewritten
 			}
 		} else {
-			forwardBody = usage.ReplaceModel(forwardBody, meta.Model)
+			meta.Model = candidate
+			forwardBody = usage.ReplaceModel(forwardBody, candidate)
 		}
 
 		break
 	}
 
-	if s.cfg.Upstream.InjectStreamUsage &&
+	target := s.upstreamForModel(meta.Model)
+	injectUsage := s.cfg.Upstream.InjectStreamUsage
+	if target != nil {
+		injectUsage = target.injectStreamUsage
+	}
+
+	if injectUsage &&
 		meta.Stream &&
 		!meta.HasStreamOptions &&
 		spec.AllowStreamSplice {
@@ -907,6 +922,11 @@ func (s *Server) runInferenceAttempt(
 	defer cancel()
 
 	target := s.upstreamForModel(model)
+	if target == nil {
+		writeOpenAIError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q not found", model), false)
+		return false
+	}
+
 	dec, lease := s.engine.AdmitWithOptions(
 		cl.userID,
 		cl.id,
@@ -923,6 +943,7 @@ func (s *Server) runInferenceAttempt(
 			ClientID: cl.id,
 			Model:    model,
 			Endpoint: string(endpoint),
+			Kind:     spec.Kind,
 			Status:   dec.HTTPStatus,
 			Denied:   true,
 			Reason:   dec.Reason,
@@ -953,7 +974,7 @@ func (s *Server) runInferenceAttempt(
 
 	resp, upErr := s.doUpstream(reqCtx, r, target, endpoint, forwardBody, forwardContentType)
 	if upErr != nil {
-		s.handleUpstreamError(w, r, target, cl, listener, endpoint, model, startedAt, upErr)
+		s.handleUpstreamError(w, r, target, cl, listener, spec, model, startedAt, upErr)
 
 		return false
 	}
@@ -967,7 +988,7 @@ func (s *Server) runInferenceAttempt(
 		_ = resp.Body.Close()
 		lease.Release()
 
-		return s.waitForDrainRetry(w, r, target, cl, listener, endpoint, model, startedAt, deadline)
+		return s.waitForDrainRetry(w, r, target, cl, listener, spec, model, startedAt, deadline)
 	}
 
 	s.relayResponse(
@@ -993,11 +1014,12 @@ func (s *Server) handleUpstreamError(
 	target *upstreamTarget,
 	cl clientEntry,
 	listener activity.Listener,
-	endpoint usage.Endpoint,
+	spec routeSpec,
 	model string,
 	startedAt time.Time,
 	upErr error,
 ) {
+	endpoint := spec.Endpoint
 	status := http.StatusBadGateway
 	code := "upstream_error"
 	msg := "upstream request failed"
@@ -1021,6 +1043,7 @@ func (s *Server) handleUpstreamError(
 		ClientID: cl.id,
 		Model:    model,
 		Endpoint: string(endpoint),
+		Kind:     spec.Kind,
 		Status:   status,
 		Reason:   code,
 		Duration: dur,
@@ -1036,11 +1059,12 @@ func (s *Server) waitForDrainRetry(
 	target *upstreamTarget,
 	cl clientEntry,
 	listener activity.Listener,
-	endpoint usage.Endpoint,
+	spec routeSpec,
 	model string,
 	startedAt time.Time,
 	deadline time.Time,
 ) bool {
+	endpoint := spec.Endpoint
 	if !s.engine.WaitForDrain(r.Context(), cl.userID, time.Until(deadline)) {
 		status := http.StatusInsufficientStorage
 		if r.Context().Err() != nil {
@@ -1056,6 +1080,7 @@ func (s *Server) waitForDrainRetry(
 			ClientID: cl.id,
 			Model:    model,
 			Endpoint: string(endpoint),
+			Kind:     spec.Kind,
 			Status:   status,
 			Reason:   "upstream_capacity",
 			Duration: dur,
@@ -1084,6 +1109,7 @@ func (s *Server) waitForDrainRetry(
 			ClientID: cl.id,
 			Model:    model,
 			Endpoint: string(endpoint),
+			Kind:     spec.Kind,
 			Status:   499,
 			Reason:   "client_canceled",
 			Duration: dur,
@@ -1162,7 +1188,16 @@ func (s *Server) relayResponse(
 		copyHeaders(w.Header(), resp.Header)
 		writeRateLimitHeaders(w, concLimit, concAvail)
 		w.WriteHeader(resp.StatusCode)
-		s.relaySSE(w, r, resp, target, cl, listener, endpoint, model, startedAt)
+		s.relaySSE(w, r, resp, target, cl, listener, spec, model, startedAt)
+
+		return
+	}
+
+	if !strings.Contains(ct, "json") {
+		copyHeaders(w.Header(), resp.Header)
+		writeRateLimitHeaders(w, concLimit, concAvail)
+		w.WriteHeader(resp.StatusCode)
+		s.relayPassthrough(w, r, resp, target, cl, listener, spec, model, startedAt)
 
 		return
 	}
@@ -1185,6 +1220,7 @@ func (s *Server) relayResponse(
 			ClientID: cl.id,
 			Model:    model,
 			Endpoint: string(endpoint),
+			Kind:     spec.Kind,
 			Status:   http.StatusBadGateway,
 			Reason:   "upstream_error",
 			Duration: dur,
@@ -1211,6 +1247,7 @@ func (s *Server) relayResponse(
 			ClientID: cl.id,
 			Model:    model,
 			Endpoint: string(endpoint),
+			Kind:     spec.Kind,
 			Status:   http.StatusBadGateway,
 			Reason:   "upstream_response_too_large",
 			Duration: dur,
@@ -1237,6 +1274,7 @@ func (s *Server) relayResponse(
 		ClientID:        cl.id,
 		Model:           model,
 		Endpoint:        string(endpoint),
+		Kind:            spec.Kind,
 		Status:          resp.StatusCode,
 		Duration:        dur,
 		HasUsage:        sum.HasUsage,
@@ -1355,6 +1393,68 @@ func errorTypeForStatus(status int, code string) string {
 	}
 }
 
+func (s *Server) relayPassthrough(
+	w http.ResponseWriter,
+	r *http.Request,
+	resp *http.Response,
+	target *upstreamTarget,
+	cl clientEntry,
+	listener activity.Listener,
+	spec routeSpec,
+	model string,
+	startedAt time.Time,
+) {
+	rc := http.NewResponseController(w)
+	buf := make([]byte, streamBufSize)
+
+	var (
+		upstreamErr error
+		writeErr    error
+	)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			_ = rc.SetWriteDeadline(time.Now().Add(target.streamWriteTimeout))
+			if _, wErr := w.Write(buf[:n]); wErr != nil {
+				writeErr = wErr
+
+				break
+			}
+			if fErr := rc.Flush(); fErr != nil && !errors.Is(fErr, http.ErrNotSupported) {
+				writeErr = fErr
+
+				break
+			}
+		}
+
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				upstreamErr = readErr
+			}
+
+			break
+		}
+	}
+
+	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, false)
+	s.recordRequest(activity.Record{
+		Upstream: target.name,
+		Listener: listener,
+		UserID:   cl.userID,
+		UserName: cl.userName,
+		ClientID: cl.id,
+		Model:    model,
+		Endpoint: string(spec.Endpoint),
+		Kind:     spec.Kind,
+		Status:   status,
+		Reason:   errReason,
+		Duration: time.Since(startedAt),
+	})
+	if upstreamErr != nil {
+		panic(http.ErrAbortHandler)
+	}
+}
+
 func (s *Server) relaySSE(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1362,10 +1462,11 @@ func (s *Server) relaySSE(
 	target *upstreamTarget,
 	cl clientEntry,
 	listener activity.Listener,
-	endpoint usage.Endpoint,
+	spec routeSpec,
 	model string,
 	startedAt time.Time,
 ) {
+	endpoint := spec.Endpoint
 	rc := http.NewResponseController(w)
 	obs := usage.NewStreamObserver(endpoint, time.Now)
 	buf := make([]byte, streamBufSize)
@@ -1421,6 +1522,7 @@ func (s *Server) relaySSE(
 		ClientID:        cl.id,
 		Model:           model,
 		Endpoint:        string(endpoint),
+		Kind:            spec.Kind,
 		Stream:          true,
 		Status:          status,
 		Reason:          errReason,
@@ -1453,7 +1555,7 @@ func (s *Server) relaySSE(
 			"endpoint", string(endpoint),
 			"reason", "upstream_stream_error",
 		)
-	} else if status == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
+	} else if spec.ExpectsTokenUsage && status == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
 		s.logger.Warn("completed inference response reported zero tokens",
 			"user", cl.userName,
 			"client", cl.id,

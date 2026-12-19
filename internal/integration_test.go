@@ -24,6 +24,7 @@ import (
 	"github.com/utkuozdemir/kapi/internal/metrics"
 	"github.com/utkuozdemir/kapi/internal/policy"
 	"github.com/utkuozdemir/kapi/internal/proxy"
+	"github.com/utkuozdemir/kapi/web"
 )
 
 type testStack struct {
@@ -65,6 +66,7 @@ func newTestStack(t *testing.T, upstreamURL, stateFile string) *testStack {
 	logger := slog.New(slog.DiscardHandler)
 
 	actStore := activity.NewStore(cfg.Policy.ActivityBufferSize, time.Now)
+	t.Cleanup(func() { _ = actStore.Close() })
 	proxySrv, err := proxy.New(cfg, engine, col, actStore, logger)
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
@@ -385,9 +387,24 @@ func verifyModelsAndPersistence(t *testing.T, stack *testStack, st *mockUpstream
 		t.Fatalf("expected pruned m-beta to stay gone after restart, got %v", reloaded.Snapshot().StaleModels)
 	}
 
-	pageHTML := doGetText(t, stack.adminTS.URL+"/")
-	if !strings.Contains(pageHTML, `<div id="app">`) {
-		t.Fatal("admin page missing SPA root element")
+	distFS, fsErr := web.DistFS()
+	if fsErr != nil {
+		t.Fatalf("web.DistFS: %v", fsErr)
+	}
+	if web.HasBuild(distFS) {
+		pageHTML := doGetText(t, stack.adminTS.URL+"/")
+		if !strings.Contains(pageHTML, `<div id="app">`) {
+			t.Fatal("admin page missing SPA root element")
+		}
+	} else {
+		resp, getErr := http.Get(stack.adminTS.URL + "/") //nolint:noctx // test helper
+		if getErr != nil {
+			t.Fatalf("GET /: %v", getErr)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 without built UI, got %d", resp.StatusCode)
+		}
 	}
 
 	statusJSON := doGetText(t, stack.adminTS.URL+"/api/v1/status")

@@ -16,7 +16,20 @@ func TestStoreUsageAggregationPercentilesAndDeltas(t *testing.T) {
 	store := activity.NewStore(200, func() time.Time { return now })
 	defer func() { _ = store.Close() }()
 
-	// Prior window event (for deltas).
+	// Older anchor event so OldestAt covers the full prior window [-48h, -24h).
+	store.Record(activity.Record{
+		At:              now.Add(-49 * time.Hour),
+		UserID:          "alice",
+		UserName:        "Alice",
+		ClientID:        "alice_cli",
+		Model:           "m1",
+		Kind:            activity.KindChat,
+		Status:          200,
+		Duration:        4 * time.Second,
+		InputTokens:     500,
+		CacheReadTokens: 100,
+		OutputTokens:    100,
+	})
 	store.Record(activity.Record{
 		At:              now.Add(-36 * time.Hour),
 		UserID:          "alice",

@@ -317,15 +317,16 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
                     !COOLDOWN_PRESETS.includes(u.auto_reserve.cooldown)
                       ? u.auto_reserve.cooldown
                       : null
-                  const subText = status.maintenance.enabled
-                    ? ''
-                    : u.pause?.reason
-                      ? u.pause.reason
-                      : u.available_at
-                        ? `Available ${formatClockWithRemaining(u.available_at, nowMs)}`
-                        : u.indefinite && u.access !== 'holding_reservation'
-                          ? 'Indefinite'
-                          : ''
+                  const subText =
+                    status.maintenance.enabled || u.access === 'holding_reservation'
+                      ? ''
+                      : u.pause?.reason
+                        ? u.pause.reason
+                        : u.available_at
+                          ? `Available ${formatClockWithRemaining(u.available_at, nowMs)}`
+                          : u.indefinite
+                            ? 'Indefinite'
+                            : ''
 
                   return (
                     <tr
