@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 
 import { getConfig, type ConfigSummary, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
+import { KindPill } from '../components/KindPill'
 import { formatBytes } from '../format'
 
 interface SettingsViewProps {
@@ -206,7 +207,7 @@ export function SettingsView({ status }: SettingsViewProps) {
                     <td class="mono">{u.name || '-'}</td>
                     <td class="mono muted">{u.type || '-'}</td>
                     <td class="mono">{u.url}</td>
-                    <td>{u.default_model_kind ? <span class="pill">{u.default_model_kind}</span> : <span class="muted">auto</span>}</td>
+                    <td>{u.default_model_kind ? <KindPill kind={u.default_model_kind} /> : <span class="muted">auto</span>}</td>
                     <td>
                       <span class={`pill ${u.has_api_key ? 'ok' : ''}`}>
                         {u.has_api_key ? 'configured' : 'none'}

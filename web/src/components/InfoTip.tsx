@@ -1,8 +1,17 @@
+import type { ComponentChildren } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+
+interface InfoTipLink {
+  label: string
+  href: string
+}
 
 interface InfoTipProps {
   text: string
   label?: string
+  link?: InfoTipLink
+  trigger?: ComponentChildren
+  triggerClass?: string
 }
 
 interface TipCoords {
@@ -12,21 +21,57 @@ interface TipCoords {
   above: boolean
 }
 
-export function InfoTip({ text, label = 'More information' }: InfoTipProps) {
+const CLOSE_DELAY_MS = 140
+
+export function InfoTip({
+  text,
+  label = 'More information',
+  link,
+  trigger,
+  triggerClass,
+}: InfoTipProps) {
   const [open, setOpen] = useState(false)
   const [coords, setCoords] = useState<TipCoords | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
+  const closeTimerRef = useRef<number | null>(null)
+  const interactive = Boolean(link)
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const openNow = useCallback(() => {
+    clearCloseTimer()
+    setOpen(true)
+  }, [clearCloseTimer])
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer()
+    if (!interactive) {
+      setOpen(false)
+      return
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      setOpen(false)
+    }, CLOSE_DELAY_MS)
+  }, [clearCloseTimer, interactive])
+
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer])
 
   const updatePosition = useCallback(() => {
-    const trigger = triggerRef.current
-    const popup = popupRef.current
-    if (!trigger || !popup) {
+    const triggerEl = triggerRef.current
+    const popupEl = popupRef.current
+    if (!triggerEl || !popupEl) {
       return
     }
 
-    const tr = trigger.getBoundingClientRect()
-    const pr = popup.getBoundingClientRect()
+    const tr = triggerEl.getBoundingClientRect()
+    const pr = popupEl.getBoundingClientRect()
     const margin = 10
     const gap = 8
 
@@ -56,14 +101,17 @@ export function InfoTip({ text, label = 'More information' }: InfoTipProps) {
       return
     }
     updatePosition()
-  }, [open, text, updatePosition])
+  }, [open, text, link?.href, updatePosition])
 
   useEffect(() => {
     if (!open) {
       return
     }
 
-    const close = () => setOpen(false)
+    const close = () => {
+      clearCloseTimer()
+      setOpen(false)
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         close()
@@ -86,47 +134,81 @@ export function InfoTip({ text, label = 'More information' }: InfoTipProps) {
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('mousedown', onPointerDown)
     }
-  }, [open])
+  }, [open, clearCloseTimer])
+
+  const handleBlur = (e: FocusEvent) => {
+    if (!interactive) {
+      setOpen(false)
+      return
+    }
+    const next = e.relatedTarget as Node | null
+    if (next && (triggerRef.current?.contains(next) || popupRef.current?.contains(next))) {
+      return
+    }
+    setOpen(false)
+  }
 
   return (
     <span class="info-tip-anchor">
       <button
         ref={triggerRef}
         type="button"
-        class={`info-tip-btn ${open ? 'active' : ''}`}
+        class={`${triggerClass ?? 'info-tip-btn'} ${open ? 'active' : ''}`}
         aria-label={label}
         aria-expanded={open}
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
+        onMouseEnter={openNow}
+        onMouseLeave={scheduleClose}
+        onFocus={openNow}
+        onBlur={handleBlur}
         onClick={(e) => {
           e.stopPropagation()
+          clearCloseTimer()
           setOpen((prev) => !prev)
         }}
       >
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-          <circle cx="8" cy="8" r="6.25" />
-          <path d="M8 7.25v4" stroke-linecap="round" />
-          <circle cx="8" cy="4.75" r="0.65" fill="currentColor" stroke="none" />
-        </svg>
+        {trigger ?? (
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.25" />
+            <path d="M8 7.25v4" stroke-linecap="round" />
+            <circle cx="8" cy="4.75" r="0.65" fill="currentColor" stroke="none" />
+          </svg>
+        )}
       </button>
       {open && (
         <div
           ref={popupRef}
           role="tooltip"
-          class={`info-tip-popup ${coords?.above ? 'above' : 'below'}`}
+          class={`info-tip-popup ${coords?.above ? 'above' : 'below'} ${interactive ? 'interactive' : ''}`}
           style={{
             left: coords ? `${coords.left}px` : '-9999px',
             top: coords ? `${coords.top}px` : '-9999px',
             visibility: coords ? 'visible' : 'hidden',
           }}
+          onMouseEnter={interactive ? openNow : undefined}
+          onMouseLeave={interactive ? scheduleClose : undefined}
+          onBlur={interactive ? handleBlur : undefined}
+          onClick={(e) => e.stopPropagation()}
         >
           <span
             class="info-tip-arrow"
             style={{ left: coords ? `${coords.arrowLeft}px` : '50%' }}
           />
-          {text}
+          <div>{text}</div>
+          {link && (
+            <a
+              class="info-tip-link"
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {link.label}
+              <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 2.5h5v5" />
+                <path d="M9.5 2.5L3 9" />
+              </svg>
+            </a>
+          )}
         </div>
       )}
     </span>

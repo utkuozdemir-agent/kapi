@@ -9,6 +9,7 @@ import {
   type UserModelAccessRule,
 } from '../api'
 import { InfoTip } from '../components/InfoTip'
+import { KindPill } from '../components/KindPill'
 import { Popover } from '../components/Popover'
 import { formatAge, scoreTone, scoreTooltip } from '../format'
 
@@ -21,22 +22,6 @@ interface ModelsViewProps {
 
 type ModelSubView = 'catalog' | 'matrix'
 type ModelFilter = 'all' | 'members' | 'admin' | 'offline'
-
-function kindPillTone(kind: string | undefined): string {
-  switch (kind) {
-    case 'embedding':
-    case 'rerank':
-      return 'info'
-    case 'audio':
-      return 'purple'
-    case 'image':
-      return 'warn'
-    case 'decision':
-      return 'ok'
-    default:
-      return ''
-  }
-}
 
 export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewProps) {
   const [subView, setSubView] = useState<ModelSubView>('catalog')
@@ -382,7 +367,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                             )}
                           </td>
                           <td>
-                            <span class={`pill ${kindPillTone(m.kind)}`}>{m.kind ?? 'chat'}</span>
+                            <KindPill kind={m.kind} />
                           </td>
                           {showUpstreamCol && <td class="mono muted">{m.upstream || '-'}</td>}
                           <td>

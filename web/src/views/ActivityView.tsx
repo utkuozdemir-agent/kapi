@@ -11,6 +11,7 @@ import {
 } from '../api'
 import { Drawer } from '../components/Drawer'
 import { InfoTip } from '../components/InfoTip'
+import { KindPill } from '../components/KindPill'
 import {
   denialReasonLabel,
   formatAge,
@@ -689,7 +690,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
                       </td>
                       <td>
                         <div class="mono">{ev.model || '-'}</div>
-                        {ev.kind !== 'chat' && <span class="pill">{ev.kind}</span>}
+                        {ev.kind !== 'chat' && <KindPill kind={ev.kind} />}
                       </td>
                       <td class="mono muted">{ev.endpoint || '-'}</td>
                       <td>
