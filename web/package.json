@@ -9,6 +9,7 @@
     "generate": "openapi-typescript ../api/openapi.yaml -o src/api.gen.ts"
   },
   "dependencies": {
+    "echarts": "^6.1.0",
     "preact": "^10.26.0"
   },
   "devDependencies": {

@@ -19,6 +19,7 @@ import (
 	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
 	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/demo"
 	"github.com/utkuozdemir/kapi/internal/metrics"
 	"github.com/utkuozdemir/kapi/internal/policy"
 	"github.com/utkuozdemir/kapi/internal/proxy"
@@ -60,6 +61,7 @@ func run() error {
 	)
 	flags.String("admin-listen", ":9090", "Address for control UI and Prometheus /metrics listener")
 	flags.String("state-file", "state.yaml", "Path to persistent runtime state file")
+	flags.Bool("demo", false, "Run with built-in mock upstreams and 30 days of synthetic request history")
 
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -71,9 +73,25 @@ func run() error {
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	cfg, err := config.Load(configFiles, flags)
-	if err != nil {
-		return err
+	demoMode, _ := flags.GetBool("demo")
+
+	var (
+		cfg   config.Config
+		mocks *demo.MockUpstreams
+		err   error
+	)
+	if demoMode {
+		proxyListen, _ := flags.GetString("proxy-listen")
+		adminListen, _ := flags.GetString("admin-listen")
+		mocks = demo.StartMockUpstreams()
+		defer mocks.Close()
+		cfg = demo.BuildConfig(proxyListen, adminListen, mocks)
+		logger.Info("starting kapi in demo mode with synthetic history and mock upstreams")
+	} else {
+		cfg, err = config.Load(configFiles, flags)
+		if err != nil {
+			return err
+		}
 	}
 
 	engine, err := policy.New(cfg, cfg.StateFile, time.Now)
@@ -85,7 +103,9 @@ func run() error {
 	col := metrics.New(engine, reg)
 
 	actCap := cfg.Policy.ActivityBufferSize
-	if cfg.Storage.Path != "" && cfg.Storage.Path != ":memory:" {
+	if demoMode {
+		actCap = 3000
+	} else if cfg.Storage.Path != "" && cfg.Storage.Path != ":memory:" {
 		actCap = 0
 	}
 
@@ -111,6 +131,10 @@ func run() error {
 			logger.Warn("activity store close failed", "error", closeErr)
 		}
 	}()
+
+	if demoMode {
+		demo.Seed(actStore, engine, time.Now())
+	}
 
 	proxySrv, err := proxy.New(cfg, engine, col, actStore, logger)
 	if err != nil {
@@ -138,13 +162,17 @@ func run() error {
 	defer stop()
 
 	// Best-effort initial model discovery on startup.
-	initCtx, initCancel := context.WithTimeout(ctx, startupRefreshTimeout)
-	if ids, refreshErr := proxySrv.RefreshModels(initCtx); refreshErr != nil {
-		logger.Warn("initial model discovery failed", "error", refreshErr)
+	if !demoMode {
+		initCtx, initCancel := context.WithTimeout(ctx, startupRefreshTimeout)
+		if ids, refreshErr := proxySrv.RefreshModels(initCtx); refreshErr != nil {
+			logger.Warn("initial model discovery failed", "error", refreshErr)
+		} else {
+			logger.Info("discovered upstream models", "count", len(ids))
+		}
+		initCancel()
 	} else {
-		logger.Info("discovered upstream models", "count", len(ids))
+		demo.StartTrafficLoop(ctx, actStore, col)
 	}
-	initCancel()
 
 	servers := buildHTTPServers(cfg, ver, proxySrv, adminSrv)
 

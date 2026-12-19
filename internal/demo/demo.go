@@ -1,0 +1,479 @@
+package demo
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"time"
+
+	"github.com/utkuozdemir/kapi/internal/activity"
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/metrics"
+	"github.com/utkuozdemir/kapi/internal/policy"
+)
+
+const (
+	demoSeed       = uint64(0x4b415049_2026)
+	demoEventCount = 1500
+	liveInterval   = 5 * time.Second
+)
+
+type demoUser struct {
+	id     string
+	name   string
+	role   config.Role
+	weight float64
+}
+
+type demoClient struct {
+	id          string
+	user        string
+	autoReserve bool
+}
+
+type demoModel struct {
+	id        string
+	kind      activity.Kind
+	modelType string
+	upstream  string
+	endpoint  string
+	weight    float64
+	tpsMean   float64
+	ttftMs    float64
+	cacheRate float64
+	inMean    float64
+	outMean   float64
+	stream    bool
+}
+
+var demoUsers = []demoUser{
+	{id: "alice", name: "Alice", role: config.RoleAdmin, weight: 0.36},
+	{id: "bob", name: "Bob", role: config.RoleMember, weight: 0.24},
+	{id: "carol", name: "Carol", role: config.RoleMember, weight: 0.18},
+	{id: "david", name: "David", role: config.RoleMember, weight: 0.13},
+	{id: "elena", name: "Elena", role: config.RoleMember, weight: 0.09},
+}
+
+var demoClients = []demoClient{
+	{id: "alice_cli", user: "alice", autoReserve: true},
+	{id: "alice_chat", user: "alice"},
+	{id: "bob_editor", user: "bob", autoReserve: true},
+	{id: "bob_chat", user: "bob"},
+	{id: "carol_cli", user: "carol"},
+	{id: "david_webui", user: "david"},
+	{id: "elena_bot", user: "elena"},
+}
+
+var demoModels = []demoModel{
+	{
+		id: "qwen-coder-32b", kind: activity.KindChat, modelType: "vlm", upstream: "default",
+		endpoint: "/v1/chat/completions", weight: 0.30, tpsMean: 54, ttftMs: 240,
+		cacheRate: 0.72, inMean: 6200, outMean: 520, stream: true,
+	},
+	{
+		id: "llama-70b-instruct", kind: activity.KindChat, modelType: "llm", upstream: "default",
+		endpoint: "/v1/chat/completions", weight: 0.22, tpsMean: 28, ttftMs: 420,
+		cacheRate: 0.58, inMean: 4100, outMean: 440, stream: true,
+	},
+	{
+		id: "gemma-27b-fast", kind: activity.KindChat, modelType: "vlm", upstream: "default",
+		endpoint: "/v1/responses", weight: 0.16, tpsMean: 76, ttftMs: 140,
+		cacheRate: 0.64, inMean: 2400, outMean: 310, stream: true,
+	},
+	{
+		id: "embed-large-v3", kind: activity.KindEmbedding, modelType: "embedding", upstream: "default",
+		endpoint: "/v1/embeddings", weight: 0.10, ttftMs: 0,
+		cacheRate: 0.0, inMean: 640, outMean: 0, stream: false,
+	},
+	{
+		id: "rerank-multilingual", kind: activity.KindRerank, modelType: "reranker", upstream: "default",
+		endpoint: "/v1/rerank", weight: 0.06, ttftMs: 0,
+		cacheRate: 0.0, inMean: 1200, outMean: 0, stream: false,
+	},
+	{
+		id: "whisper-large-v3", kind: activity.KindAudio, modelType: "audio_stt", upstream: "default",
+		endpoint: "/v1/audio/transcriptions", weight: 0.05, ttftMs: 0,
+		cacheRate: 0.0, inMean: 0, outMean: 0, stream: false,
+	},
+	{
+		id: "decision-mini-v1", kind: activity.KindDecision, modelType: "decision", upstream: "default",
+		endpoint: "/v1/systemone", weight: 0.05, ttftMs: 0,
+		cacheRate: 0.0, inMean: 920, outMean: 0, stream: false,
+	},
+	{
+		id: "image-turbo-v2", kind: activity.KindImage, modelType: "image", upstream: "images",
+		endpoint: "/v1/images/generations", weight: 0.06, ttftMs: 0,
+		cacheRate: 0.0, inMean: 0, outMean: 0, stream: false,
+	},
+}
+
+var denialReasons = []struct {
+	reason string
+	weight float64
+}{
+	{reason: "reservation", weight: 0.42},
+	{reason: "auto_reserve", weight: 0.28},
+	{reason: "server_busy", weight: 0.14},
+	{reason: "model_disabled", weight: 0.10},
+	{reason: "paused", weight: 0.06},
+}
+
+// MockUpstreams hosts local in-process mock OpenAI-compatible servers for --demo mode.
+type MockUpstreams struct {
+	Primary *httptest.Server
+	Images  *httptest.Server
+}
+
+// Close shuts down the mock upstream HTTP servers.
+func (m *MockUpstreams) Close() {
+	if m == nil {
+		return
+	}
+	if m.Primary != nil {
+		m.Primary.Close()
+	}
+	if m.Images != nil {
+		m.Images.Close()
+	}
+}
+
+// StartMockUpstreams launches in-process mock upstream servers advertising all demo models.
+func StartMockUpstreams() *MockUpstreams {
+	primary := newMockServer("default")
+	images := newMockServer("images")
+	return &MockUpstreams{
+		Primary: primary,
+		Images:  images,
+	}
+}
+
+func newMockServer(upstreamID string) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
+		type modelEntry struct {
+			ID        string `json:"id"`
+			Object    string `json:"object"`
+			ModelType string `json:"model_type"`
+		}
+		var data []modelEntry
+		for _, m := range demoModels {
+			if m.upstream == upstreamID {
+				data = append(data, modelEntry{
+					ID:        m.id,
+					Object:    "model",
+					ModelType: m.modelType,
+				})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[`))
+		for i, m := range data {
+			if i > 0 {
+				_, _ = w.Write([]byte(","))
+			}
+			_ = json.NewEncoder(w).Encode(m) //nolint:errchkjson // concrete struct always marshals
+		}
+		_, _ = w.Write([]byte(`]}`))
+	})
+	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(
+			`{"id":"chatcmpl-demo","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Demo response from kapi."}}],"usage":{"prompt_tokens":120,"completion_tokens":24,"total_tokens":144}}`,
+		))
+	})
+	mux.HandleFunc("POST /v1/embeddings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(
+			`{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3]}],"usage":{"prompt_tokens":42,"total_tokens":42}}`,
+		))
+	})
+	mux.HandleFunc("POST /v1/images/generations", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"created":1,"data":[{"revised_prompt":"demo image"}]}`))
+	})
+	return httptest.NewServer(mux)
+}
+
+// BuildConfig creates a self-contained in-memory config wired to the provided mock upstreams.
+func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.Config {
+	cfg := config.Default()
+	cfg.ProxyListen = proxyListen
+	cfg.AdminListen = adminListen
+	cfg.StateFile = ""
+	cfg.Storage = config.StorageConfig{
+		Path:      ":memory:",
+		Retention: 30 * 24 * time.Hour,
+	}
+	cfg.Upstream = config.UpstreamConfig{
+		Name:                  "demo-workstation",
+		Type:                  "omlx",
+		URL:                   mocks.Primary.URL,
+		InjectStreamUsage:     true,
+		MaxConcurrentRequests: 8,
+		HeaderTimeout:         2 * time.Minute,
+		StreamWriteTimeout:    5 * time.Minute,
+		MaxBodyBytes:          32 << 20,
+	}
+	cfg.Upstreams = map[string]config.UpstreamConfig{
+		"images": {
+			Name:             "demo-images",
+			Type:             "generic",
+			URL:              mocks.Images.URL,
+			DefaultModelKind: "image",
+		},
+	}
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	proxyAddr := proxyListen
+	if strings.HasPrefix(proxyAddr, ":") {
+		proxyAddr = "127.0.0.1" + proxyAddr
+	}
+	cfg.UI = config.UIConfig{
+		ProxyURL: "http://" + proxyAddr + "/v1",
+	}
+	cfg.Users = map[string]config.UserConfig{}
+	for _, u := range demoUsers {
+		cfg.Users[u.id] = config.UserConfig{Name: u.name, Role: u.role}
+	}
+	cfg.Clients = map[string]config.ClientConfig{}
+	for i, c := range demoClients {
+		cfg.Clients[c.id] = config.ClientConfig{
+			User:        c.user,
+			Key:         "sk-demo-" + c.id + "-" + string(rune('a'+i)),
+			AutoReserve: c.autoReserve,
+		}
+	}
+	cfg.Models = map[string]config.ModelConfig{
+		"qwen-coder-32b": {
+			Tags:   []string{"coding", "fast"},
+			Scores: config.ModelScores{Overall: new(84), Coding: new(91), General: new(79), Source: "Demo benchmark"},
+		},
+		"llama-70b-instruct": {
+			Tags:   []string{"reasoning", "general"},
+			Scores: config.ModelScores{Overall: new(88), Coding: new(85), General: new(90), Source: "Demo benchmark"},
+		},
+		"gemma-27b-fast": {
+			Tags:   []string{"fast", "vision"},
+			Scores: config.ModelScores{Overall: new(76), Coding: new(74), General: new(78), Source: "Demo benchmark"},
+		},
+		"embed-large-v3":      {Kind: "embedding", Tags: []string{"rag"}},
+		"rerank-multilingual": {Kind: "rerank", Tags: []string{"search"}},
+		"whisper-large-v3":    {Kind: "audio", Tags: []string{"stt"}},
+		"decision-mini-v1":    {Kind: "decision", Tags: []string{"policy"}},
+		"image-turbo-v2":      {Kind: "image", Tags: []string{"turbo"}},
+	}
+	return cfg
+}
+
+// Seed populates deterministic 30-day request history and sample model access overrides.
+func Seed(store *activity.Store, engine *policy.Engine, now time.Time) {
+	if engine != nil {
+		discovered := make([]policy.DiscoveredModel, 0, len(demoModels))
+		for _, m := range demoModels {
+			discovered = append(discovered, policy.DiscoveredModel{
+				ID:       m.id,
+				Kind:     string(m.kind),
+				Upstream: m.upstream,
+			})
+		}
+		engine.UpdateDiscoveredModelsWithMeta(discovered)
+		_ = engine.SetModelMemberEnabled("decision-mini-v1", false)
+		_ = engine.SetUserModelAccessBatch([]policy.UserModelAccessRule{
+			{User: "bob", Model: "decision-mini-v1", Access: policy.ModelAccessAllow},
+			{User: "elena", Model: "llama-70b-instruct", Access: policy.ModelAccessDeny},
+		})
+	}
+
+	rng := rand.New(rand.NewPCG(demoSeed, 1)) //nolint:gosec // deterministic synthetic demo data
+	start := now.Add(-30 * 24 * time.Hour)
+
+	for i := range demoEventCount {
+		at := sampleDiurnalTime(rng, start, now)
+		rec := synthesizeEvent(rng, at)
+		store.Record(rec)
+		if (i+1)%250 == 0 {
+			store.Flush()
+		}
+	}
+	store.Flush()
+}
+
+// StartTrafficLoop emits one synthetic request every few seconds so Live Activity and Usage stay dynamic.
+func StartTrafficLoop(ctx context.Context, store *activity.Store, col *metrics.Collector) {
+	go func() {
+		rng := rand.New(rand.NewPCG(demoSeed, uint64(time.Now().UnixNano()))) //nolint:gosec // demo PRNG seed
+		ticker := time.NewTicker(liveInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				rec := store.Record(synthesizeEvent(rng, now.UTC()))
+				if col != nil {
+					col.Record(rec)
+				}
+			}
+		}
+	}()
+}
+
+func sampleDiurnalTime(rng *rand.Rand, start, end time.Time) time.Time {
+	span := end.Sub(start)
+	for {
+		// Bias slightly toward recent days so 24h and 7d feel dense too.
+		u := math.Pow(rng.Float64(), 0.72)
+		ts := end.Add(-time.Duration(u * float64(span)))
+		hour := float64(ts.Hour())
+		// Smooth diurnal activity curve peaking around 15:00 local-ish UTC.
+		prob := 0.25 + 0.75*math.Pow(math.Sin(math.Pi*math.Mod(hour+20, 24)/24.0), 2)
+		if rng.Float64() <= prob {
+			return ts.UTC()
+		}
+	}
+}
+
+func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
+	u := pickUser(rng)
+	c := pickClientForUser(rng, u.id)
+	m := pickModel(rng)
+
+	// ~5% policy denials.
+	if rng.Float64() < 0.055 {
+		return activity.Record{
+			At:       at,
+			Upstream: m.upstream,
+			Listener: activity.ListenerProxy,
+			UserID:   u.id,
+			UserName: u.name,
+			ClientID: c.id,
+			Model:    m.id,
+			Endpoint: m.endpoint,
+			Kind:     m.kind,
+			Stream:   false,
+			Status:   http.StatusServiceUnavailable,
+			Denied:   true,
+			Reason:   pickDenialReason(rng),
+		}
+	}
+
+	status := http.StatusOK
+	reason := ""
+	if rng.Float64() < 0.015 {
+		status = http.StatusBadGateway
+		reason = "upstream_error"
+	}
+
+	inTok := int64(0)
+	cacheTok := int64(0)
+	outTok := int64(0)
+	ttft := time.Duration(0)
+	decodeSec := 0.0
+	var dur time.Duration
+
+	if m.inMean > 0 {
+		inTok = max(int64(40), int64(m.inMean*(0.35+rng.Float64()*1.5)))
+		if m.cacheRate > 0 && rng.Float64() < 0.85 {
+			ratio := max(0.0, min(0.95, m.cacheRate+(rng.Float64()-0.5)*0.3))
+			cacheTok = int64(float64(inTok) * ratio)
+		}
+	}
+
+	if m.outMean > 0 {
+		outTok = max(int64(20), int64(m.outMean*(0.25+rng.Float64()*1.8)))
+	}
+
+	if m.stream && m.tpsMean > 0 {
+		ttftMs := m.ttftMs * (0.55 + rng.Float64()*1.4)
+		ttft = time.Duration(ttftMs * float64(time.Millisecond))
+		tps := m.tpsMean * (0.78 + rng.Float64()*0.44)
+		decodeSec = float64(outTok) / tps
+		dur = ttft + time.Duration(decodeSec*float64(time.Second))
+	} else {
+		switch m.kind {
+		case activity.KindImage:
+			dur = time.Duration((2.8 + rng.Float64()*5.5) * float64(time.Second))
+		case activity.KindAudio:
+			dur = time.Duration((0.4 + rng.Float64()*2.6) * float64(time.Second))
+		case activity.KindRerank, activity.KindDecision:
+			dur = time.Duration((0.12 + rng.Float64()*0.6) * float64(time.Second))
+		case activity.KindChat, activity.KindEmbedding:
+			dur = time.Duration((0.06 + rng.Float64()*0.3) * float64(time.Second))
+		default:
+			dur = time.Duration((0.06 + rng.Float64()*0.3) * float64(time.Second))
+		}
+	}
+
+	return activity.Record{
+		At:              at,
+		Upstream:        m.upstream,
+		Listener:        activity.ListenerProxy,
+		UserID:          u.id,
+		UserName:        u.name,
+		ClientID:        c.id,
+		Model:           m.id,
+		Endpoint:        m.endpoint,
+		Kind:            m.kind,
+		Stream:          m.stream,
+		Status:          status,
+		Denied:          false,
+		Reason:          reason,
+		Duration:        dur,
+		TTFT:            ttft,
+		DecodeSeconds:   decodeSec,
+		HasUsage:        inTok > 0 || outTok > 0,
+		InputTokens:     inTok,
+		CacheReadTokens: cacheTok,
+		OutputTokens:    outTok,
+	}
+}
+
+func pickUser(rng *rand.Rand) demoUser {
+	r := rng.Float64()
+	acc := 0.0
+	for _, u := range demoUsers {
+		acc += u.weight
+		if r <= acc {
+			return u
+		}
+	}
+	return demoUsers[0]
+}
+
+func pickClientForUser(rng *rand.Rand, userID string) demoClient {
+	var list []demoClient
+	for _, c := range demoClients {
+		if c.user == userID {
+			list = append(list, c)
+		}
+	}
+	return list[rng.IntN(len(list))]
+}
+
+func pickModel(rng *rand.Rand) demoModel {
+	r := rng.Float64()
+	acc := 0.0
+	for _, m := range demoModels {
+		acc += m.weight
+		if r <= acc {
+			return m
+		}
+	}
+	return demoModels[0]
+}
+
+func pickDenialReason(rng *rand.Rand) string {
+	r := rng.Float64()
+	acc := 0.0
+	for _, d := range denialReasons {
+		acc += d.weight
+		if r <= acc {
+			return d.reason
+		}
+	}
+	return denialReasons[0].reason
+}

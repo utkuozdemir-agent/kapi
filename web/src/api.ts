@@ -16,6 +16,14 @@ export type ActivityEvent = components['schemas']['ActivityEvent']
 export type ConfigSummary = components['schemas']['ConfigSummary']
 export type Session = components['schemas']['Session']
 export type ErrorPayload = components['schemas']['Error']
+export type UsageRange = components['schemas']['UsageRange']
+export type UsageGroupBy = components['schemas']['UsageGroupBy']
+export type UsageReport = components['schemas']['UsageReport']
+export type SharedUsageReport = components['schemas']['SharedUsageReport']
+export type ModelUsage = components['schemas']['ModelUsage']
+export type UserUsage = components['schemas']['UserUsage']
+export type KindUsage = components['schemas']['KindUsage']
+export type DenialUsage = components['schemas']['DenialUsage']
 
 export class APIError extends Error {
   status: number
@@ -114,4 +122,35 @@ export function listActivity(query: ActivityQuery, signal?: AbortSignal): Promis
 
 export function getActivity(id: number, signal?: AbortSignal): Promise<ActivityEvent> {
   return apiRequest<ActivityEvent>('GET', `/activity/${encodeURIComponent(String(id))}`, undefined, signal)
+}
+
+export interface UsageQueryParams {
+  range: UsageRange
+  group_by: UsageGroupBy
+  user?: string
+  client?: string
+  model?: string
+  kind?: string
+}
+
+export function getUsage(query: UsageQueryParams, signal?: AbortSignal): Promise<UsageReport> {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== '') {
+      params.set(key, String(value))
+    }
+  }
+  return apiRequest<UsageReport>('GET', `/usage?${params.toString()}`, undefined, signal)
+}
+
+export function getSharedUsage(
+  range: UsageRange,
+  user?: string,
+  signal?: AbortSignal,
+): Promise<SharedUsageReport> {
+  const params = new URLSearchParams({ range })
+  if (user) {
+    params.set('user', user)
+  }
+  return apiRequest<SharedUsageReport>('GET', `/shared/usage?${params.toString()}`, undefined, signal)
 }

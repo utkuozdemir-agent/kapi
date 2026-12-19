@@ -1,8 +1,11 @@
 package activity_test
 
 import (
+	"math"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/utkuozdemir/kapi/internal/activity"
 )
@@ -52,5 +55,59 @@ func FuzzActivityStoreQuery(f *testing.F) {
 			Before:   rec.ID + 1,
 			Limit:    10,
 		})
+	})
+}
+
+func FuzzActivityUsageQuery(f *testing.F) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	store := activity.NewStore(60, func() time.Time { return now })
+	defer func() { _ = store.Close() }()
+
+	f.Add("alice", "m1", int64(1000), int64(500), int64(100), float64(1.5), uint8(0))
+	f.Add("'; DROP TABLE request_events;--", "img", int64(-10), int64(99999), int64(0), float64(0), uint8(2))
+	f.Add("", "", int64(0), int64(0), int64(50), math.NaN(), uint8(3))
+
+	groups := []activity.UsageGroupBy{
+		activity.GroupByUser,
+		activity.GroupByModel,
+		activity.GroupByClient,
+		activity.GroupByKind,
+	}
+
+	f.Fuzz(func(t *testing.T, user, model string, inTok, cacheTok, outTok int64, decodeSec float64, groupIdx uint8) {
+		store.Record(activity.Record{
+			At:              now.Add(-time.Hour),
+			UserID:          user,
+			UserName:        user,
+			ClientID:        "cli",
+			Model:           model,
+			Stream:          true,
+			Status:          200,
+			Duration:        time.Second,
+			TTFT:            100 * time.Millisecond,
+			DecodeSeconds:   decodeSec,
+			InputTokens:     inTok,
+			CacheReadTokens: cacheTok,
+			OutputTokens:    outTok,
+		})
+
+		rep := store.Usage(activity.UsageQuery{
+			Since:   now.Add(-24 * time.Hour),
+			Until:   now,
+			GroupBy: groups[int(groupIdx)%len(groups)],
+		})
+
+		require.False(t, math.IsNaN(rep.Summary.CacheHitRate) || math.IsInf(rep.Summary.CacheHitRate, 0))
+		require.GreaterOrEqual(t, rep.Summary.CacheHitRate, 0.0)
+		require.LessOrEqual(t, rep.Summary.CacheHitRate, 1.0)
+		require.False(t, math.IsNaN(rep.Summary.AvgDecodeTPS) || math.IsInf(rep.Summary.AvgDecodeTPS, 0))
+
+		n := len(rep.Timeseries.Timestamps)
+		require.Len(t, rep.Timeseries.BucketInputTokens, n)
+		require.Len(t, rep.Timeseries.BucketCacheReadTokens, n)
+		for _, s := range rep.Timeseries.Series {
+			require.Len(t, s.Tokens, n)
+			require.Len(t, s.Requests, n)
+		}
 	})
 }

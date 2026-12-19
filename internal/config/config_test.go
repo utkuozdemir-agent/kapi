@@ -58,6 +58,7 @@ clients:
 	flags.String("proxy-listen", ":8080", "")
 	flags.String("admin-listen", ":9090", "")
 	flags.String("state-file", "state.yaml", "")
+	flags.Bool("demo", false, "")
 	require.NoError(t, flags.Parse([]string{"--config", basePath, "--admin-listen", ":9999"}))
 
 	cfg, err := config.Load([]string{basePath, secretPath}, flags)

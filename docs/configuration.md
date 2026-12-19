@@ -50,6 +50,7 @@ The variables Kubernetes injects for a Service named `kapi` or `kapi-*` (such as
 | `--trusted-header` | `trusted_header` |
 | `--admin-listen` | `admin_listen` |
 | `--state-file` | `state_file` |
+| `--demo` | none, starts in-memory mock upstreams and seeds 30 days of synthetic history |
 
 ## Listeners and state
 

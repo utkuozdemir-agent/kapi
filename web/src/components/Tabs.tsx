@@ -22,6 +22,7 @@ export function Tabs({ active, userCount, modelCount, staleCount, dashboardUrl, 
     { path: '/users', label: 'Users', count: userCount },
     { path: '/models', label: 'Models', count: modelCount + staleCount, warn: staleCount > 0 },
     { path: '/activity', label: 'Activity' },
+    { path: '/usage', label: 'Usage' },
     { path: '/settings', label: 'Settings' },
   ]
 

@@ -170,6 +170,72 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+  /usage:
+    get:
+      operationId: getUsage
+      summary: Return aggregated usage, speed, latency, and denial analytics for a time window.
+      tags: [usage]
+      parameters:
+        - name: range
+          in: query
+          schema:
+            $ref: "#/components/schemas/UsageRange"
+        - name: group_by
+          in: query
+          schema:
+            $ref: "#/components/schemas/UsageGroupBy"
+        - name: user
+          in: query
+          schema:
+            type: string
+        - name: client
+          in: query
+          schema:
+            type: string
+        - name: model
+          in: query
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModelKind"
+      responses:
+        "200":
+          description: Aggregated admin usage report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /shared/usage:
+    get:
+      operationId: getSharedUsage
+      summary: Return server-redacted usage analytics suitable for peer comparisons.
+      description: |
+        Omits client names, per-request timestamps, pause states and reasons, other users' denials,
+        and reference costs. When `user` is supplied and matches a configured user, `self` carries
+        that user's own cache hit rate and denial breakdown.
+      tags: [usage]
+      parameters:
+        - name: range
+          in: query
+          schema:
+            $ref: "#/components/schemas/UsageRange"
+        - name: user
+          in: query
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "200":
+          description: Redacted shared usage report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SharedUsageReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
   /config:
     get:
       operationId: getConfig
@@ -943,6 +1009,468 @@ components:
         output_tokens:
           type: integer
           format: int64
+    UsageRange:
+      type: string
+      enum: ["24h", "7d", "30d"]
+    UsageGroupBy:
+      type: string
+      enum: [user, model, client, kind]
+    UsageReport:
+      type: object
+      required: [range, since, until, bucket_seconds, group_by, summary, timeseries, users, models, kinds, denials]
+      properties:
+        range:
+          $ref: "#/components/schemas/UsageRange"
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        bucket_seconds:
+          type: integer
+        group_by:
+          $ref: "#/components/schemas/UsageGroupBy"
+        summary:
+          $ref: "#/components/schemas/UsageSummary"
+        timeseries:
+          $ref: "#/components/schemas/UsageTimeseries"
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserUsage"
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelUsage"
+        kinds:
+          type: array
+          items:
+            $ref: "#/components/schemas/KindUsage"
+        denials:
+          type: array
+          items:
+            $ref: "#/components/schemas/DenialUsage"
+    UsageSummary:
+      type: object
+      required:
+        - requests
+        - denied
+        - errors
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - avg_decode_tps
+        - ttft_p50_ms
+        - ttft_p95_ms
+        - active_users
+        - active_models
+        - prev_requests
+        - prev_total_tokens
+        - prev_active_seconds
+        - prev_cache_hit_rate
+      properties:
+        requests:
+          type: integer
+          format: int64
+        denied:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        avg_decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        active_users:
+          type: integer
+        active_models:
+          type: integer
+        prev_requests:
+          type: integer
+          format: int64
+        prev_total_tokens:
+          type: integer
+          format: int64
+        prev_active_seconds:
+          type: number
+          format: double
+        prev_cache_hit_rate:
+          type: number
+          format: double
+    UsageTimeseries:
+      type: object
+      required: [timestamps, series, bucket_input_tokens, bucket_cache_read_tokens]
+      properties:
+        timestamps:
+          type: array
+          items:
+            type: string
+            format: date-time
+        series:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageSeries"
+        bucket_input_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        bucket_cache_read_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+    UsageSeries:
+      type: object
+      required: [key, label, requests, tokens, input_tokens, output_tokens, cache_read_tokens]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        requests:
+          type: array
+          items:
+            type: integer
+            format: int64
+        tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        input_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        output_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        cache_read_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+    UserUsage:
+      type: object
+      required:
+        - user
+        - user_name
+        - requests
+        - denied
+        - errors
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - active_share
+      properties:
+        user:
+          type: string
+        user_name:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        denied:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        active_share:
+          type: number
+          format: double
+        favorite_model:
+          type: string
+    ModelUsage:
+      type: object
+      required:
+        - model
+        - kind
+        - requests
+        - errors
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - decode_tps
+        - ttft_p50_ms
+        - ttft_p95_ms
+        - stream_samples
+      properties:
+        model:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        upstream:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        stream_samples:
+          type: integer
+    KindUsage:
+      type: object
+      required: [kind, requests, total_tokens, active_seconds]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        requests:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        active_seconds:
+          type: number
+          format: double
+    DenialUsage:
+      type: object
+      required: [reason, count, share]
+      properties:
+        reason:
+          type: string
+        count:
+          type: integer
+          format: int64
+        share:
+          type: number
+          format: double
+    SharedUsageReport:
+      type: object
+      required: [range, since, until, bucket_seconds, server, timeseries, leaderboard, models, kinds]
+      properties:
+        range:
+          $ref: "#/components/schemas/UsageRange"
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        bucket_seconds:
+          type: integer
+        server:
+          $ref: "#/components/schemas/SharedUsageSummary"
+        self:
+          $ref: "#/components/schemas/SharedSelfUsage"
+        timeseries:
+          $ref: "#/components/schemas/UsageTimeseries"
+        leaderboard:
+          type: array
+          items:
+            $ref: "#/components/schemas/SharedUserEntry"
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelUsage"
+        kinds:
+          type: array
+          items:
+            $ref: "#/components/schemas/KindUsage"
+    SharedUsageSummary:
+      type: object
+      required:
+        - requests
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - avg_decode_tps
+        - ttft_p50_ms
+        - ttft_p95_ms
+        - active_users
+        - active_models
+      properties:
+        requests:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        avg_decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        active_users:
+          type: integer
+        active_models:
+          type: integer
+    SharedSelfUsage:
+      type: object
+      required: [user, user_name, requests, total_tokens, cache_hit_rate, active_seconds, rejections]
+      properties:
+        user:
+          type: string
+        user_name:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        rejections:
+          type: array
+          items:
+            $ref: "#/components/schemas/SharedRejectionEntry"
+    SharedRejectionEntry:
+      type: object
+      required: [code, count, share]
+      properties:
+        code:
+          type: string
+        count:
+          type: integer
+          format: int64
+        share:
+          type: number
+          format: double
+    SharedUserEntry:
+      type: object
+      required:
+        - user
+        - user_name
+        - requests
+        - input_tokens
+        - output_tokens
+        - total_tokens
+        - active_seconds
+        - active_share
+      properties:
+        user:
+          type: string
+        user_name:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        active_seconds:
+          type: number
+          format: double
+        active_share:
+          type: number
+          format: double
     ConfigSummary:
       type: object
       required: [proxy_listen, admin_listen, state_file, upstream, policy, ui, users, clients]

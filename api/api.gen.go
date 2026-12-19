@@ -158,6 +158,51 @@ func (e SessionScope) Valid() bool {
 	}
 }
 
+// Defines values for UsageGroupBy.
+const (
+	UsageGroupByClient UsageGroupBy = "client"
+	UsageGroupByKind   UsageGroupBy = "kind"
+	UsageGroupByModel  UsageGroupBy = "model"
+	UsageGroupByUser   UsageGroupBy = "user"
+)
+
+// Valid indicates whether the value is a known member of the UsageGroupBy enum.
+func (e UsageGroupBy) Valid() bool {
+	switch e {
+	case UsageGroupByClient:
+		return true
+	case UsageGroupByKind:
+		return true
+	case UsageGroupByModel:
+		return true
+	case UsageGroupByUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsageRange.
+const (
+	N24h UsageRange = "24h"
+	N30d UsageRange = "30d"
+	N7d  UsageRange = "7d"
+)
+
+// Valid indicates whether the value is a known member of the UsageRange enum.
+func (e UsageRange) Valid() bool {
+	switch e {
+	case N24h:
+		return true
+	case N30d:
+		return true
+	case N7d:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for UserAccess.
 const (
 	Allowed            UserAccess = "allowed"
@@ -409,6 +454,13 @@ type ConfigUser struct {
 // ConfigUserRole defines model for ConfigUser.Role.
 type ConfigUserRole string
 
+// DenialUsage defines model for DenialUsage.
+type DenialUsage struct {
+	Count  int64   `json:"count"`
+	Reason string  `json:"reason"`
+	Share  float64 `json:"share"`
+}
+
 // Duration A Go duration string such as `30m` or `2h`, greater than zero.
 type Duration = string
 
@@ -423,6 +475,14 @@ type Error struct {
 
 // ID defines model for ID.
 type ID = string
+
+// KindUsage defines model for KindUsage.
+type KindUsage struct {
+	ActiveSeconds float64   `json:"active_seconds"`
+	Kind          ModelKind `json:"kind"`
+	Requests      int64     `json:"requests"`
+	TotalTokens   int64     `json:"total_tokens"`
+}
 
 // Maintenance defines model for Maintenance.
 type Maintenance struct {
@@ -477,6 +537,25 @@ type ModelScores struct {
 	Rank        *int    `json:"rank,omitempty"`
 	ScoredTotal *int    `json:"scored_total,omitempty"`
 	Source      *string `json:"source,omitempty"`
+}
+
+// ModelUsage defines model for ModelUsage.
+type ModelUsage struct {
+	ActiveSeconds   float64   `json:"active_seconds"`
+	CacheHitRate    float64   `json:"cache_hit_rate"`
+	CacheReadTokens int64     `json:"cache_read_tokens"`
+	DecodeTps       float64   `json:"decode_tps"`
+	Errors          int64     `json:"errors"`
+	InputTokens     int64     `json:"input_tokens"`
+	Kind            ModelKind `json:"kind"`
+	Model           string    `json:"model"`
+	OutputTokens    int64     `json:"output_tokens"`
+	Requests        int64     `json:"requests"`
+	StreamSamples   int       `json:"stream_samples"`
+	TotalTokens     int64     `json:"total_tokens"`
+	TtftP50Ms       float64   `json:"ttft_p50_ms"`
+	TtftP95Ms       float64   `json:"ttft_p95_ms"`
+	Upstream        *string   `json:"upstream,omitempty"`
 }
 
 // Pause defines model for Pause.
@@ -560,6 +639,66 @@ type SessionRole string
 // SessionScope defines model for Session.Scope.
 type SessionScope string
 
+// SharedRejectionEntry defines model for SharedRejectionEntry.
+type SharedRejectionEntry struct {
+	Code  string  `json:"code"`
+	Count int64   `json:"count"`
+	Share float64 `json:"share"`
+}
+
+// SharedSelfUsage defines model for SharedSelfUsage.
+type SharedSelfUsage struct {
+	ActiveSeconds float64                `json:"active_seconds"`
+	CacheHitRate  float64                `json:"cache_hit_rate"`
+	Rejections    []SharedRejectionEntry `json:"rejections"`
+	Requests      int64                  `json:"requests"`
+	TotalTokens   int64                  `json:"total_tokens"`
+	User          string                 `json:"user"`
+	UserName      string                 `json:"user_name"`
+}
+
+// SharedUsageReport defines model for SharedUsageReport.
+type SharedUsageReport struct {
+	BucketSeconds int                `json:"bucket_seconds"`
+	Kinds         []KindUsage        `json:"kinds"`
+	Leaderboard   []SharedUserEntry  `json:"leaderboard"`
+	Models        []ModelUsage       `json:"models"`
+	Range         UsageRange         `json:"range"`
+	Self          *SharedSelfUsage   `json:"self,omitempty"`
+	Server        SharedUsageSummary `json:"server"`
+	Since         time.Time          `json:"since"`
+	Timeseries    UsageTimeseries    `json:"timeseries"`
+	Until         time.Time          `json:"until"`
+}
+
+// SharedUsageSummary defines model for SharedUsageSummary.
+type SharedUsageSummary struct {
+	ActiveModels    int     `json:"active_models"`
+	ActiveSeconds   float64 `json:"active_seconds"`
+	ActiveUsers     int     `json:"active_users"`
+	AvgDecodeTps    float64 `json:"avg_decode_tps"`
+	CacheHitRate    float64 `json:"cache_hit_rate"`
+	CacheReadTokens int64   `json:"cache_read_tokens"`
+	InputTokens     int64   `json:"input_tokens"`
+	OutputTokens    int64   `json:"output_tokens"`
+	Requests        int64   `json:"requests"`
+	TotalTokens     int64   `json:"total_tokens"`
+	TtftP50Ms       float64 `json:"ttft_p50_ms"`
+	TtftP95Ms       float64 `json:"ttft_p95_ms"`
+}
+
+// SharedUserEntry defines model for SharedUserEntry.
+type SharedUserEntry struct {
+	ActiveSeconds float64 `json:"active_seconds"`
+	ActiveShare   float64 `json:"active_share"`
+	InputTokens   int64   `json:"input_tokens"`
+	OutputTokens  int64   `json:"output_tokens"`
+	Requests      int64   `json:"requests"`
+	TotalTokens   int64   `json:"total_tokens"`
+	User          string  `json:"user"`
+	UserName      string  `json:"user_name"`
+}
+
 // Status defines model for Status.
 type Status struct {
 	// AutoReserveCooldown A Go duration string such as `30m` or `2h`, greater than zero.
@@ -603,6 +742,68 @@ type Upstream struct {
 	Name       *string    `json:"name,omitempty"`
 	Type       *string    `json:"type,omitempty"`
 	Url        *string    `json:"url,omitempty"`
+}
+
+// UsageGroupBy defines model for UsageGroupBy.
+type UsageGroupBy string
+
+// UsageRange defines model for UsageRange.
+type UsageRange string
+
+// UsageReport defines model for UsageReport.
+type UsageReport struct {
+	BucketSeconds int             `json:"bucket_seconds"`
+	Denials       []DenialUsage   `json:"denials"`
+	GroupBy       UsageGroupBy    `json:"group_by"`
+	Kinds         []KindUsage     `json:"kinds"`
+	Models        []ModelUsage    `json:"models"`
+	Range         UsageRange      `json:"range"`
+	Since         time.Time       `json:"since"`
+	Summary       UsageSummary    `json:"summary"`
+	Timeseries    UsageTimeseries `json:"timeseries"`
+	Until         time.Time       `json:"until"`
+	Users         []UserUsage     `json:"users"`
+}
+
+// UsageSeries defines model for UsageSeries.
+type UsageSeries struct {
+	CacheReadTokens []int64 `json:"cache_read_tokens"`
+	InputTokens     []int64 `json:"input_tokens"`
+	Key             string  `json:"key"`
+	Label           string  `json:"label"`
+	OutputTokens    []int64 `json:"output_tokens"`
+	Requests        []int64 `json:"requests"`
+	Tokens          []int64 `json:"tokens"`
+}
+
+// UsageSummary defines model for UsageSummary.
+type UsageSummary struct {
+	ActiveModels      int     `json:"active_models"`
+	ActiveSeconds     float64 `json:"active_seconds"`
+	ActiveUsers       int     `json:"active_users"`
+	AvgDecodeTps      float64 `json:"avg_decode_tps"`
+	CacheHitRate      float64 `json:"cache_hit_rate"`
+	CacheReadTokens   int64   `json:"cache_read_tokens"`
+	Denied            int64   `json:"denied"`
+	Errors            int64   `json:"errors"`
+	InputTokens       int64   `json:"input_tokens"`
+	OutputTokens      int64   `json:"output_tokens"`
+	PrevActiveSeconds float64 `json:"prev_active_seconds"`
+	PrevCacheHitRate  float64 `json:"prev_cache_hit_rate"`
+	PrevRequests      int64   `json:"prev_requests"`
+	PrevTotalTokens   int64   `json:"prev_total_tokens"`
+	Requests          int64   `json:"requests"`
+	TotalTokens       int64   `json:"total_tokens"`
+	TtftP50Ms         float64 `json:"ttft_p50_ms"`
+	TtftP95Ms         float64 `json:"ttft_p95_ms"`
+}
+
+// UsageTimeseries defines model for UsageTimeseries.
+type UsageTimeseries struct {
+	BucketCacheReadTokens []int64       `json:"bucket_cache_read_tokens"`
+	BucketInputTokens     []int64       `json:"bucket_input_tokens"`
+	Series                []UsageSeries `json:"series"`
+	Timestamps            []time.Time   `json:"timestamps"`
 }
 
 // User defines model for User.
@@ -656,6 +857,23 @@ type UserModelAccessRule struct {
 	User  ID      `json:"user"`
 }
 
+// UserUsage defines model for UserUsage.
+type UserUsage struct {
+	ActiveSeconds   float64 `json:"active_seconds"`
+	ActiveShare     float64 `json:"active_share"`
+	CacheHitRate    float64 `json:"cache_hit_rate"`
+	CacheReadTokens int64   `json:"cache_read_tokens"`
+	Denied          int64   `json:"denied"`
+	Errors          int64   `json:"errors"`
+	FavoriteModel   *string `json:"favorite_model,omitempty"`
+	InputTokens     int64   `json:"input_tokens"`
+	OutputTokens    int64   `json:"output_tokens"`
+	Requests        int64   `json:"requests"`
+	TotalTokens     int64   `json:"total_tokens"`
+	User            string  `json:"user"`
+	UserName        string  `json:"user_name"`
+}
+
 // UserID defines model for UserID.
 type UserID = ID
 
@@ -703,6 +921,22 @@ type PruneModelParams struct {
 type CancelReservationParams struct {
 	// User Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled.
 	User *ID `form:"user,omitempty" json:"user,omitempty"`
+}
+
+// GetSharedUsageParams defines parameters for GetSharedUsage.
+type GetSharedUsageParams struct {
+	Range *UsageRange `form:"range,omitempty" json:"range,omitempty"`
+	User  *ID         `form:"user,omitempty" json:"user,omitempty"`
+}
+
+// GetUsageParams defines parameters for GetUsage.
+type GetUsageParams struct {
+	Range   *UsageRange   `form:"range,omitempty" json:"range,omitempty"`
+	GroupBy *UsageGroupBy `form:"group_by,omitempty" json:"group_by,omitempty"`
+	User    *string       `form:"user,omitempty" json:"user,omitempty"`
+	Client  *string       `form:"client,omitempty" json:"client,omitempty"`
+	Model   *string       `form:"model,omitempty" json:"model,omitempty"`
+	Kind    *ModelKind    `form:"kind,omitempty" json:"kind,omitempty"`
 }
 
 // EnableMaintenanceJSONRequestBody defines body for EnableMaintenance for application/json ContentType.
@@ -776,9 +1010,15 @@ type ServerInterface interface {
 	// GetSession The current caller scope, role, and user identity.
 	// (GET /session)
 	GetSession(w http.ResponseWriter, r *http.Request)
+	// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
+	// (GET /shared/usage)
+	GetSharedUsage(w http.ResponseWriter, r *http.Request, params GetSharedUsageParams)
 	// GetStatus The current operational state, taken from one consistent snapshot.
 	// (GET /status)
 	GetStatus(w http.ResponseWriter, r *http.Request)
+	// GetUsage Return aggregated usage, speed, latency, and denial analytics for a time window.
+	// (GET /usage)
+	GetUsage(w http.ResponseWriter, r *http.Request, params GetUsageParams)
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(w http.ResponseWriter, r *http.Request, user UserID)
@@ -1260,11 +1500,155 @@ func (siw *ServerInterfaceWrapper) GetSession(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// GetSharedUsage operation middleware
+func (siw *ServerInterfaceWrapper) GetSharedUsage(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSharedUsageParams
+
+	// ------------- Optional query parameter "range" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "range", r.URL.Query(), &params.Range, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "range"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "range", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "user" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "user", r.URL.Query(), &params.User, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSharedUsage(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetStatus operation middleware
 func (siw *ServerInterfaceWrapper) GetStatus(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetStatus(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetUsage operation middleware
+func (siw *ServerInterfaceWrapper) GetUsage(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetUsageParams
+
+	// ------------- Optional query parameter "range" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "range", r.URL.Query(), &params.Range, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "range"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "range", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "group_by" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "group_by", r.URL.Query(), &params.GroupBy, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group_by"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group_by", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "user" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "user", r.URL.Query(), &params.User, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "client" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "client", r.URL.Query(), &params.Client, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "client"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "client", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "model" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "model", r.URL.Query(), &params.Model, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "model"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "model", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetUsage(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1477,6 +1861,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/status", wrapper.GetStatus)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activity", wrapper.ListActivity)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activity/{id}", wrapper.GetActivity)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/usage", wrapper.GetUsage)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/shared/usage", wrapper.GetSharedUsage)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/config", wrapper.GetConfig)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/maintenance", wrapper.DisableMaintenance)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/maintenance", wrapper.EnableMaintenance)
@@ -2082,6 +2468,42 @@ func (response GetSession200JSONResponse) VisitGetSessionResponse(w http.Respons
 	return err
 }
 
+type GetSharedUsageRequestObject struct {
+	Params GetSharedUsageParams
+}
+
+type GetSharedUsageResponseObject interface {
+	VisitGetSharedUsageResponse(w http.ResponseWriter) error
+}
+
+type GetSharedUsage200JSONResponse SharedUsageReport
+
+func (response GetSharedUsage200JSONResponse) VisitGetSharedUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSharedUsage400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetSharedUsage400JSONResponse) VisitGetSharedUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetStatusRequestObject struct {
 }
 
@@ -2106,6 +2528,42 @@ func (response GetStatus200JSONResponse) VisitGetStatusResponse(w http.ResponseW
 type GetStatus400JSONResponse struct{ BadRequestJSONResponse }
 
 func (response GetStatus400JSONResponse) VisitGetStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUsageRequestObject struct {
+	Params GetUsageParams
+}
+
+type GetUsageResponseObject interface {
+	VisitGetUsageResponse(w http.ResponseWriter) error
+}
+
+type GetUsage200JSONResponse UsageReport
+
+func (response GetUsage200JSONResponse) VisitGetUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUsage400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetUsage400JSONResponse) VisitGetUsageResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
@@ -2301,9 +2759,15 @@ type StrictServerInterface interface {
 	// GetSession The current caller scope, role, and user identity.
 	// (GET /session)
 	GetSession(ctx context.Context, request GetSessionRequestObject) (GetSessionResponseObject, error)
+	// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
+	// (GET /shared/usage)
+	GetSharedUsage(ctx context.Context, request GetSharedUsageRequestObject) (GetSharedUsageResponseObject, error)
 	// GetStatus The current operational state, taken from one consistent snapshot.
 	// (GET /status)
 	GetStatus(ctx context.Context, request GetStatusRequestObject) (GetStatusResponseObject, error)
+	// GetUsage Return aggregated usage, speed, latency, and denial analytics for a time window.
+	// (GET /usage)
+	GetUsage(ctx context.Context, request GetUsageRequestObject) (GetUsageResponseObject, error)
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(ctx context.Context, request SetUserAutoReserveRequestObject) (SetUserAutoReserveResponseObject, error)
@@ -2789,6 +3253,32 @@ func (sh *strictHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// GetSharedUsage operation middleware
+func (sh *strictHandler) GetSharedUsage(w http.ResponseWriter, r *http.Request, params GetSharedUsageParams) {
+	var request GetSharedUsageRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSharedUsage(ctx, request.(GetSharedUsageRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSharedUsage")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSharedUsageResponseObject); ok {
+		if err := validResponse.VisitGetSharedUsageResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetStatus operation middleware
 func (sh *strictHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	var request GetStatusRequestObject
@@ -2806,6 +3296,32 @@ func (sh *strictHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetStatusResponseObject); ok {
 		if err := validResponse.VisitGetStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetUsage operation middleware
+func (sh *strictHandler) GetUsage(w http.ResponseWriter, r *http.Request, params GetUsageParams) {
+	var request GetUsageRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetUsage(ctx, request.(GetUsageRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetUsage")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetUsageResponseObject); ok {
+		if err := validResponse.VisitGetUsageResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -1,0 +1,1182 @@
+import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
+
+import {
+  getSharedUsage,
+  getUsage,
+  type ModelUsage,
+  type SharedUsageReport,
+  type Status,
+  type UsageGroupBy,
+  type UsageRange,
+  type UsageReport,
+} from '../api'
+import { Chart, readChartTheme, type ECOption } from '../components/Chart'
+import { InfoTip } from '../components/InfoTip'
+import { KindPill } from '../components/KindPill'
+import {
+  denialReasonLabel,
+  formatDelta,
+  formatDurationSeconds,
+  formatNumber,
+  formatPercent,
+  formatTokens,
+} from '../format'
+
+interface UsageViewProps {
+  status: Status
+  search: string
+  onNavigate: (to: string, replace?: boolean) => void
+}
+
+type TimelineMetric = 'tokens' | 'requests' | 'cache'
+type LeaderboardMetric = 'tokens' | 'active' | 'requests'
+type ModelChartMetric = 'decode' | 'ttft' | 'tokens'
+
+const RANGES: { value: UsageRange; label: string }[] = [
+  { value: '24h', label: '24h' },
+  { value: '7d', label: '7d' },
+  { value: '30d', label: '30d' },
+]
+
+const GROUP_BYS: { value: UsageGroupBy; label: string }[] = [
+  { value: 'user', label: 'User' },
+  { value: 'model', label: 'Model' },
+  { value: 'client', label: 'Client' },
+  { value: 'kind', label: 'Kind' },
+]
+
+const KIND_OPTIONS = ['chat', 'embedding', 'image', 'audio', 'rerank', 'decision']
+
+const KIND_COLORS: Record<string, string> = {
+  chat: '#58a6ff',
+  embedding: '#39c5cf',
+  rerank: '#79c0ff',
+  audio: '#bc8cff',
+  image: '#d29922',
+  decision: '#3fb950',
+}
+
+interface ParsedUsageParams {
+  range: UsageRange
+  groupBy: UsageGroupBy
+  user: string
+  model: string
+  kind: string
+  shared: boolean
+  previewUser: string
+}
+
+function parseParams(search: string): ParsedUsageParams {
+  const p = new URLSearchParams(search)
+  const rawRange = p.get('range')
+  const range: UsageRange = rawRange === '24h' || rawRange === '30d' ? rawRange : '7d'
+  const rawGroup = p.get('group_by')
+  const groupBy: UsageGroupBy =
+    rawGroup === 'model' || rawGroup === 'client' || rawGroup === 'kind' ? rawGroup : 'user'
+  return {
+    range,
+    groupBy,
+    user: p.get('user') ?? '',
+    model: p.get('model') ?? '',
+    kind: p.get('kind') ?? '',
+    shared: p.get('shared') === '1',
+    previewUser: p.get('as') ?? '',
+  }
+}
+
+function buildUsageSearch(params: ParsedUsageParams): string {
+  const p = new URLSearchParams()
+  if (params.range !== '7d') p.set('range', params.range)
+  if (params.groupBy !== 'user') p.set('group_by', params.groupBy)
+  if (params.user) p.set('user', params.user)
+  if (params.model) p.set('model', params.model)
+  if (params.kind) p.set('kind', params.kind)
+  if (params.shared) p.set('shared', '1')
+  if (params.shared && params.previewUser) p.set('as', params.previewUser)
+  const qs = p.toString()
+  return qs ? `?${qs}` : ''
+}
+
+function formatBucketLabel(iso: string, range: UsageRange): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) {
+    return iso
+  }
+  if (range === '24h') {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  }
+  if (range === '7d') {
+    return d.toLocaleDateString([], { weekday: 'short', hour: '2-digit', hour12: false })
+  }
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
+
+function baseTooltip(theme: ReturnType<typeof readChartTheme>) {
+  return {
+    backgroundColor: theme.tipBg,
+    borderColor: theme.line,
+    borderWidth: 1,
+    textStyle: { color: theme.text, fontSize: 12 },
+    padding: [8, 11] as [number, number],
+  }
+}
+
+function shortModelName(name: string): string {
+  const parts = name.split('/')
+  const tail = parts[parts.length - 1]
+  return tail.length > 26 ? `${tail.slice(0, 24)}..` : tail
+}
+
+export function UsageView({ status, search, onNavigate }: UsageViewProps) {
+  const params = useMemo(() => parseParams(search), [search])
+  const [adminReport, setAdminReport] = useState<UsageReport | null>(null)
+  const [sharedReport, setSharedReport] = useState<SharedUsageReport | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  const [timelineMetric, setTimelineMetric] = useState<TimelineMetric>('tokens')
+  const [leaderMetric, setLeaderMetric] = useState<LeaderboardMetric>('tokens')
+  const [modelMetric, setModelMetric] = useState<ModelChartMetric>('decode')
+
+  const updateParams = useCallback(
+    (patch: Partial<ParsedUsageParams>) => {
+      const next = { ...params, ...patch }
+      onNavigate(`/usage${buildUsageSearch(next)}`, true)
+    },
+    [params, onNavigate],
+  )
+
+  const loadData = useCallback(async () => {
+    setLoading(true)
+    try {
+      if (params.shared) {
+        const rep = await getSharedUsage(params.range, params.previewUser || undefined)
+        setSharedReport(rep)
+        setError(null)
+      } else {
+        const rep = await getUsage({
+          range: params.range,
+          group_by: params.groupBy,
+          user: params.user || undefined,
+          model: params.model || undefined,
+          kind: params.kind || undefined,
+        })
+        setAdminReport(rep)
+        setError(null)
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [params.shared, params.range, params.groupBy, params.user, params.model, params.kind, params.previewUser])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
+
+  const theme = useMemo(() => readChartTheme(), [params.shared]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activeReport = params.shared ? sharedReport : adminReport
+  const summary = params.shared ? sharedReport?.server : adminReport?.summary
+  const timeseries = activeReport?.timeseries
+  const models: ModelUsage[] = activeReport?.models ?? []
+  const kinds = activeReport?.kinds ?? []
+
+  const hasData = (summary?.requests ?? 0) > 0 || (!params.shared && (adminReport?.summary.denied ?? 0) > 0)
+
+  const timelineOption = useMemo<ECOption>(() => {
+    if (!timeseries || timeseries.timestamps.length === 0) {
+      return {}
+    }
+    const labels = timeseries.timestamps.map((t) => formatBucketLabel(t, params.range))
+    const tip = baseTooltip(theme)
+
+    if (timelineMetric === 'cache') {
+      const rates = timeseries.bucket_input_tokens.map((inTok, i) => {
+        if (inTok <= 0) return 0
+        return Math.round((timeseries.bucket_cache_read_tokens[i] / inTok) * 1000) / 10
+      })
+      return {
+        grid: { top: 20, right: 18, bottom: 28, left: 48 },
+        tooltip: {
+          ...tip,
+          trigger: 'axis',
+          valueFormatter: (v) => `${v}%`,
+        },
+        xAxis: {
+          type: 'category',
+          data: labels,
+          axisLine: { lineStyle: { color: theme.lineSubtle } },
+          axisTick: { show: false },
+          axisLabel: { color: theme.muted, fontSize: 11 },
+        },
+        yAxis: {
+          type: 'value',
+          min: 0,
+          max: 100,
+          splitLine: { lineStyle: { color: theme.lineSubtle } },
+          axisLabel: { color: theme.muted, fontSize: 11, formatter: '{value}%' },
+        },
+        series: [
+          {
+            name: 'Cache hit rate',
+            type: 'line',
+            data: rates,
+            smooth: 0.35,
+            showSymbol: false,
+            symbolSize: 6,
+            lineStyle: { width: 2.5, color: theme.ok },
+            itemStyle: { color: theme.ok },
+            areaStyle: {
+              color: {
+                type: 'linear',
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [
+                  { offset: 0, color: 'rgba(63, 185, 80, 0.28)' },
+                  { offset: 1, color: 'rgba(63, 185, 80, 0.02)' },
+                ],
+              },
+            },
+          },
+        ],
+      }
+    }
+
+    const isTokens = timelineMetric === 'tokens'
+    const series = timeseries.series.map((s, idx) => ({
+      name: s.label,
+      type: 'bar' as const,
+      stack: 'total',
+      barMaxWidth: 28,
+      itemStyle: {
+        color: theme.palette[idx % theme.palette.length],
+        borderRadius: idx === timeseries.series.length - 1 ? [3, 3, 0, 0] : [0, 0, 0, 0],
+      },
+      data: isTokens ? s.tokens : s.requests,
+    }))
+
+    return {
+      grid: { top: 34, right: 16, bottom: 28, left: 54 },
+      legend: {
+        top: 0,
+        right: 0,
+        itemWidth: 10,
+        itemHeight: 10,
+        textStyle: { color: theme.muted, fontSize: 11.5 },
+      },
+      tooltip: {
+        ...tip,
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        valueFormatter: (v) => (isTokens ? formatTokens(Number(v)) : formatNumber(Number(v))),
+      },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLine: { lineStyle: { color: theme.lineSubtle } },
+        axisTick: { show: false },
+        axisLabel: { color: theme.muted, fontSize: 11 },
+      },
+      yAxis: {
+        type: 'value',
+        splitLine: { lineStyle: { color: theme.lineSubtle } },
+        axisLabel: {
+          color: theme.muted,
+          fontSize: 11,
+          formatter: (val: number) => (isTokens ? formatTokens(val) : String(val)),
+        },
+      },
+      series,
+    }
+  }, [timeseries, timelineMetric, params.range, theme])
+
+  const leaderboardEntries = useMemo(() => {
+    if (params.shared) {
+      return (sharedReport?.leaderboard ?? []).map((u) => ({
+        user: u.user,
+        name: u.user_name,
+        requests: u.requests,
+        inputTokens: u.input_tokens,
+        outputTokens: u.output_tokens,
+        totalTokens: u.total_tokens,
+        activeSeconds: u.active_seconds,
+        activeShare: u.active_share,
+        cacheHitRate: undefined as number | undefined,
+      }))
+    }
+    return (adminReport?.users ?? [])
+      .filter((u) => u.requests > 0)
+      .map((u) => ({
+        user: u.user,
+        name: u.user_name,
+        requests: u.requests,
+        inputTokens: u.input_tokens,
+        outputTokens: u.output_tokens,
+        totalTokens: u.total_tokens,
+        activeSeconds: u.active_seconds,
+        activeShare: u.active_share,
+        cacheHitRate: u.cache_hit_rate as number | undefined,
+      }))
+  }, [params.shared, sharedReport, adminReport])
+
+  const leaderboardOption = useMemo<ECOption>(() => {
+    const sorted = [...leaderboardEntries].sort((a, b) => {
+      if (leaderMetric === 'active') return a.activeSeconds - b.activeSeconds
+      if (leaderMetric === 'requests') return a.requests - b.requests
+      return a.totalTokens - b.totalTokens
+    })
+    const values = sorted.map((u) =>
+      leaderMetric === 'active'
+        ? Math.round(u.activeSeconds * 10) / 10
+        : leaderMetric === 'requests'
+          ? u.requests
+          : u.totalTokens,
+    )
+    const tip = baseTooltip(theme)
+    const color =
+      leaderMetric === 'active' ? theme.purple : leaderMetric === 'requests' ? theme.ok : theme.info
+    return {
+      grid: { top: 8, right: 56, bottom: 16, left: 76 },
+      tooltip: {
+        ...tip,
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        valueFormatter: (v) =>
+          leaderMetric === 'active'
+            ? formatDurationSeconds(Number(v))
+            : leaderMetric === 'requests'
+              ? formatNumber(Number(v))
+              : formatTokens(Number(v)),
+      },
+      xAxis: {
+        type: 'value',
+        splitLine: { lineStyle: { color: theme.lineSubtle } },
+        axisLabel: { show: false },
+      },
+      yAxis: {
+        type: 'category',
+        data: sorted.map((u) => u.name),
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: theme.text, fontSize: 12 },
+      },
+      series: [
+        {
+          name: leaderMetric === 'active' ? 'Active time' : leaderMetric === 'requests' ? 'Requests' : 'Tokens',
+          type: 'bar',
+          barMaxWidth: 20,
+          data: values,
+          itemStyle: { color, borderRadius: [0, 4, 4, 0] },
+          label: {
+            show: true,
+            position: 'right',
+            color: theme.muted,
+            fontSize: 11,
+            formatter: (p) => {
+              const val = Number(p.value)
+              return leaderMetric === 'active'
+                ? formatDurationSeconds(val)
+                : leaderMetric === 'requests'
+                  ? formatNumber(val)
+                  : formatTokens(val)
+            },
+          },
+        },
+      ],
+    }
+  }, [leaderboardEntries, leaderMetric, theme])
+
+  const modelChartOption = useMemo<ECOption>(() => {
+    const tip = baseTooltip(theme)
+    const rows =
+      modelMetric === 'tokens'
+        ? [...models].filter((m) => m.total_tokens > 0).slice(0, 8).reverse()
+        : [...models].filter((m) => m.stream_samples > 0).slice(0, 8).reverse()
+
+    if (rows.length === 0) {
+      return {}
+    }
+
+    const names = rows.map((m) => shortModelName(m.model))
+
+    if (modelMetric === 'ttft') {
+      return {
+        grid: { top: 30, right: 20, bottom: 20, left: 132 },
+        legend: {
+          top: 0,
+          right: 0,
+          itemWidth: 10,
+          itemHeight: 10,
+          textStyle: { color: theme.muted, fontSize: 11.5 },
+        },
+        tooltip: {
+          ...tip,
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          valueFormatter: (v) => `${Math.round(Number(v))} ms`,
+        },
+        xAxis: {
+          type: 'value',
+          splitLine: { lineStyle: { color: theme.lineSubtle } },
+          axisLabel: { color: theme.muted, fontSize: 11, formatter: '{value}ms' },
+        },
+        yAxis: {
+          type: 'category',
+          data: names,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { color: theme.text, fontSize: 11.5 },
+        },
+        series: [
+          {
+            name: 'p50',
+            type: 'bar',
+            barMaxWidth: 10,
+            data: rows.map((m) => Math.round(m.ttft_p50_ms)),
+            itemStyle: { color: theme.ok, borderRadius: [0, 3, 3, 0] },
+          },
+          {
+            name: 'p95',
+            type: 'bar',
+            barMaxWidth: 10,
+            data: rows.map((m) => Math.round(m.ttft_p95_ms)),
+            itemStyle: { color: theme.warn, borderRadius: [0, 3, 3, 0] },
+          },
+        ],
+      }
+    }
+
+    const isDecode = modelMetric === 'decode'
+    return {
+      grid: { top: 10, right: 56, bottom: 18, left: 132 },
+      tooltip: {
+        ...tip,
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        valueFormatter: (v) => (isDecode ? `${Number(v).toFixed(1)} tok/s` : formatTokens(Number(v))),
+      },
+      xAxis: {
+        type: 'value',
+        splitLine: { lineStyle: { color: theme.lineSubtle } },
+        axisLabel: { show: false },
+      },
+      yAxis: {
+        type: 'category',
+        data: names,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: theme.text, fontSize: 11.5 },
+      },
+      series: [
+        {
+          name: isDecode ? 'Decode tok/s' : 'Tokens',
+          type: 'bar',
+          barMaxWidth: 18,
+          data: rows.map((m) => (isDecode ? Math.round(m.decode_tps * 10) / 10 : m.total_tokens)),
+          itemStyle: {
+            color: isDecode ? theme.purple : theme.info,
+            borderRadius: [0, 4, 4, 0],
+          },
+          label: {
+            show: true,
+            position: 'right',
+            color: theme.muted,
+            fontSize: 11,
+            formatter: (p) => (isDecode ? `${Number(p.value).toFixed(1)}/s` : formatTokens(Number(p.value))),
+          },
+        },
+      ],
+    }
+  }, [models, modelMetric, theme])
+
+  const denialsList = useMemo(() => {
+    if (params.shared) {
+      return (sharedReport?.self?.rejections ?? []).map((r) => ({
+        reason: r.code,
+        count: r.count,
+        share: r.share,
+      }))
+    }
+    return adminReport?.denials ?? []
+  }, [params.shared, sharedReport, adminReport])
+
+  const denialChartOption = useMemo<ECOption>(() => {
+    if (denialsList.length === 0) {
+      return {}
+    }
+    const rev = [...denialsList].reverse()
+    return {
+      grid: { top: 8, right: 44, bottom: 16, left: 110 },
+      tooltip: {
+        ...baseTooltip(theme),
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+      },
+      xAxis: {
+        type: 'value',
+        splitLine: { lineStyle: { color: theme.lineSubtle } },
+        axisLabel: { show: false },
+      },
+      yAxis: {
+        type: 'category',
+        data: rev.map((d) => denialReasonLabel(d.reason)),
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: theme.text, fontSize: 12 },
+      },
+      series: [
+        {
+          name: 'Requests',
+          type: 'bar',
+          barMaxWidth: 18,
+          data: rev.map((d) => d.count),
+          itemStyle: { color: theme.warn, borderRadius: [0, 4, 4, 0] },
+          label: {
+            show: true,
+            position: 'right',
+            color: theme.muted,
+            fontSize: 11,
+          },
+        },
+      ],
+    }
+  }, [denialsList, theme])
+
+  const totalKindSeconds = kinds.reduce((acc, k) => acc + k.active_seconds, 0)
+
+  const tokDelta = adminReport && !params.shared
+    ? formatDelta(adminReport.summary.total_tokens, adminReport.summary.prev_total_tokens)
+    : null
+  const reqDelta = adminReport && !params.shared
+    ? formatDelta(adminReport.summary.requests, adminReport.summary.prev_requests)
+    : null
+  const cacheDelta = adminReport && !params.shared
+    ? formatDelta(adminReport.summary.cache_hit_rate, adminReport.summary.prev_cache_hit_rate, true)
+    : null
+  const activeDelta = adminReport && !params.shared
+    ? formatDelta(adminReport.summary.active_seconds, adminReport.summary.prev_active_seconds)
+    : null
+
+  const cacheHitShown = params.shared && sharedReport?.self
+    ? sharedReport.self.cache_hit_rate
+    : summary?.cache_hit_rate ?? 0
+
+  return (
+    <div class="usage-view">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <div class="seg" role="group" aria-label="Time range">
+            {RANGES.map((r) => (
+              <button
+                key={r.value}
+                type="button"
+                aria-pressed={params.range === r.value}
+                onClick={() => updateParams({ range: r.value })}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+
+          {!params.shared && (
+            <>
+              <div class="seg" role="group" aria-label="Group timeseries by">
+                {GROUP_BYS.map((g) => (
+                  <button
+                    key={g.value}
+                    type="button"
+                    aria-pressed={params.groupBy === g.value}
+                    onClick={() => updateParams({ groupBy: g.value })}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                id="usage-user"
+                class="select sm"
+                aria-label="Filter by user"
+                value={params.user}
+                onChange={(e) => updateParams({ user: (e.currentTarget as HTMLSelectElement).value })}
+              >
+                <option value="">All users</option>
+                {status.users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                id="usage-model"
+                class="select sm"
+                aria-label="Filter by model"
+                style={{ maxWidth: '200px' }}
+                value={params.model}
+                onChange={(e) => updateParams({ model: (e.currentTarget as HTMLSelectElement).value })}
+              >
+                <option value="">All models</option>
+                {status.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                id="usage-kind"
+                class="select sm"
+                aria-label="Filter by model kind"
+                value={params.kind}
+                onChange={(e) => updateParams({ kind: (e.currentTarget as HTMLSelectElement).value })}
+              >
+                <option value="">All kinds</option>
+                {KIND_OPTIONS.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {params.shared && (
+            <select
+              id="usage-preview-as"
+              class="select sm"
+              aria-label="Preview shared view as user"
+              value={params.previewUser}
+              onChange={(e) => updateParams({ previewUser: (e.currentTarget as HTMLSelectElement).value })}
+            >
+              <option value="">Server-wide (anonymous)</option>
+              {status.users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  Preview as {u.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div class="toolbar-group">
+          <button
+            type="button"
+            class={`btn sm ${params.shared ? 'active' : ''}`}
+            aria-pressed={params.shared}
+            onClick={() => updateParams({ shared: !params.shared })}
+          >
+            Shared view
+          </button>
+          <InfoTip
+            text="Previews GET /api/v1/shared/usage, which omits client names, per-request timestamps, pause states, other users' denials, and costs."
+            label="About shared view"
+          />
+          <button type="button" class="btn sm" onClick={() => void loadData()}>
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {params.shared && (
+        <div class="holds-strip">
+          <div class="hold-chip">
+            <span class="badge info">SHARED VIEW</span>
+            <span>
+              Redacted peer-comparison payload from <span class="mono">/api/v1/shared/usage</span>. No client
+              names, pause states, raw timestamps, or costs are included.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {error ? (
+        <section class="panel">
+          <div class="empty-state fail">Failed to load usage analytics: {error}</div>
+        </section>
+      ) : loading && !activeReport ? (
+        <section class="panel">
+          <div class="empty-state">Loading usage analytics...</div>
+        </section>
+      ) : !hasData ? (
+        <section class="panel">
+          <div class="empty-state">
+            <div style={{ fontWeight: 600, color: 'var(--text)', marginBottom: '4px' }}>
+              No inference activity in the last {params.range}
+            </div>
+            <div>
+              Send requests through kapi or expand the range. To explore with rich sample data, run{' '}
+              <span class="mono">kapi --demo</span>.
+            </div>
+          </div>
+        </section>
+      ) : (
+        <>
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">
+                <span>Total Tokens</span>
+                <InfoTip
+                  text="Combined prompt input (cached plus uncached) and generated output tokens in this window."
+                  label="About total tokens"
+                />
+              </div>
+              <div class="kpi-value-row">
+                <span class="kpi-value num">{formatTokens(summary?.total_tokens)}</span>
+                {tokDelta && <span class={`kpi-delta ${tokDelta.tone} num`}>{tokDelta.label}</span>}
+              </div>
+              <div class="kpi-sub num">
+                {formatTokens(summary?.input_tokens)} in · {formatTokens(summary?.output_tokens)} out
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-label">
+                <span>Requests</span>
+                <InfoTip
+                  text="Completed upstream inference requests in the selected window."
+                  label="About request count"
+                />
+              </div>
+              <div class="kpi-value-row">
+                <span class="kpi-value num">{formatNumber(summary?.requests)}</span>
+                {reqDelta && <span class={`kpi-delta ${reqDelta.tone} num`}>{reqDelta.label}</span>}
+              </div>
+              <div class="kpi-sub num">
+                {!params.shared && adminReport
+                  ? `${formatNumber(adminReport.summary.denied)} denied · ${formatNumber(adminReport.summary.errors)} errors`
+                  : `${summary?.active_users ?? 0} users · ${summary?.active_models ?? 0} models`}
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-label">
+                <span>
+                  {params.shared && sharedReport?.self
+                    ? `Cache Hit (${sharedReport.self.user_name})`
+                    : 'Prompt Cache Hit'}
+                </span>
+                <InfoTip
+                  text="Share of prompt input tokens served directly from the upstream KV/prompt cache."
+                  label="About cache hit rate"
+                />
+              </div>
+              <div class="kpi-value-row">
+                <span class="kpi-value num ok">{formatPercent(cacheHitShown)}</span>
+                {cacheDelta && <span class={`kpi-delta ${cacheDelta.tone} num`}>{cacheDelta.label}</span>}
+              </div>
+              <div class="kpi-meter">
+                <div
+                  class="kpi-meter-fill"
+                  style={{ width: `${Math.round(cacheHitShown * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-label">
+                <span>Active Compute</span>
+                <InfoTip
+                  text="Sum of upstream inference request durations across all model kinds, including image and audio."
+                  label="About active compute time"
+                />
+              </div>
+              <div class="kpi-value-row">
+                <span class="kpi-value num">{formatDurationSeconds(summary?.active_seconds)}</span>
+                {activeDelta && <span class={`kpi-delta ${activeDelta.tone} num`}>{activeDelta.label}</span>}
+              </div>
+              <div class="kpi-sub num">
+                {summary?.active_users ?? 0} active user{(summary?.active_users ?? 0) === 1 ? '' : 's'} ·{' '}
+                {summary?.active_models ?? 0} model{(summary?.active_models ?? 0) === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-label">
+                <span>Speed &amp; TTFT</span>
+                <InfoTip
+                  text="Weighted streaming decode speed (sum of output tokens divided by sum of decode seconds) and exact time-to-first-token percentiles."
+                  label="About decode speed and TTFT"
+                />
+              </div>
+              <div class="kpi-value-row">
+                <span class="kpi-value num">
+                  {(summary?.avg_decode_tps ?? 0) > 0
+                    ? `${(summary?.avg_decode_tps ?? 0).toFixed(1)}`
+                    : '-'}
+                </span>
+                {(summary?.avg_decode_tps ?? 0) > 0 && <span class="kpi-unit">tok/s</span>}
+              </div>
+              <div class="kpi-sub num">
+                {(summary?.ttft_p50_ms ?? 0) > 0
+                  ? `TTFT p50 ${Math.round(summary?.ttft_p50_ms ?? 0)}ms · p95 ${Math.round(summary?.ttft_p95_ms ?? 0)}ms`
+                  : 'No streaming samples'}
+              </div>
+            </div>
+          </div>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">
+                {timelineMetric === 'cache'
+                  ? 'Prompt Cache Efficiency Over Time'
+                  : timelineMetric === 'requests'
+                    ? 'Requests Over Time'
+                    : 'Tokens Over Time'}
+                <InfoTip
+                  text="Gap-filled time series grouped by your selected dimension. Click any bar to jump into Activity."
+                  label="About usage timeline"
+                />
+              </h2>
+              <div class="seg" role="group" aria-label="Timeline metric">
+                <button
+                  type="button"
+                  aria-pressed={timelineMetric === 'tokens'}
+                  onClick={() => setTimelineMetric('tokens')}
+                >
+                  Tokens
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={timelineMetric === 'requests'}
+                  onClick={() => setTimelineMetric('requests')}
+                >
+                  Requests
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={timelineMetric === 'cache'}
+                  onClick={() => setTimelineMetric('cache')}
+                >
+                  Cache hit %
+                </button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <Chart
+                option={timelineOption}
+                height={260}
+                ariaLabel="Usage over time chart"
+                onClick={() => onNavigate('/activity')}
+              />
+            </div>
+          </section>
+
+          <div class="usage-grid">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">
+                  Leaderboard
+                  <InfoTip
+                    text="Compare usage across users. Click a bar to filter Activity for that user."
+                    label="About user leaderboard"
+                  />
+                </h2>
+                <div class="seg" role="group" aria-label="Leaderboard metric">
+                  <button
+                    type="button"
+                    aria-pressed={leaderMetric === 'tokens'}
+                    onClick={() => setLeaderMetric('tokens')}
+                  >
+                    Tokens
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={leaderMetric === 'active'}
+                    onClick={() => setLeaderMetric('active')}
+                  >
+                    Active
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={leaderMetric === 'requests'}
+                    onClick={() => setLeaderMetric('requests')}
+                  >
+                    Reqs
+                  </button>
+                </div>
+              </div>
+              <div class="panel-body">
+                <Chart
+                  option={leaderboardOption}
+                  height={Math.max(190, leaderboardEntries.length * 36 + 32)}
+                  ariaLabel="Usage by user leaderboard"
+                  onClick={(p) => {
+                    if (params.shared) return
+                    const match = leaderboardEntries.find((u) => u.name === p.name)
+                    if (match) {
+                      onNavigate(`/activity?user=${encodeURIComponent(match.user)}`)
+                    }
+                  }}
+                />
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">
+                  User Summary
+                  <InfoTip
+                    text="Total requests, input and output tokens, and share of active machine time per user."
+                    label="About user summary table"
+                  />
+                </h2>
+              </div>
+              <div class="table-wrap">
+                <table class="data">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th class="right">Reqs</th>
+                      <th class="right">In / Out</th>
+                      {!params.shared && <th class="right">Cache</th>}
+                      <th style={{ width: '130px' }}>Share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {leaderboardEntries.map((u) => (
+                      <tr
+                        key={u.user}
+                        class={!params.shared ? 'clickable' : undefined}
+                        onClick={() => {
+                          if (!params.shared) {
+                            onNavigate(`/activity?user=${encodeURIComponent(u.user)}`)
+                          }
+                        }}
+                      >
+                        <td class="cell-main">{u.name}</td>
+                        <td class="right mono num">{formatNumber(u.requests)}</td>
+                        <td class="right mono num muted">
+                          {formatTokens(u.inputTokens)} / {formatTokens(u.outputTokens)}
+                        </td>
+                        {!params.shared && (
+                          <td class="right mono num ok">{formatPercent(u.cacheHitRate, 0)}</td>
+                        )}
+                        <td>
+                          <div class="share-cell">
+                            <div class="share-bar">
+                              <div
+                                class="share-bar-fill"
+                                style={{ width: `${Math.round(u.activeShare * 100)}%` }}
+                              />
+                            </div>
+                            <span class="mono num muted" style={{ fontSize: '11.5px', minWidth: '34px', textAlign: 'right' }}>
+                              {formatPercent(u.activeShare, 0)}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <div class="usage-grid">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">
+                  Model Breakdown
+                  <InfoTip
+                    text="Per-model request volume, token counts, active compute time, decode speed, and exact TTFT percentiles."
+                    label="About model breakdown"
+                  />
+                </h2>
+              </div>
+              <div class="table-wrap">
+                <table class="data">
+                  <thead>
+                    <tr>
+                      <th>Model</th>
+                      <th>Kind</th>
+                      <th class="right">Reqs</th>
+                      <th class="right">Tokens</th>
+                      <th class="right">Speed</th>
+                      <th class="right">TTFT p50/p95</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {models.map((m) => (
+                      <tr
+                        key={m.model}
+                        class={!params.shared ? 'clickable' : undefined}
+                        onClick={() => {
+                          if (!params.shared) {
+                            onNavigate(`/activity?model=${encodeURIComponent(m.model)}`)
+                          }
+                        }}
+                      >
+                        <td class="mono" style={{ maxWidth: '185px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.model}>
+                          {shortModelName(m.model)}
+                        </td>
+                        <td>
+                          <KindPill kind={m.kind} />
+                        </td>
+                        <td class="right mono num">{formatNumber(m.requests)}</td>
+                        <td class="right mono num muted">
+                          {m.total_tokens > 0 ? formatTokens(m.total_tokens) : '-'}
+                        </td>
+                        <td class="right mono num">
+                          {m.decode_tps > 0 ? `${m.decode_tps.toFixed(1)}/s` : '-'}
+                        </td>
+                        <td class="right mono num muted">
+                          {m.stream_samples > 0
+                            ? `${Math.round(m.ttft_p50_ms)} / ${Math.round(m.ttft_p95_ms)}ms`
+                            : '-'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">
+                  Model Performance
+                  <InfoTip
+                    text="Compare streaming decode throughput, TTFT latency percentiles, or total token volume across models."
+                    label="About model performance chart"
+                  />
+                </h2>
+                <div class="seg" role="group" aria-label="Model chart metric">
+                  <button
+                    type="button"
+                    aria-pressed={modelMetric === 'decode'}
+                    onClick={() => setModelMetric('decode')}
+                  >
+                    tok/s
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={modelMetric === 'ttft'}
+                    onClick={() => setModelMetric('ttft')}
+                  >
+                    TTFT
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={modelMetric === 'tokens'}
+                    onClick={() => setModelMetric('tokens')}
+                  >
+                    Tokens
+                  </button>
+                </div>
+              </div>
+              <div class="panel-body">
+                {Object.keys(modelChartOption).length === 0 ? (
+                  <div class="empty-state">No streaming samples in this window.</div>
+                ) : (
+                  <Chart
+                    option={modelChartOption}
+                    height={Math.max(200, Math.min(8, models.length) * 34 + 44)}
+                    ariaLabel="Model performance chart"
+                  />
+                )}
+              </div>
+            </section>
+          </div>
+
+          <div class="usage-grid">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">
+                  Workload Mix
+                  <InfoTip
+                    text="Share of active compute time by model kind across chat, embedding, rerank, audio, image, and decision workloads."
+                    label="About workload mix"
+                  />
+                </h2>
+              </div>
+              <div class="panel-body">
+                <div class="kind-mix-list">
+                  {kinds.map((k) => {
+                    const share = totalKindSeconds > 0 ? k.active_seconds / totalKindSeconds : 0
+                    const color = KIND_COLORS[k.kind] ?? '#58a6ff'
+                    return (
+                      <div
+                        key={k.kind}
+                        class={`kind-mix-row ${!params.shared ? 'clickable' : ''}`}
+                        onClick={() => {
+                          if (!params.shared) {
+                            onNavigate(`/activity?kind=${encodeURIComponent(k.kind)}`)
+                          }
+                        }}
+                      >
+                        <div class="kind-mix-head">
+                          <span class="pill-list">
+                            <KindPill kind={k.kind} />
+                            <span class="mono num muted" style={{ fontSize: '12px' }}>
+                              {formatNumber(k.requests)} req{k.requests === 1 ? '' : 's'}
+                            </span>
+                          </span>
+                          <span class="mono num muted" style={{ fontSize: '12px' }}>
+                            {formatDurationSeconds(k.active_seconds)} ({formatPercent(share, 0)})
+                          </span>
+                        </div>
+                        <div class="share-bar lg">
+                          <div
+                            class="share-bar-fill"
+                            style={{ width: `${Math.max(2, Math.round(share * 100))}%`, background: color }}
+                          />
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">
+                  {params.shared ? 'My Rejections' : 'Policy Denials'}
+                  <InfoTip
+                    text={
+                      params.shared
+                        ? 'In shared view, only your own rejection counts are shown when previewing as a user.'
+                        : 'Requests blocked by reservations, pauses, maintenance, disabled models, or concurrency limits.'
+                    }
+                    label="About policy denials"
+                  />
+                </h2>
+              </div>
+              <div class="panel-body">
+                {params.shared && !sharedReport?.self ? (
+                  <div class="empty-state">
+                    Select a user in <span class="mono">Preview as</span> to view personal rejection counts.
+                    Other users&apos; denials are never exposed.
+                  </div>
+                ) : denialsList.length === 0 ? (
+                  <div class="empty-state">
+                    <span class="badge ok">NONE</span>
+                    <div style={{ marginTop: '6px' }}>No policy denials recorded in this window.</div>
+                  </div>
+                ) : (
+                  <Chart
+                    option={denialChartOption}
+                    height={Math.max(160, denialsList.length * 36 + 28)}
+                    ariaLabel="Policy denials by reason chart"
+                    onClick={(p) => {
+                      if (params.shared) return
+                      const match = denialsList.find((d) => denialReasonLabel(d.reason) === p.name)
+                      if (match) {
+                        onNavigate(`/activity?result=denied&reason=${encodeURIComponent(match.reason)}`)
+                      }
+                    }}
+                  />
+                )}
+              </div>
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

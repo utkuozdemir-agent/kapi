@@ -89,6 +89,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Return aggregated usage, speed, latency, and denial analytics for a time window. */
+        get: operations["getUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/shared/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return server-redacted usage analytics suitable for peer comparisons.
+         * @description Omits client names, per-request timestamps, pause states and reasons, other users' denials,
+         *     and reference costs. When `user` is supplied and matches a configured user, `self` carries
+         *     that user's own cache hit rate and denial breakdown.
+         */
+        get: operations["getSharedUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/config": {
         parameters: {
             query?: never;
@@ -567,6 +606,219 @@ export interface components {
             /** Format: int64 */
             output_tokens?: number;
         };
+        /** @enum {string} */
+        UsageRange: "24h" | "7d" | "30d";
+        /** @enum {string} */
+        UsageGroupBy: "user" | "model" | "client" | "kind";
+        UsageReport: {
+            range: components["schemas"]["UsageRange"];
+            /** Format: date-time */
+            since: string;
+            /** Format: date-time */
+            until: string;
+            bucket_seconds: number;
+            group_by: components["schemas"]["UsageGroupBy"];
+            summary: components["schemas"]["UsageSummary"];
+            timeseries: components["schemas"]["UsageTimeseries"];
+            users: components["schemas"]["UserUsage"][];
+            models: components["schemas"]["ModelUsage"][];
+            kinds: components["schemas"]["KindUsage"][];
+            denials: components["schemas"]["DenialUsage"][];
+        };
+        UsageSummary: {
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            denied: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            cache_read_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            cache_hit_rate: number;
+            /** Format: double */
+            active_seconds: number;
+            /** Format: double */
+            avg_decode_tps: number;
+            /** Format: double */
+            ttft_p50_ms: number;
+            /** Format: double */
+            ttft_p95_ms: number;
+            active_users: number;
+            active_models: number;
+            /** Format: int64 */
+            prev_requests: number;
+            /** Format: int64 */
+            prev_total_tokens: number;
+            /** Format: double */
+            prev_active_seconds: number;
+            /** Format: double */
+            prev_cache_hit_rate: number;
+        };
+        UsageTimeseries: {
+            timestamps: string[];
+            series: components["schemas"]["UsageSeries"][];
+            bucket_input_tokens: number[];
+            bucket_cache_read_tokens: number[];
+        };
+        UsageSeries: {
+            key: string;
+            label: string;
+            requests: number[];
+            tokens: number[];
+            input_tokens: number[];
+            output_tokens: number[];
+            cache_read_tokens: number[];
+        };
+        UserUsage: {
+            user: string;
+            user_name: string;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            denied: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            cache_read_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            cache_hit_rate: number;
+            /** Format: double */
+            active_seconds: number;
+            /** Format: double */
+            active_share: number;
+            favorite_model?: string;
+        };
+        ModelUsage: {
+            model: string;
+            kind: components["schemas"]["ModelKind"];
+            upstream?: string;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            cache_read_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            cache_hit_rate: number;
+            /** Format: double */
+            active_seconds: number;
+            /** Format: double */
+            decode_tps: number;
+            /** Format: double */
+            ttft_p50_ms: number;
+            /** Format: double */
+            ttft_p95_ms: number;
+            stream_samples: number;
+        };
+        KindUsage: {
+            kind: components["schemas"]["ModelKind"];
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            active_seconds: number;
+        };
+        DenialUsage: {
+            reason: string;
+            /** Format: int64 */
+            count: number;
+            /** Format: double */
+            share: number;
+        };
+        SharedUsageReport: {
+            range: components["schemas"]["UsageRange"];
+            /** Format: date-time */
+            since: string;
+            /** Format: date-time */
+            until: string;
+            bucket_seconds: number;
+            server: components["schemas"]["SharedUsageSummary"];
+            self?: components["schemas"]["SharedSelfUsage"];
+            timeseries: components["schemas"]["UsageTimeseries"];
+            leaderboard: components["schemas"]["SharedUserEntry"][];
+            models: components["schemas"]["ModelUsage"][];
+            kinds: components["schemas"]["KindUsage"][];
+        };
+        SharedUsageSummary: {
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            cache_read_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            cache_hit_rate: number;
+            /** Format: double */
+            active_seconds: number;
+            /** Format: double */
+            avg_decode_tps: number;
+            /** Format: double */
+            ttft_p50_ms: number;
+            /** Format: double */
+            ttft_p95_ms: number;
+            active_users: number;
+            active_models: number;
+        };
+        SharedSelfUsage: {
+            user: string;
+            user_name: string;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            cache_hit_rate: number;
+            /** Format: double */
+            active_seconds: number;
+            rejections: components["schemas"]["SharedRejectionEntry"][];
+        };
+        SharedRejectionEntry: {
+            code: string;
+            /** Format: int64 */
+            count: number;
+            /** Format: double */
+            share: number;
+        };
+        SharedUserEntry: {
+            user: string;
+            user_name: string;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            active_seconds: number;
+            /** Format: double */
+            active_share: number;
+        };
         ConfigSummary: {
             proxy_listen: string;
             trusted_proxy_listen?: string;
@@ -793,6 +1045,58 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    getUsage: {
+        parameters: {
+            query?: {
+                range?: components["schemas"]["UsageRange"];
+                group_by?: components["schemas"]["UsageGroupBy"];
+                user?: string;
+                client?: string;
+                model?: string;
+                kind?: components["schemas"]["ModelKind"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Aggregated admin usage report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageReport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+        };
+    };
+    getSharedUsage: {
+        parameters: {
+            query?: {
+                range?: components["schemas"]["UsageRange"];
+                user?: components["schemas"]["ID"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redacted shared usage report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedUsageReport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
         };
     };
     getConfig: {

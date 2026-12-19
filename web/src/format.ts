@@ -195,3 +195,68 @@ export function denialReasonLabel(reason: string | undefined): string {
       return reason || ''
   }
 }
+
+export function formatDurationSeconds(sec: number | undefined): string {
+  if (sec === undefined || sec === null || Number.isNaN(sec) || sec <= 0) {
+    return '0s'
+  }
+  if (sec < 60) {
+    return `${sec < 10 ? sec.toFixed(1) : Math.round(sec)}s`
+  }
+  if (sec < 3600) {
+    const mins = Math.floor(sec / 60)
+    const rem = Math.round(sec % 60)
+    return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
+  }
+  const hours = Math.floor(sec / 3600)
+  const mins = Math.round((sec % 3600) / 60)
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+}
+
+export function formatPercent(ratio: number | undefined, digits = 1): string {
+  if (ratio === undefined || ratio === null || Number.isNaN(ratio)) {
+    return '0%'
+  }
+  const pct = Math.max(0, Math.min(100, ratio * 100))
+  return `${pct.toFixed(pct === 0 || pct === 100 ? 0 : digits)}%`
+}
+
+export function formatNumber(n: number | undefined): string {
+  if (n === undefined || n === null || Number.isNaN(n)) {
+    return '0'
+  }
+  return n.toLocaleString()
+}
+
+export interface DeltaInfo {
+  label: string
+  tone: 'up' | 'down' | 'flat'
+}
+
+export function formatDelta(cur: number, prev: number, isPoints = false): DeltaInfo | null {
+  if (isPoints) {
+    if (cur === 0 && prev === 0) {
+      return null
+    }
+    const diff = (cur - prev) * 100
+    if (Math.abs(diff) < 0.2) {
+      return { label: 'flat', tone: 'flat' }
+    }
+    const sign = diff > 0 ? '+' : ''
+    return { label: `${sign}${diff.toFixed(1)} pts`, tone: diff > 0 ? 'up' : 'down' }
+  }
+
+  if (prev <= 0) {
+    if (cur <= 0) {
+      return null
+    }
+    return { label: 'new', tone: 'up' }
+  }
+  const pct = ((cur - prev) / prev) * 100
+  if (Math.abs(pct) < 0.5) {
+    return { label: 'flat', tone: 'flat' }
+  }
+  const sign = pct > 0 ? '+' : ''
+  const rounded = Math.abs(pct) >= 100 ? Math.round(pct) : Number(pct.toFixed(1))
+  return { label: `${sign}${rounded}%`, tone: pct > 0 ? 'up' : 'down' }
+}

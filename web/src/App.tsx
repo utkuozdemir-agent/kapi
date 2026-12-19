@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState } from 'preact/hooks'
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 
+import type { Status } from './api'
 import { Header } from './components/Header'
 import { StatusStrip } from './components/StatusStrip'
 import { Tabs } from './components/Tabs'
@@ -11,6 +12,39 @@ import { ModelsView } from './views/ModelsView'
 import { OverviewView } from './views/OverviewView'
 import { SettingsView } from './views/SettingsView'
 import { UsersView } from './views/UsersView'
+
+type UsageComp = (props: {
+  status: Status
+  search: string
+  onNavigate: (to: string, replace?: boolean) => void
+}) => preact.JSX.Element
+
+function LazyUsageView(props: {
+  status: Status
+  search: string
+  onNavigate: (to: string, replace?: boolean) => void
+}) {
+  const [Comp, setComp] = useState<UsageComp | null>(null)
+  useEffect(() => {
+    let active = true
+    void import('./views/UsageView').then((mod) => {
+      if (active) {
+        setComp(() => mod.UsageView)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+  if (!Comp) {
+    return (
+      <section class="panel">
+        <div class="empty-state">Loading Usage analytics...</div>
+      </section>
+    )
+  }
+  return <Comp {...props} />
+}
 
 export function App() {
   const { route, navigate } = useRoute()
@@ -93,6 +127,9 @@ export function App() {
       )}
       {route.path === '/activity' && (
         <ActivityView status={status} search={route.search} nowMs={nowMs} onNavigate={navigate} />
+      )}
+      {route.path === '/usage' && (
+        <LazyUsageView status={status} search={route.search} onNavigate={navigate} />
       )}
       {route.path === '/settings' && <SettingsView status={status} />}
 

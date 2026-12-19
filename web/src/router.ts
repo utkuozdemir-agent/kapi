@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'preact/hooks'
 
-export type RoutePath = '/' | '/users' | '/models' | '/activity' | '/settings'
+export type RoutePath = '/' | '/users' | '/models' | '/activity' | '/usage' | '/settings'
 
 export interface RouteState {
   path: RoutePath
@@ -15,6 +15,8 @@ function normalizePath(raw: string): RoutePath {
       return '/models'
     case '/activity':
       return '/activity'
+    case '/usage':
+      return '/usage'
     case '/settings':
       return '/settings'
     default:

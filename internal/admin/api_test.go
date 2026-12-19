@@ -3,6 +3,7 @@ package admin_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -502,6 +503,137 @@ func TestAPISessionAndConfigRedactsSecrets(t *testing.T) {
 	require.Len(t, cfg.Clients, 2)
 	require.True(t, cfg.Clients[0].HasKey)
 	require.True(t, cfg.Clients[1].HasKey)
+}
+
+func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
+	t.Parallel()
+
+	f := newAPIFixture(t)
+	canaryPause := "canary-pause-reason-secret"
+	require.NoError(t, f.eng.SetUserPauseWithReason("bob", time.Hour, "", canaryPause))
+
+	exactTS := f.now.Add(-90 * time.Minute).Add(123 * time.Millisecond)
+	f.activity.Record(activity.Record{
+		At:              exactTS,
+		UserID:          "alice",
+		UserName:        "Alice",
+		ClientID:        "alice_canary_client",
+		Model:           "m1",
+		Kind:            activity.KindChat,
+		Stream:          true,
+		Status:          200,
+		Duration:        3 * time.Second,
+		TTFT:            150 * time.Millisecond,
+		DecodeSeconds:   1.5,
+		InputTokens:     1000,
+		CacheReadTokens: 600,
+		OutputTokens:    75,
+	})
+	f.activity.Record(activity.Record{
+		At:       f.now.Add(-45 * time.Minute),
+		UserID:   "alice",
+		UserName: "Alice",
+		ClientID: "alice_canary_client",
+		Model:    "m1",
+		Kind:     activity.KindChat,
+		Status:   503,
+		Denied:   true,
+		Reason:   "alice_canary_denial",
+	})
+	f.activity.Record(activity.Record{
+		At:              f.now.Add(-30 * time.Minute),
+		UserID:          "bob",
+		UserName:        "Bob",
+		ClientID:        "bob_canary_client",
+		Model:           "m1",
+		Kind:            activity.KindChat,
+		Status:          200,
+		Duration:        2 * time.Second,
+		InputTokens:     400,
+		CacheReadTokens: 100,
+		OutputTokens:    40,
+	})
+	f.activity.Record(activity.Record{
+		At:       f.now.Add(-15 * time.Minute),
+		UserID:   "bob",
+		UserName: "Bob",
+		ClientID: "bob_canary_client",
+		Model:    "m1",
+		Kind:     activity.KindChat,
+		Status:   503,
+		Denied:   true,
+		Reason:   "paused",
+	})
+
+	// Admin usage report includes everything.
+	var adminRep api.UsageReport
+	require.NoError(t, json.Unmarshal(
+		f.do(t, http.MethodGet, "/api/v1/usage?range=24h&group_by=client", "", http.StatusOK),
+		&adminRep,
+	))
+	require.Equal(t, int64(2), adminRep.Summary.Requests)
+	require.Equal(t, int64(2), adminRep.Summary.Denied)
+	require.Equal(t, int64(1400), adminRep.Summary.InputTokens)
+	require.Len(t, adminRep.Denials, 2)
+
+	// Shared usage report without user must redact all private fields and canaries (fail-closed).
+	sharedRaw := f.do(t, http.MethodGet, "/api/v1/shared/usage?range=24h", "", http.StatusOK)
+	sharedStr := string(sharedRaw)
+	for _, canary := range []string{
+		"alice_canary_client",
+		"bob_canary_client",
+		canaryPause,
+		"alice_canary_denial",
+		exactTS.Format(time.RFC3339Nano),
+	} {
+		require.NotContains(t, sharedStr, canary)
+	}
+
+	var decoded any
+	require.NoError(t, json.Unmarshal(sharedRaw, &decoded))
+	forbiddenKeys := []string{
+		"client",
+		"pause",
+		"denied",
+		"denial",
+		"reason",
+		"cost",
+		"price",
+		"usd",
+		"eur",
+		"kwh",
+	}
+	assertNoForbiddenKeys(t, decoded, forbiddenKeys, "$")
+
+	// With ?user=bob, self contains only bob's own rejection code and never alice's or client names.
+	var selfRep api.SharedUsageReport
+	selfRaw := f.do(t, http.MethodGet, "/api/v1/shared/usage?range=24h&user=bob", "", http.StatusOK)
+	require.NotContains(t, string(selfRaw), "alice_canary_denial")
+	require.NotContains(t, string(selfRaw), "bob_canary_client")
+	require.NotContains(t, string(selfRaw), canaryPause)
+	require.NoError(t, json.Unmarshal(selfRaw, &selfRep))
+	require.NotNil(t, selfRep.Self)
+	require.Equal(t, "bob", selfRep.Self.User)
+	require.Len(t, selfRep.Self.Rejections, 1)
+	require.Equal(t, "paused", selfRep.Self.Rejections[0].Code)
+}
+
+func assertNoForbiddenKeys(t *testing.T, v any, forbidden []string, path string) {
+	t.Helper()
+	switch cur := v.(type) {
+	case map[string]any:
+		for k, child := range cur {
+			lower := strings.ToLower(k)
+			for _, bad := range forbidden {
+				require.NotContains(t, lower, bad, "forbidden key %q at %s.%s", k, path, k)
+			}
+			assertNoForbiddenKeys(t, child, forbidden, path+"."+k)
+		}
+	case []any:
+		for i, child := range cur {
+			assertNoForbiddenKeys(t, child, forbidden, fmt.Sprintf("%s[%d]", path, i))
+		}
+	}
 }
 
 func FuzzActivityAPI(f *testing.F) {
