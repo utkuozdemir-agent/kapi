@@ -113,6 +113,8 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
       <div class="toolbar">
         <div class="toolbar-group">
           <input
+            id="models-search"
+            name="models-search"
             type="search"
             class="input sm"
             placeholder="Filter models or tags..."

@@ -189,6 +189,8 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
       <div class="toolbar">
         <div class="toolbar-group">
           <input
+            id="users-search"
+            name="users-search"
             type="search"
             class="input sm"
             placeholder="Filter users or clients..."
@@ -277,6 +279,8 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
                       </td>
                       <td>
                         <select
+                          id={`auto-reserve-${u.id}`}
+                          name={`auto-reserve-${u.id}`}
                           class="select sm"
                           aria-label={`Auto-Reserve for ${u.name}`}
                           disabled={busyUser === u.id}

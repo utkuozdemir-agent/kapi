@@ -153,6 +153,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
   const [detailLoading, setDetailLoading] = useState(false)
   const [copiedYaml, setCopiedYaml] = useState(false)
   const reqGenRef = useRef(0)
+  const resolvedDetailIdRef = useRef<number | null>(null)
 
   const currentBefore = beforeStack[beforeStack.length - 1]
   const isFirstPage = beforeStack.length === 1
@@ -292,6 +293,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
   // Load detail drawer event from current page or GET /api/v1/activity/{id}.
   useEffect(() => {
     if (filters.selectedId === null) {
+      resolvedDetailIdRef.current = null
       setSelectedEvent(null)
       setDetailError(null)
       setDetailLoading(false)
@@ -301,11 +303,17 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
 
     const existing = page?.events.find((ev) => ev.id === filters.selectedId)
     if (existing) {
+      resolvedDetailIdRef.current = filters.selectedId
       setSelectedEvent(existing)
       setDetailError(null)
       setDetailLoading(false)
       return
     }
+
+    if (resolvedDetailIdRef.current === filters.selectedId) {
+      return
+    }
+    resolvedDetailIdRef.current = filters.selectedId
 
     const controller = new AbortController()
     setDetailLoading(true)
@@ -331,7 +339,9 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
           setDetailLoading(false)
         }
       })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+    }
   }, [filters.selectedId, page])
 
   const activeChips = useMemo(() => {
