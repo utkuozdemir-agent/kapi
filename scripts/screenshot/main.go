@@ -139,9 +139,9 @@ func seedDemoState(eng *policy.Engine, now time.Time) (*policy.Lease, error) {
 			UserName: "Carol",
 			ClientID: "carol_cli",
 			Model:    "Qwen/Qwen3-32B",
-			Status:   http.StatusForbidden,
+			Status:   http.StatusServiceUnavailable,
 			Denied:   true,
-			Reason:   "user_blocked",
+			Reason:   "paused",
 		},
 		{
 			At:           now.Add(-3 * time.Minute),
@@ -162,7 +162,7 @@ func seedDemoState(eng *policy.Engine, now time.Time) (*policy.Lease, error) {
 			Model:    "Qwen/Qwen3-32B",
 			Status:   http.StatusServiceUnavailable,
 			Denied:   true,
-			Reason:   "auto_reserved",
+			Reason:   "auto_reserve",
 		},
 		{
 			At:           now.Add(-18 * time.Second),

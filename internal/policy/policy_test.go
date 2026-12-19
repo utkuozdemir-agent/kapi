@@ -639,7 +639,7 @@ func TestAdminPauseAndPerUserAutoReserve(t *testing.T) {
 	dec, _ = eng.Admit("alice", "alice_cli", "m1", nil)
 	require.False(t, dec.Allowed)
 	require.Equal(t, http.StatusServiceUnavailable, dec.HTTPStatus)
-	require.Equal(t, "blocked", dec.Reason)
+	require.Equal(t, "paused", dec.Reason)
 
 	// While paused, admin alice must NOT preempt bob's active member Auto-Reserve.
 	dec, lBob := eng.Admit("bob", "bob_cli", "m1", nil)
@@ -647,10 +647,16 @@ func TestAdminPauseAndPerUserAutoReserve(t *testing.T) {
 	require.True(t, lBob.AutoReserved())
 	dec, _ = eng.Admit("alice", "alice_cli", "m1", nil)
 	require.False(t, dec.Allowed)
-	require.Equal(t, "blocked", dec.Reason)
+	require.Equal(t, "paused", dec.Reason)
 	require.Equal(t, "bob", eng.Snapshot().ReservationHolderID)
 	lBob.Release()
 	require.NoError(t, eng.CancelReservation())
+
+	// Indefinite pause reports status "paused" with Indefinite true.
+	require.NoError(t, eng.SetUserPause("alice", 0, "indef"))
+	aliceSt := eng.StatusForUser("alice", "alice_cli")
+	require.Equal(t, "paused", aliceSt.Status)
+	require.True(t, aliceSt.Indefinite)
 
 	// Manual reservation for paused admin still overrides pause; resuming restores normal access.
 	require.NoError(t, eng.SetReservation("alice", time.Hour))

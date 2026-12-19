@@ -712,7 +712,7 @@ func (e *Engine) AdmitWithOptions(
 
 			return Decision{
 				HTTPStatus:  http.StatusServiceUnavailable,
-				Reason:      "blocked",
+				Reason:      "paused",
 				Message:     formatBlockedDenied(until, pauseReason),
 				AvailableAt: avail,
 			}, nil
@@ -1882,13 +1882,8 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 	case AccessDeniedAutoReserve:
 		out.Status = "auto_reserved"
 		out.Holder = snap.ReservationHolder
-	case AccessDeniedBlocked:
+	case AccessDeniedBlocked, AccessDeniedBlockedIndef:
 		out.Status = "paused"
-		if p := e.state.UserPauses[userID]; p != nil {
-			out.Reason = p.Reason
-		}
-	case AccessDeniedBlockedIndef:
-		out.Status = "blocked"
 		if p := e.state.UserPauses[userID]; p != nil {
 			out.Reason = p.Reason
 		}
