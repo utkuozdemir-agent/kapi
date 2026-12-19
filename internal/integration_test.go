@@ -95,6 +95,7 @@ func newTestStack(t *testing.T, upstreamURL, stateFile string) *testStack {
 type mockUpstreamState struct {
 	mu              sync.Mutex
 	sawStreamOpt    bool
+	lastChatModel   string
 	modelsList      []string
 	releaseSlow     chan struct{}
 	slowStarted     chan struct{}
@@ -160,9 +161,19 @@ func (st *mockUpstreamState) serveModels(w http.ResponseWriter) {
 
 func (st *mockUpstreamState) serveChat(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	if bytes.Contains(body, []byte(`"include_usage":true`)) {
+
+	var reqMeta struct {
+		Model         string `json:"model"`
+		StreamOptions *struct {
+			IncludeUsage bool `json:"include_usage"`
+		} `json:"stream_options"`
+	}
+	if json.Unmarshal(body, &reqMeta) == nil {
 		st.mu.Lock()
-		st.sawStreamOpt = true
+		st.lastChatModel = reqMeta.Model
+		if reqMeta.StreamOptions != nil && reqMeta.StreamOptions.IncludeUsage {
+			st.sawStreamOpt = true
+		}
 		st.mu.Unlock()
 	}
 
@@ -237,9 +248,13 @@ func verifyStreamingAndMetrics(t *testing.T, stack *testStack, st *mockUpstreamS
 
 	st.mu.Lock()
 	spliced := st.sawStreamOpt
+	gotModel := st.lastChatModel
 	st.mu.Unlock()
 	if !spliced {
 		t.Fatal("expected stream_options.include_usage to be spliced")
+	}
+	if gotModel != "m-alpha" {
+		t.Fatalf("upstream received model %q, want %q", gotModel, "m-alpha")
 	}
 
 	anthResp := doProxyPost(t, stack.proxyTS.URL+"/v1/messages", "k-bob",

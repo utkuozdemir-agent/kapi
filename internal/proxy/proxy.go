@@ -580,7 +580,7 @@ func (s *Server) handleInference(
 		meta.Stream &&
 		!meta.HasStreamOptions &&
 		(endpoint == usage.EndpointChatCompletions || endpoint == usage.EndpointCompletions) {
-		forwardBody = usage.SpliceStreamOptions(body)
+		forwardBody = usage.SpliceStreamOptions(forwardBody)
 	}
 
 	deadline := time.Now().Add(s.cfg.Policy.DrainRetryTimeout)
