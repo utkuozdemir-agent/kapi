@@ -586,6 +586,10 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
 
             <h3 class="panel-title" style={{ marginBottom: '8px' }}>
               Clients ({selectedUser.clients.length})
+              <InfoTip
+                text="Authenticated API keys or trusted-header identities belonging to this user. Clients marked eligible can trigger Auto-Reserve."
+                label="About user clients"
+              />
             </h3>
             <div class="table-wrap" style={{ marginBottom: '18px' }}>
               <table class="data">
@@ -613,7 +617,13 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
             </div>
 
             <div class="toolbar">
-              <h3 class="panel-title">Model Access</h3>
+              <h3 class="panel-title">
+                Model Access
+                <InfoTip
+                  text="Per-user Allow or Deny overrides for this user. Inherit follows each model's global default."
+                  label="About user model access"
+                />
+              </h3>
               {selectedUser.role === 'member' &&
                 status.user_model_access.some((r) => r.user === selectedUser.id) && (
                   <button

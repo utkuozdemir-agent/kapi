@@ -11,6 +11,17 @@ interface SettingsViewProps {
 export function SettingsView({ status }: SettingsViewProps) {
   const [cfg, setCfg] = useState<ConfigSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [copiedProxy, setCopiedProxy] = useState(false)
+
+  const copyProxyURL = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopiedProxy(true)
+      window.setTimeout(() => setCopiedProxy(false), 1500)
+    } catch {
+      setCopiedProxy(false)
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -48,7 +59,13 @@ export function SettingsView({ status }: SettingsViewProps) {
       <div class="settings-grid">
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Instance &amp; Listeners</h2>
+            <h2 class="panel-title">
+              Instance &amp; Listeners
+              <InfoTip
+                text="Split listener addresses: proxy for API keys, optional trusted proxy for identity headers, and admin for this console and /metrics."
+                label="About listeners"
+              />
+            </h2>
             <div class="row-actions">
               <a class="btn sm" href="/api/v1/openapi.yaml" target="_blank" rel="noopener noreferrer">
                 OpenAPI spec
@@ -72,13 +89,48 @@ export function SettingsView({ status }: SettingsViewProps) {
               <dd class="mono">{cfg.admin_listen}</dd>
               <dt>State file</dt>
               <dd class="mono">{cfg.state_file || 'in-memory'}</dd>
+              {(status.ui?.proxy_url || cfg.ui.proxy_url) && (
+                <>
+                  <dt>Proxy URL</dt>
+                  <dd class="mono">
+                    <span style={{ marginRight: '8px' }}>{status.ui?.proxy_url || cfg.ui.proxy_url}</span>
+                    <button
+                      type="button"
+                      class="btn sm"
+                      onClick={() => void copyProxyURL(status.ui?.proxy_url || cfg.ui.proxy_url || '')}
+                    >
+                      {copiedProxy ? 'Copied' : 'Copy'}
+                    </button>
+                  </dd>
+                </>
+              )}
+              {(status.ui?.dashboard_url || cfg.ui.dashboard_url) && (
+                <>
+                  <dt>Dashboard URL</dt>
+                  <dd class="mono">
+                    <a
+                      href={status.ui?.dashboard_url || cfg.ui.dashboard_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {status.ui?.dashboard_url || cfg.ui.dashboard_url}
+                    </a>
+                  </dd>
+                </>
+              )}
             </dl>
           </div>
         </section>
 
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Upstream</h2>
+            <h2 class="panel-title">
+              Upstream
+              <InfoTip
+                text="Target OpenAI-compatible inference server and transport limits configured for this instance."
+                label="About upstream settings"
+              />
+            </h2>
           </div>
           <div class="panel-body">
             <dl class="dl" style={{ marginBottom: 0 }}>
@@ -158,6 +210,10 @@ export function SettingsView({ status }: SettingsViewProps) {
           <h2 class="panel-title">
             Configured Clients
             <span class="tab-count num">{cfg.clients.length}</span>
+            <InfoTip
+              text="Callers mapped to users. API key secrets are never returned by the Control API."
+              label="About configured clients"
+            />
           </h2>
         </div>
         <div class="table-wrap">

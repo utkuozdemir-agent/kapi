@@ -195,7 +195,15 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                   <th>Model</th>
                   <th>Result</th>
                   <th class="right">Duration</th>
-                  <th class="right">Tokens</th>
+                  <th class="right">
+                    <span class="th-label" style={{ justifyContent: 'flex-end' }}>
+                      Tokens
+                      <InfoTip
+                        text="Total input tokens (cached plus uncached) and output tokens."
+                        label="About token counts"
+                      />
+                    </span>
+                  </th>
                 </tr>
               </thead>
               <tbody>

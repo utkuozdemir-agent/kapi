@@ -294,7 +294,15 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
               <thead>
                 <tr>
                   <th>Model</th>
-                  <th>Kind</th>
+                  <th>
+                    <span class="th-label">
+                      Kind
+                      <InfoTip
+                        text="Workload type of the model (chat, embedding, image, audio, rerank, or decision)."
+                        label="About model kind"
+                      />
+                    </span>
+                  </th>
                   <th>Tags</th>
                   <th>
                     <span class="th-label">

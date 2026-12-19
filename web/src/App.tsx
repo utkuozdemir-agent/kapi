@@ -56,6 +56,7 @@ export function App() {
         userCount={status.users.length}
         modelCount={status.models.length}
         staleCount={status.stale_models.length}
+        dashboardUrl={status.ui?.dashboard_url}
         onNavigate={navigate}
       />
 

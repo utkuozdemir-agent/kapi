@@ -607,8 +607,24 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
                 <th>User</th>
                 <th>Model</th>
                 <th>Endpoint</th>
-                <th>Result</th>
-                <th class="right">Duration</th>
+                <th>
+                  <span class="th-label">
+                    Result
+                    <InfoTip
+                      text="HTTP status returned to the caller, plus policy denial or cancellation reason when applicable."
+                      label="About request result"
+                    />
+                  </span>
+                </th>
+                <th class="right">
+                  <span class="th-label" style={{ justifyContent: 'flex-end' }}>
+                    Duration
+                    <InfoTip
+                      text="Total end-to-end request time. Streaming responses also show time to first token (TTFT)."
+                      label="About request duration"
+                    />
+                  </span>
+                </th>
                 <th class="right">
                   <span class="th-label" style={{ justifyContent: 'flex-end' }}>
                     Tokens
