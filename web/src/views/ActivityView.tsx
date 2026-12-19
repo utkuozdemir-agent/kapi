@@ -399,9 +399,9 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
   const canGoNewer = beforeStack.length > 1
 
   const coverageText = page
-    ? `Showing ${page.events.length} of ${page.matched} matched (${page.total} retained / ${page.capacity} capacity${
-        page.oldest_at ? `, oldest ${formatAge(page.oldest_at, nowMs)}` : ''
-      })`
+    ? `Showing ${page.events.length} of ${page.matched} matched (${page.total} retained${
+        page.capacity > 0 ? ` / ${page.capacity} capacity` : ''
+      }${page.oldest_at ? `, oldest ${formatAge(page.oldest_at, nowMs)}` : ''})`
     : ''
 
   return (

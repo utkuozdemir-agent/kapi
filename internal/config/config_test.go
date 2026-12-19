@@ -660,3 +660,70 @@ clients:
 `))
 	require.Error(t, err)
 }
+
+func TestStorageConfigAndParseDuration(t *testing.T) {
+	base := `
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  a:
+    name: A
+    role: admin
+clients:
+  c:
+    user: a
+    key: k
+`
+	// Default storage is in-memory with 30d retention.
+	defCfg, err := config.LoadBytes([]byte(base))
+	require.NoError(t, err)
+	require.Empty(t, defCfg.Storage.Path)
+	require.Equal(t, 30*24*time.Hour, defCfg.Storage.Retention)
+
+	// Disk path with day suffix retention.
+	cfg, err := config.LoadBytes([]byte(base + `
+storage:
+  path: " /var/lib/kapi/events.db "
+  retention: 14d12h
+`))
+	require.NoError(t, err)
+	require.Equal(t, "/var/lib/kapi/events.db", cfg.Storage.Path)
+	require.Equal(t, 14*24*time.Hour+12*time.Hour, cfg.Storage.Retention)
+
+	// Standard Go duration and 0 (no pruning).
+	cfgHours, err := config.LoadBytes([]byte(base + "storage:\n  retention: 720h\n"))
+	require.NoError(t, err)
+	require.Equal(t, 30*24*time.Hour, cfgHours.Storage.Retention)
+
+	cfgZero, err := config.LoadBytes([]byte(base + "storage:\n  retention: 0s\n"))
+	require.NoError(t, err)
+	require.Zero(t, cfgZero.Storage.Retention)
+
+	// Negative retention rejected.
+	_, err = config.LoadBytes([]byte(base + "storage:\n  retention: -1d\n"))
+	require.Error(t, err)
+
+	// Path colliding with state_file rejected.
+	_, err = config.LoadBytes([]byte(base + `
+state_file: /var/lib/kapi/state.yaml
+storage:
+  path: /var/lib/kapi/./state.yaml
+`))
+	require.Error(t, err)
+
+	// Invalid duration strings rejected.
+	for _, bad := range []string{"", "d", "-d", "1.5d", "1d-2h", "9999999999d", "abc"} {
+		_, err = config.ParseDuration(bad)
+		require.Error(t, err, "expected error for %q", bad)
+	}
+}
+
+func FuzzParseDuration(f *testing.F) {
+	for _, seed := range []string{"", "0s", "10m", "720h", "30d", "1d12h", "-1d", "99999999999d", "1.5d", "abc"} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(_ *testing.T, raw string) {
+		_, _ = config.ParseDuration(raw)
+	})
+}

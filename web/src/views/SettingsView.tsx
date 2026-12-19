@@ -90,6 +90,10 @@ export function SettingsView({ status }: SettingsViewProps) {
               <dd class="mono">{cfg.admin_listen}</dd>
               <dt>State file</dt>
               <dd class="mono">{cfg.state_file || 'in-memory'}</dd>
+              <dt>Event storage</dt>
+              <dd class="mono">{cfg.storage?.path || 'in-memory (:memory:)'}</dd>
+              <dt>Event retention</dt>
+              <dd class="mono">{cfg.storage?.retention || 'none'}</dd>
               {(status.ui?.proxy_url || cfg.ui.proxy_url) && (
                 <>
                   <dt>Proxy URL</dt>

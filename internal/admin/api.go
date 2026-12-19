@@ -264,6 +264,19 @@ func optional[T comparable](v T) *T {
 	return &v
 }
 
+func formatRetention(d time.Duration) string {
+	if d <= 0 {
+		return "disabled"
+	}
+
+	const day = 24 * time.Hour
+	if d%day == 0 {
+		return fmt.Sprintf("%dd", d/day)
+	}
+
+	return d.String()
+}
+
 // controlAPI implements the generated api.StrictServerInterface on top of the policy engine.
 type controlAPI struct {
 	s *Server
@@ -1036,7 +1049,11 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 		TrustedHeader:      optional(cfg.TrustedHeader),
 		AdminListen:        cfg.AdminListen,
 		StateFile:          cfg.StateFile,
-		Upstreams:          apiUpstreams,
+		Storage: &api.ConfigStorage{
+			Path:      optional(cfg.Storage.Path),
+			Retention: formatRetention(cfg.Storage.Retention),
+		},
+		Upstreams: apiUpstreams,
 		Upstream: api.ConfigUpstream{
 			Name:                  optional(cfg.Upstream.Name),
 			Type:                  optional(cfg.Upstream.Type),

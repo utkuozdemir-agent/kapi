@@ -66,6 +66,19 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 	require.Equal(t, 1, names["kapi_stream_output_tokens_total"])
 	require.Equal(t, 1, names["kapi_decode_seconds_total"])
 
+	col.RecordStorageError("write")
+	mfs, err = reg.Gather()
+	require.NoError(t, err)
+	var foundStorageErr bool
+	for _, mf := range mfs {
+		if mf.GetName() == "kapi_storage_errors_total" {
+			require.Len(t, mf.GetMetric(), 1)
+			require.InDelta(t, 1.0, mf.GetMetric()[0].GetCounter().GetValue(), 0.001)
+			foundStorageErr = true
+		}
+	}
+	require.True(t, foundStorageErr)
+
 	for _, mf := range mfs {
 		if mf.GetName() == "kapi_max_concurrent_requests" {
 			require.InDelta(t, 8.0, mf.GetMetric()[0].GetGauge().GetValue(), 0.001)

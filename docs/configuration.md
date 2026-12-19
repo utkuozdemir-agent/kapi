@@ -23,7 +23,7 @@ Maps merge across layers, so one file can declare `clients.bob_default.user` and
 
 An unknown key stops startup with an error such as `'upstream' has invalid keys: retry_on_staus`, so a typo never goes unnoticed.
 
-Durations are Go duration strings, for example `90s`, `10m` or `1h30m`.
+Durations are Go duration strings, for example `90s`, `10m` or `1h30m`. Optional day suffixes such as `30d` or `1d12h` are also accepted.
 
 ### Environment variables
 
@@ -63,6 +63,17 @@ The variables Kubernetes injects for a Service named `kapi` or `kapi-*` (such as
 
 The three addresses must differ.
 
+## `storage`
+
+Embedded pure-Go SQLite storage for normalized request events (metadata, timings, tokens, and denial reasons, never prompts, responses, or raw API keys). Policy state always stays separate in `state_file`, so a missing or damaged history database never stops inference or drops policy rules.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | empty (`:memory:`) | Optional filesystem path for persistent request history in WAL mode, for example `/var/lib/kapi/events.db`. Empty or `:memory:` keeps events in memory only. Must differ from `state_file`. |
+| `retention` | `30d` | How long request events are kept before periodic background pruning deletes older rows. Set to `0s` to disable time-based pruning. Accepts Go durations and day suffixes (`7d`, `30d`, `720h`). |
+
+When `storage.path` is set, writes are batched asynchronously off the inference path and WAL is checkpointed cleanly on `SIGTERM` / `SIGINT`. External backup tools such as [Litestream](https://litestream.io/) can replicate the SQLite file as a sidecar without any backup code inside `kapi`.
+
 ## `upstream`
 
 The OpenAI-compatible server `kapi` proxies to.
@@ -95,7 +106,7 @@ Optional map of additional upstreams sharing the same hardware, reservations, pa
 | `drain_retry_timeout` | `60s` | Longest wait for other users' requests to finish before the retry described under `upstream.retry_on_status`. |
 | `member_auto_reserve_max_duration` | `1h` | Longest a `member` can hold the server through Auto-Reserve in one stretch, `0` for no limit. Admins are exempt. |
 | `member_auto_reserve_reacquire_cooldown` | `15m` | After a `member`'s Auto-Reserve hits `member_auto_reserve_max_duration`, how long before that member can start a new one, `0` for no wait. |
-| `activity_buffer_size` | `100` | How many recent requests the control UI's activity list keeps in memory, up to `10000`. `0` means the default. |
+| `activity_buffer_size` | `100` | Maximum recent requests kept when `storage.path` is empty (in-memory mode), up to `10000`. `0` means the default. Disk-backed deployments use `storage.retention` instead. |
 
 ## `users`
 

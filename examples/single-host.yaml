@@ -15,6 +15,10 @@ proxy_listen: ":8080"
 admin_listen: "127.0.0.1:9090" # the control UI and API have no login, keep them local
 state_file: /var/lib/kapi/state.yaml
 
+storage:
+  path: /var/lib/kapi/events.db # omit or set to :memory: for stateless in-memory history
+  retention: 30d
+
 upstream:
   name: Workstation
   type: ollama

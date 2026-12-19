@@ -879,7 +879,7 @@ components:
           description: Events matching the active filters before cursor and limit.
         capacity:
           type: integer
-          description: Maximum number of events retained in memory.
+          description: Maximum number of events retained in memory (0 when disk-backed and retention-bounded).
         oldest_at:
           type: string
           format: date-time
@@ -957,6 +957,8 @@ components:
           type: string
         state_file:
           type: string
+        storage:
+          $ref: "#/components/schemas/ConfigStorage"
         upstream:
           $ref: "#/components/schemas/ConfigUpstream"
         upstreams:
@@ -975,6 +977,14 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ConfigClient"
+    ConfigStorage:
+      type: object
+      required: [retention]
+      properties:
+        path:
+          type: string
+        retention:
+          type: string
     ConfigUpstream:
       type: object
       required: [url, has_api_key, inject_stream_usage, header_timeout, stream_write_timeout, max_body_bytes, max_concurrent_requests]

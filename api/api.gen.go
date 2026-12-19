@@ -292,7 +292,7 @@ type ActivityEventListener string
 
 // ActivityPage defines model for ActivityPage.
 type ActivityPage struct {
-	// Capacity Maximum number of events retained in memory.
+	// Capacity Maximum number of events retained in memory (0 when disk-backed and retention-bounded).
 	Capacity int `json:"capacity"`
 
 	// Denied Denied events retained.
@@ -353,6 +353,12 @@ type ConfigPolicy struct {
 	MemberAutoReserveReacquireCooldown string `json:"member_auto_reserve_reacquire_cooldown"`
 }
 
+// ConfigStorage defines model for ConfigStorage.
+type ConfigStorage struct {
+	Path      *string `json:"path,omitempty"`
+	Retention string  `json:"retention"`
+}
+
 // ConfigSummary defines model for ConfigSummary.
 type ConfigSummary struct {
 	AdminListen        string            `json:"admin_listen"`
@@ -360,6 +366,7 @@ type ConfigSummary struct {
 	Policy             ConfigPolicy      `json:"policy"`
 	ProxyListen        string            `json:"proxy_listen"`
 	StateFile          string            `json:"state_file"`
+	Storage            *ConfigStorage    `json:"storage,omitempty"`
 	TrustedHeader      *string           `json:"trusted_header,omitempty"`
 	TrustedProxyListen *string           `json:"trusted_proxy_listen,omitempty"`
 	Ui                 ConfigUI          `json:"ui"`

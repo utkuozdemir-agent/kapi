@@ -528,7 +528,7 @@ export interface components {
             denied: number;
             /** @description Events matching the active filters before cursor and limit. */
             matched: number;
-            /** @description Maximum number of events retained in memory. */
+            /** @description Maximum number of events retained in memory (0 when disk-backed and retention-bounded). */
             capacity: number;
             /** Format: date-time */
             oldest_at?: string;
@@ -573,12 +573,17 @@ export interface components {
             trusted_header?: string;
             admin_listen: string;
             state_file: string;
+            storage?: components["schemas"]["ConfigStorage"];
             upstream: components["schemas"]["ConfigUpstream"];
             upstreams?: components["schemas"]["ConfigUpstream"][];
             policy: components["schemas"]["ConfigPolicy"];
             ui: components["schemas"]["ConfigUI"];
             users: components["schemas"]["ConfigUser"][];
             clients: components["schemas"]["ConfigClient"][];
+        };
+        ConfigStorage: {
+            path?: string;
+            retention: string;
         };
         ConfigUpstream: {
             name?: string;

@@ -1,17 +1,33 @@
 package activity
 
 import (
-	"slices"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	_ "modernc.org/sqlite" // register pure-Go sqlite driver
 
 	"github.com/utkuozdemir/kapi/internal/usage"
 )
 
 const (
-	defaultCapacity   = 100
-	defaultQueryLimit = 50
-	maxQueryLimit     = 500
+	defaultCapacity      = 100
+	defaultQueryLimit    = 50
+	maxQueryLimit        = 500
+	defaultWriteBufSize  = 1024
+	defaultBatchSize     = 64
+	defaultFlushInterval = 100 * time.Millisecond
+	defaultPruneInterval = 10 * time.Minute
+	flushWaitTimeout     = 2 * time.Second
+	latestSchemaVersion  = 1
 )
 
 // Listener identifies which proxy listener received an inference request.
@@ -127,65 +143,571 @@ type Record struct {
 	OutputTokens    int64
 }
 
-// Store keeps a bounded in-memory ring buffer of recent request records outside policy.Engine.
-type Store struct {
-	mu     sync.RWMutex
-	buf    []Record
-	head   int
-	count  int
-	nextID uint64
-	now    func() time.Time
+// Options configures an embedded SQLite activity Store.
+type Options struct {
+	Path          string
+	Capacity      int
+	Retention     time.Duration
+	Now           func() time.Time
+	Logger        *slog.Logger
+	OnError       func(op string)
+	FlushInterval time.Duration
+	PruneInterval time.Duration
 }
 
-// NewStore creates a bounded in-memory Store with the given capacity.
-func NewStore(capacity int, now func() time.Time) *Store {
-	if capacity <= 0 {
-		capacity = defaultCapacity
-	}
+// Store persists request events in embedded pure-Go SQLite outside policy.Engine.
+// Writes are batched asynchronously off the inference path so storage errors never block requests.
+type Store struct {
+	db            *sql.DB
+	isDisk        bool
+	capacity      int
+	retention     time.Duration
+	now           func() time.Time
+	logger        *slog.Logger
+	onError       func(op string)
+	flushInterval time.Duration
+	pruneInterval time.Duration
 
+	nextID atomic.Uint64
+
+	writeCh   chan Record
+	flushCh   chan chan struct{}
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	closeMu   sync.RWMutex
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// Open creates or opens an embedded SQLite request-event Store.
+// An empty Path or ":memory:" uses an in-memory database.
+func Open(opts Options) (*Store, error) {
+	now := opts.Now
 	if now == nil {
 		now = time.Now
 	}
 
-	return &Store{
-		buf: make([]Record, capacity),
-		now: now,
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
 	}
+
+	flushInterval := opts.FlushInterval
+	if flushInterval <= 0 {
+		flushInterval = defaultFlushInterval
+	}
+
+	pruneInterval := opts.PruneInterval
+	if pruneInterval <= 0 {
+		pruneInterval = defaultPruneInterval
+	}
+
+	rawPath := strings.TrimSpace(opts.Path)
+	isDisk := rawPath != "" && rawPath != ":memory:"
+	dsn := ":memory:"
+	capacity := opts.Capacity
+
+	if isDisk {
+		dir := filepath.Dir(rawPath)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				return nil, fmt.Errorf("create storage directory %q: %w", dir, err)
+			}
+		}
+		dsn = rawPath
+	} else if capacity <= 0 {
+		capacity = defaultCapacity
+	}
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite database: %w", err)
+	}
+
+	// One connection guarantees :memory: shares a single DB and avoids writer lock contention.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	ctx := context.Background()
+	if err = configurePragmas(ctx, db, isDisk); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	if err = migrate(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	var maxID uint64
+	if err = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM request_events`).Scan(&maxID); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("seed next event id: %w", err)
+	}
+
+	s := &Store{
+		db:            db,
+		isDisk:        isDisk,
+		capacity:      capacity,
+		retention:     opts.Retention,
+		now:           now,
+		logger:        logger,
+		onError:       opts.OnError,
+		flushInterval: flushInterval,
+		pruneInterval: pruneInterval,
+		writeCh:       make(chan Record, defaultWriteBufSize),
+		flushCh:       make(chan chan struct{}, 4),
+		stopCh:        make(chan struct{}),
+		doneCh:        make(chan struct{}),
+	}
+	s.nextID.Store(maxID)
+
+	if s.retention > 0 {
+		if _, pruneErr := s.pruneDB(ctx); pruneErr != nil {
+			s.reportError("prune", pruneErr)
+		}
+	}
+
+	go s.runWriter()
+
+	return s, nil
 }
 
-// Record assigns a monotonically increasing ID and timestamp (when unset) and stores rec.
-func (s *Store) Record(rec Record) Record {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.nextID++
-	rec.ID = s.nextID
-
-	if rec.At.IsZero() {
-		rec.At = s.now()
+// NewStore creates an in-memory SQLite Store with the given row capacity.
+func NewStore(capacity int, now func() time.Time) *Store {
+	s, err := Open(Options{
+		Capacity: capacity,
+		Now:      now,
+	})
+	if err != nil {
+		panic(fmt.Sprintf("open in-memory activity store: %v", err))
 	}
 
-	if s.count < len(s.buf) {
-		idx := (s.head + s.count) % len(s.buf)
-		s.buf[idx] = rec
-		s.count++
+	return s
+}
+
+func configurePragmas(ctx context.Context, db *sql.DB, isDisk bool) error {
+	pragmas := []string{
+		`PRAGMA busy_timeout = 5000`,
+		`PRAGMA foreign_keys = ON`,
+	}
+	if isDisk {
+		pragmas = append(pragmas,
+			`PRAGMA journal_mode = WAL`,
+			`PRAGMA synchronous = NORMAL`,
+		)
+	}
+
+	for _, stmt := range pragmas {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("apply %s: %w", stmt, err)
+		}
+	}
+
+	return nil
+}
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+
+	if version > latestSchemaVersion {
+		return fmt.Errorf("database schema version %d is newer than supported version %d", version, latestSchemaVersion)
+	}
+
+	if version < 1 {
+		if err := applyMigrationV1(ctx, db); err != nil {
+			return fmt.Errorf("apply migration v1: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func applyMigrationV1(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS request_events (
+			id INTEGER PRIMARY KEY,
+			at_unix_ns INTEGER NOT NULL,
+			upstream TEXT NOT NULL DEFAULT 'default',
+			listener TEXT NOT NULL DEFAULT '',
+			user_id TEXT NOT NULL DEFAULT '',
+			user_name TEXT NOT NULL DEFAULT '',
+			client_id TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			endpoint TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT 'chat',
+			stream INTEGER NOT NULL DEFAULT 0,
+			status INTEGER NOT NULL DEFAULT 0,
+			denied INTEGER NOT NULL DEFAULT 0,
+			reason TEXT NOT NULL DEFAULT '',
+			duration_ns INTEGER NOT NULL DEFAULT 0,
+			ttft_ns INTEGER NOT NULL DEFAULT 0,
+			decode_seconds REAL NOT NULL DEFAULT 0,
+			has_usage INTEGER NOT NULL DEFAULT 0,
+			input_tokens INTEGER NOT NULL DEFAULT 0,
+			cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+			output_tokens INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_request_events_at ON request_events (at_unix_ns)`,
+		`CREATE INDEX IF NOT EXISTS idx_request_events_user_at ON request_events (user_id, at_unix_ns)`,
+		`CREATE INDEX IF NOT EXISTS idx_request_events_model_at ON request_events (model, at_unix_ns)`,
+		`PRAGMA user_version = 1`,
+	}
+	for _, stmt := range stmts {
+		if _, err = tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// Record assigns a monotonically increasing ID and timestamp (when unset) and enqueues rec
+// for asynchronous batched persistence. It never blocks on storage I/O.
+func (s *Store) Record(rec Record) Record {
+	rec.ID = s.nextID.Add(1)
+	if rec.At.IsZero() {
+		rec.At = s.now().UTC()
 	} else {
-		s.buf[s.head] = rec
-		s.head = (s.head + 1) % len(s.buf)
+		rec.At = rec.At.UTC()
+	}
+
+	if rec.Upstream == "" {
+		rec.Upstream = "default"
+	}
+
+	if rec.Kind == "" {
+		rec.Kind = KindChat
+	}
+
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+
+	if s.closed {
+		s.reportError("enqueue", errors.New("activity store is closed"))
+		return rec
+	}
+
+	select {
+	case s.writeCh <- rec:
+	default:
+		s.reportError("enqueue", errors.New("activity write queue full"))
 	}
 
 	return rec
 }
 
+// Flush waits until all previously enqueued records have been committed to SQLite.
+func (s *Store) Flush() {
+	s.closeMu.RLock()
+	if s.closed {
+		s.closeMu.RUnlock()
+		return
+	}
+
+	done := make(chan struct{})
+	select {
+	case s.flushCh <- done:
+		s.closeMu.RUnlock()
+	case <-s.doneCh:
+		s.closeMu.RUnlock()
+		return
+	}
+
+	timer := time.NewTimer(flushWaitTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+	case <-s.doneCh:
+	case <-timer.C:
+		s.reportError("flush", errors.New("timed out waiting for writer flush"))
+	}
+}
+
+// Close flushes queued writes, checkpoints WAL on disk databases, and closes SQLite.
+func (s *Store) Close() error {
+	s.closeOnce.Do(func() {
+		s.closeMu.Lock()
+		s.closed = true
+		close(s.stopCh)
+		s.closeMu.Unlock()
+
+		<-s.doneCh
+
+		ctx := context.Background()
+		if s.isDisk {
+			if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+				s.logger.Warn("sqlite wal checkpoint failed on close", "error", err)
+			}
+		}
+
+		s.closeErr = s.db.Close()
+	})
+
+	return s.closeErr
+}
+
+// Prune deletes events older than Retention when Retention > 0.
+func (s *Store) Prune() (int64, error) {
+	if s.retention <= 0 {
+		return 0, nil
+	}
+
+	s.Flush()
+
+	return s.pruneDB(context.Background())
+}
+
+func (s *Store) pruneDB(ctx context.Context) (int64, error) {
+	cutoff := s.now().UTC().Add(-s.retention).UnixNano()
+	res, err := s.db.ExecContext(ctx, `DELETE FROM request_events WHERE at_unix_ns < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+func (s *Store) commitBatch(batch []Record) []Record {
+	if len(batch) == 0 {
+		return batch
+	}
+
+	if err := s.writeBatch(context.Background(), batch); err != nil {
+		s.reportError("write", err)
+	}
+
+	clear(batch)
+
+	return batch[:0]
+}
+
+func (s *Store) drainPending(batch []Record) []Record {
+	for {
+		select {
+		case rec := <-s.writeCh:
+			batch = append(batch, rec)
+			if len(batch) >= defaultBatchSize {
+				batch = s.commitBatch(batch)
+			}
+		default:
+			return s.commitBatch(batch)
+		}
+	}
+}
+
+func (s *Store) runWriter() {
+	defer close(s.doneCh)
+
+	flushTicker := time.NewTicker(s.flushInterval)
+	defer flushTicker.Stop()
+
+	pruneTicker := time.NewTicker(s.pruneInterval)
+	defer pruneTicker.Stop()
+
+	batch := make([]Record, 0, defaultBatchSize)
+
+	for {
+		select {
+		case rec := <-s.writeCh:
+			batch = append(batch, rec)
+			if len(batch) >= defaultBatchSize {
+				batch = s.commitBatch(batch)
+			}
+		case done := <-s.flushCh:
+			batch = s.drainPending(batch)
+			close(done)
+		case <-flushTicker.C:
+			batch = s.commitBatch(batch)
+		case <-pruneTicker.C:
+			if s.retention > 0 {
+				if _, err := s.pruneDB(context.Background()); err != nil {
+					s.reportError("prune", err)
+				}
+			}
+		case <-s.stopCh:
+			_ = s.drainPending(batch)
+			s.closeWaiters()
+			return
+		}
+	}
+}
+
+func (s *Store) closeWaiters() {
+	for {
+		select {
+		case done := <-s.flushCh:
+			close(done)
+		default:
+			return
+		}
+	}
+}
+
+const insertEventSQL = `INSERT INTO request_events (
+	id, at_unix_ns, upstream, listener, user_id, user_name, client_id, model,
+	endpoint, kind, stream, status, denied, reason, duration_ns, ttft_ns,
+	decode_seconds, has_usage, input_tokens, cache_read_tokens, output_tokens
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+func (s *Store) writeBatch(ctx context.Context, batch []Record) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, insertEventSQL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	for _, rec := range batch {
+		_, err = stmt.ExecContext(ctx,
+			rec.ID,
+			rec.At.UTC().UnixNano(),
+			rec.Upstream,
+			string(rec.Listener),
+			rec.UserID,
+			rec.UserName,
+			rec.ClientID,
+			rec.Model,
+			rec.Endpoint,
+			string(rec.Kind),
+			boolToInt(rec.Stream),
+			rec.Status,
+			boolToInt(rec.Denied),
+			rec.Reason,
+			rec.Duration.Nanoseconds(),
+			rec.TTFT.Nanoseconds(),
+			rec.DecodeSeconds,
+			boolToInt(rec.HasUsage),
+			rec.InputTokens,
+			rec.CacheReadTokens,
+			rec.OutputTokens,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	if s.capacity > 0 {
+		_, err = tx.ExecContext(
+			ctx,
+			`DELETE FROM request_events WHERE id <= (SELECT id FROM request_events ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+			s.capacity,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func (s *Store) reportError(op string, err error) {
+	s.logger.Warn("activity storage error", "op", op, "error", err)
+	if s.onError != nil {
+		s.onError(op)
+	}
+}
+
+const selectColumns = `id, at_unix_ns, upstream, listener, user_id, user_name, client_id, model,
+	endpoint, kind, stream, status, denied, reason, duration_ns, ttft_ns,
+	decode_seconds, has_usage, input_tokens, cache_read_tokens, output_tokens`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanRecord(rs rowScanner) (Record, error) {
+	var (
+		rec        Record
+		atNs       int64
+		listener   string
+		kind       string
+		streamInt  int
+		deniedInt  int
+		durNs      int64
+		ttftNs     int64
+		hasUsageIn int
+	)
+
+	err := rs.Scan(
+		&rec.ID,
+		&atNs,
+		&rec.Upstream,
+		&listener,
+		&rec.UserID,
+		&rec.UserName,
+		&rec.ClientID,
+		&rec.Model,
+		&rec.Endpoint,
+		&kind,
+		&streamInt,
+		&rec.Status,
+		&deniedInt,
+		&rec.Reason,
+		&durNs,
+		&ttftNs,
+		&rec.DecodeSeconds,
+		&hasUsageIn,
+		&rec.InputTokens,
+		&rec.CacheReadTokens,
+		&rec.OutputTokens,
+	)
+	if err != nil {
+		return Record{}, err
+	}
+
+	rec.At = time.Unix(0, atNs).UTC()
+	rec.Listener = Listener(listener)
+	rec.Kind = Kind(kind)
+	rec.Stream = streamInt != 0
+	rec.Denied = deniedInt != 0
+	rec.Duration = time.Duration(durNs)
+	rec.TTFT = time.Duration(ttftNs)
+	rec.HasUsage = hasUsageIn != 0
+
+	return rec, nil
+}
+
 // Recent returns all retained records ordered newest first.
 func (s *Store) Recent() []Record {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.Flush()
 
-	out := make([]Record, s.count)
-	for i := range s.count {
-		idx := (s.head + s.count - 1 - i) % len(s.buf)
-		out[i] = s.buf[idx]
+	ctx := context.Background()
+	rows, err := s.db.QueryContext(ctx, `SELECT `+selectColumns+` FROM request_events ORDER BY id DESC`)
+	if err != nil {
+		s.reportError("query", err)
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Record
+	for rows.Next() {
+		rec, scanErr := scanRecord(rows)
+		if scanErr != nil {
+			s.reportError("query", scanErr)
+			return out
+		}
+		out = append(out, rec)
+	}
+
+	if err = rows.Err(); err != nil {
+		s.reportError("query", err)
 	}
 
 	return out
@@ -197,30 +719,38 @@ func (s *Store) Get(id uint64) (Record, bool) {
 		return Record{}, false
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.Flush()
 
-	for i := range s.count {
-		idx := (s.head + i) % len(s.buf)
-		if s.buf[idx].ID == id {
-			return s.buf[idx], true
+	ctx := context.Background()
+	row := s.db.QueryRowContext(ctx, `SELECT `+selectColumns+` FROM request_events WHERE id = ?`, id)
+	rec, err := scanRecord(row)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			s.reportError("query", err)
 		}
+		return Record{}, false
 	}
 
-	return Record{}, false
+	return rec, true
 }
 
 // Count returns the number of retained records.
 func (s *Store) Count() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.Flush()
 
-	return s.count
+	var count int
+	err := s.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM request_events`).Scan(&count)
+	if err != nil {
+		s.reportError("query", err)
+		return 0
+	}
+
+	return count
 }
 
-// Capacity returns the maximum number of retained records.
+// Capacity returns the maximum number of retained records (0 when unbounded by row count).
 func (s *Store) Capacity() int {
-	return len(s.buf)
+	return s.capacity
 }
 
 // Query filters, sorts, and cursor-paginates retained records.
@@ -232,41 +762,42 @@ func (s *Store) Query(q Query) Page {
 
 	limit = min(limit, maxQueryLimit)
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.Flush()
 
+	ctx := context.Background()
 	page := Page{
-		Capacity: len(s.buf),
+		Capacity: s.capacity,
 		Events:   []Record{},
 	}
-	if s.count > 0 {
-		page.OldestAt = s.buf[s.head].At
+
+	var (
+		total    int
+		denied   int
+		oldestNs sql.NullInt64
+	)
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*), COALESCE(SUM(denied), 0), MIN(at_unix_ns) FROM request_events`,
+	).Scan(&total, &denied, &oldestNs)
+	if err != nil {
+		s.reportError("query", err)
+		return page
 	}
 
-	matched := make([]Record, 0, s.count)
-	for i := range s.count {
-		rec := s.buf[(s.head+i)%len(s.buf)]
-		if rec.Denied {
-			page.Denied++
-		}
+	page.Total = total
+	page.Denied = denied
+	if oldestNs.Valid {
+		page.OldestAt = time.Unix(0, oldestNs.Int64).UTC()
+	}
 
-		page.Total++
-
-		if !matchesQuery(rec, q) {
-			continue
-		}
-
-		page.Matched++
-
-		if q.Before > 0 && rec.ID >= q.Before {
-			continue
-		}
-
-		if q.After > 0 && rec.ID <= q.After {
-			continue
-		}
-
-		matched = append(matched, rec)
+	whereClause, args := buildWhere(q, false)
+	if err = s.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM request_events`+whereClause,
+		args...,
+	).Scan(&page.Matched); err != nil {
+		s.reportError("query", err)
+		return page
 	}
 
 	sortOrder := q.Sort
@@ -274,93 +805,138 @@ func (s *Store) Query(q Query) Page {
 		sortOrder = SortNewest
 	}
 
-	slices.SortFunc(matched, func(a, b Record) int {
-		switch sortOrder {
-		case SortOldest:
-			return cmpUint64(a.ID, b.ID)
-		case SortDurationDesc:
-			if a.Duration != b.Duration {
-				if a.Duration > b.Duration {
-					return -1
-				}
+	pageWhere, pageArgs := buildWhere(q, true)
+	orderClause := orderByFor(sortOrder)
+	pageArgs = append(pageArgs, limit+1)
 
-				return 1
-			}
+	//nolint:gosec // predicates and order clauses are constant strings, all values are bound parameters
+	query := `SELECT ` + selectColumns + ` FROM request_events` + pageWhere + orderClause + ` LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, query, pageArgs...)
+	if err != nil {
+		s.reportError("query", err)
+		return page
+	}
+	defer func() { _ = rows.Close() }()
 
-			return cmpUint64(b.ID, a.ID)
-		case SortNewest:
-			return cmpUint64(b.ID, a.ID)
-		default:
-			return cmpUint64(b.ID, a.ID)
+	results := make([]Record, 0, limit+1)
+	for rows.Next() {
+		rec, scanErr := scanRecord(rows)
+		if scanErr != nil {
+			s.reportError("query", scanErr)
+			return page
 		}
-	})
+		results = append(results, rec)
+	}
 
-	if len(matched) > limit {
-		page.Events = matched[:limit]
+	if err = rows.Err(); err != nil {
+		s.reportError("query", err)
+		return page
+	}
+
+	if len(results) > limit {
+		page.Events = results[:limit]
 		if sortOrder == SortNewest {
 			page.NextBefore = page.Events[len(page.Events)-1].ID
 		}
-	} else if len(matched) > 0 {
-		page.Events = matched
+	} else if len(results) > 0 {
+		page.Events = results
 	}
 
 	return page
 }
 
-func matchesQuery(rec Record, q Query) bool {
-	if q.User != "" && rec.UserID != q.User {
-		return false
+func buildWhere(q Query, includeCursors bool) (string, []any) {
+	var (
+		clauses []string
+		args    []any
+	)
+
+	if q.User != "" {
+		clauses = append(clauses, "user_id = ?")
+		args = append(args, q.User)
 	}
 
-	if q.Client != "" && rec.ClientID != q.Client {
-		return false
+	if q.Client != "" {
+		clauses = append(clauses, "client_id = ?")
+		args = append(args, q.Client)
 	}
 
-	if q.Model != "" && rec.Model != q.Model {
-		return false
+	if q.Model != "" {
+		clauses = append(clauses, "model = ?")
+		args = append(args, q.Model)
 	}
 
-	if q.Kind != "" && rec.Kind != q.Kind {
-		return false
+	if q.Kind != "" {
+		clauses = append(clauses, "kind = ?")
+		args = append(args, string(q.Kind))
 	}
 
-	if q.Endpoint != "" && rec.Endpoint != q.Endpoint {
-		return false
+	if q.Endpoint != "" {
+		clauses = append(clauses, "endpoint = ?")
+		args = append(args, q.Endpoint)
 	}
 
-	if q.Reason != "" && rec.Reason != q.Reason {
-		return false
+	if q.Reason != "" {
+		clauses = append(clauses, "reason = ?")
+		args = append(args, q.Reason)
 	}
 
-	if !q.Since.IsZero() && rec.At.Before(q.Since) {
-		return false
+	if !q.Since.IsZero() {
+		clauses = append(clauses, "at_unix_ns >= ?")
+		args = append(args, q.Since.UTC().UnixNano())
 	}
 
-	if !q.Until.IsZero() && rec.At.After(q.Until) {
-		return false
+	if !q.Until.IsZero() {
+		clauses = append(clauses, "at_unix_ns <= ?")
+		args = append(args, q.Until.UTC().UnixNano())
 	}
 
 	switch q.Result {
-	case "", ResultAll:
-		return true
 	case ResultOK:
-		return !rec.Denied && rec.Status >= 200 && rec.Status < 400
+		clauses = append(clauses, "denied = 0 AND status >= 200 AND status < 400")
 	case ResultDenied:
-		return rec.Denied
+		clauses = append(clauses, "denied = 1")
 	case ResultError:
-		return !rec.Denied && (rec.Status < 200 || rec.Status >= 400)
+		clauses = append(clauses, "denied = 0 AND (status < 200 OR status >= 400)")
+	case "", ResultAll:
+	}
+
+	if includeCursors {
+		if q.Before > 0 {
+			clauses = append(clauses, "id < ?")
+			args = append(args, q.Before)
+		}
+
+		if q.After > 0 {
+			clauses = append(clauses, "id > ?")
+			args = append(args, q.After)
+		}
+	}
+
+	if len(clauses) == 0 {
+		return "", nil
+	}
+
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func orderByFor(sort SortOrder) string {
+	switch sort {
+	case SortOldest:
+		return " ORDER BY id ASC"
+	case SortDurationDesc:
+		return " ORDER BY duration_ns DESC, id DESC"
+	case SortNewest:
+		return " ORDER BY id DESC"
 	default:
-		return true
+		return " ORDER BY id DESC"
 	}
 }
 
-func cmpUint64(a, b uint64) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
+func boolToInt(b bool) int {
+	if b {
 		return 1
-	default:
-		return 0
 	}
+
+	return 0
 }

@@ -81,10 +81,36 @@ func run() error {
 		return err
 	}
 
-	actStore := activity.NewStore(cfg.Policy.ActivityBufferSize, time.Now)
-
 	reg := prometheus.NewRegistry()
 	col := metrics.New(engine, reg)
+
+	actCap := cfg.Policy.ActivityBufferSize
+	if cfg.Storage.Path != "" && cfg.Storage.Path != ":memory:" {
+		actCap = 0
+	}
+
+	actStore, openErr := activity.Open(activity.Options{
+		Path:      cfg.Storage.Path,
+		Capacity:  actCap,
+		Retention: cfg.Storage.Retention,
+		Now:       time.Now,
+		Logger:    logger,
+		OnError:   col.RecordStorageError,
+	})
+	if openErr != nil {
+		logger.Error(
+			"failed to open activity database, falling back to in-memory store",
+			"path", cfg.Storage.Path,
+			"error", openErr,
+		)
+		col.RecordStorageError("open")
+		actStore = activity.NewStore(cfg.Policy.ActivityBufferSize, time.Now)
+	}
+	defer func() {
+		if closeErr := actStore.Close(); closeErr != nil {
+			logger.Warn("activity store close failed", "error", closeErr)
+		}
+	}()
 
 	proxySrv, err := proxy.New(cfg, engine, col, actStore, logger)
 	if err != nil {

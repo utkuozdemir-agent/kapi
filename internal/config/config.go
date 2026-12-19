@@ -3,10 +3,13 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +34,7 @@ const (
 	defaultMemberAutoReserveReacquire = 15 * time.Minute
 	defaultActivityBufferSize         = 100
 	maxActivityBufferSize             = 10000
+	defaultStorageRetention           = 30 * 24 * time.Hour
 )
 
 // Role defines a User's permission level.
@@ -58,6 +62,7 @@ type Config struct {
 	TrustedHeader      string                    `koanf:"trusted_header"`
 	AdminListen        string                    `koanf:"admin_listen"`
 	StateFile          string                    `koanf:"state_file"`
+	Storage            StorageConfig             `koanf:"storage"`
 	Upstream           UpstreamConfig            `koanf:"upstream"`
 	Upstreams          map[string]UpstreamConfig `koanf:"upstreams"`
 	Policy             PolicyConfig              `koanf:"policy"`
@@ -144,6 +149,80 @@ type UpstreamConfig struct {
 	MaxConcurrentRequests int           `koanf:"max_concurrent_requests"`
 }
 
+// StorageConfig configures embedded SQLite storage for request events.
+// Policy state remains in state_file so it is unaffected if the history database is missing or damaged.
+type StorageConfig struct {
+	Path      string        `koanf:"path"`
+	Retention time.Duration `koanf:"retention"`
+}
+
+// ParseDuration parses a Go duration string with optional day suffixes (for example "30d" or "1d12h").
+func ParseDuration(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, errors.New("duration must not be empty")
+	}
+
+	numPart, rest, hasDays := strings.Cut(s, "d")
+	if !hasDays {
+		return time.ParseDuration(s)
+	}
+
+	sign := int64(1)
+	if strings.HasPrefix(numPart, "-") {
+		sign = -1
+		numPart = numPart[1:]
+	} else if strings.HasPrefix(numPart, "+") {
+		numPart = numPart[1:]
+	}
+
+	if numPart == "" {
+		return 0, fmt.Errorf("invalid duration %q", raw)
+	}
+
+	days, err := strconv.ParseInt(numPart, 10, 64)
+	if err != nil || days < 0 {
+		return 0, fmt.Errorf("invalid duration %q", raw)
+	}
+
+	const dayNs = int64(24 * time.Hour)
+	if days > math.MaxInt64/dayNs {
+		return 0, fmt.Errorf("duration overflow %q", raw)
+	}
+
+	total := days * dayNs
+	if rest != "" {
+		tail, tailErr := time.ParseDuration(rest)
+		if tailErr != nil || tail < 0 {
+			return 0, fmt.Errorf("invalid duration %q", raw)
+		}
+
+		if total > math.MaxInt64-int64(tail) {
+			return 0, fmt.Errorf("duration overflow %q", raw)
+		}
+
+		total += int64(tail)
+	}
+
+	return time.Duration(sign * total), nil
+}
+
+func stringToDurationWithDaysHook() mapstructure.DecodeHookFuncType {
+	durType := reflect.TypeFor[time.Duration]()
+	return func(from, to reflect.Type, data any) (any, error) {
+		if from.Kind() != reflect.String || to != durType {
+			return data, nil
+		}
+
+		raw, ok := data.(string)
+		if !ok {
+			return data, nil
+		}
+
+		return ParseDuration(raw)
+	}
+}
+
 // PolicyConfig holds default policy timings and member model access behavior.
 type PolicyConfig struct {
 	DefaultMemberAccess                MemberAccess  `koanf:"default_member_access"`
@@ -175,6 +254,9 @@ func Default() Config {
 		ProxyListen: ":8080",
 		AdminListen: ":9090",
 		StateFile:   "state.yaml",
+		Storage: StorageConfig{
+			Retention: defaultStorageRetention,
+		},
 		Upstream: UpstreamConfig{
 			InjectStreamUsage:  true,
 			RetryOnStatus:      []int{507},
@@ -267,7 +349,7 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 			ErrorUnused:      true,
 			WeaklyTypedInput: true,
 			DecodeHook: mapstructure.ComposeDecodeHookFunc(
-				mapstructure.StringToTimeDurationHookFunc(),
+				stringToDurationWithDaysHook(),
 				commaStringToSliceHook(),
 			),
 		},
@@ -280,6 +362,7 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 	cfg.TrustedProxyListen = strings.TrimSpace(cfg.TrustedProxyListen)
 	cfg.TrustedHeader = strings.TrimSpace(cfg.TrustedHeader)
 	cfg.AdminListen = strings.TrimSpace(cfg.AdminListen)
+	cfg.Storage.Path = strings.TrimSpace(cfg.Storage.Path)
 	cfg.Upstream.Name = strings.TrimSpace(cfg.Upstream.Name)
 	cfg.Upstream.Type = strings.ToLower(strings.TrimSpace(cfg.Upstream.Type))
 	if norm := NormalizeModelKind(cfg.Upstream.DefaultModelKind); norm != "" {
@@ -352,6 +435,10 @@ func (c Config) Validate() error {
 		return err
 	}
 
+	if err := c.validateStorage(); err != nil {
+		return err
+	}
+
 	if err := c.validateUpstream(); err != nil {
 		return err
 	}
@@ -370,6 +457,20 @@ func (c Config) Validate() error {
 
 	if err := c.validateUsersAndClients(); err != nil {
 		return err
+	}
+
+	return nil
+}
+
+func (c Config) validateStorage() error {
+	if c.Storage.Retention < 0 {
+		return errors.New("storage.retention must not be negative")
+	}
+
+	path := strings.TrimSpace(c.Storage.Path)
+	state := strings.TrimSpace(c.StateFile)
+	if path != "" && path != ":memory:" && state != "" && filepath.Clean(path) == filepath.Clean(state) {
+		return errors.New("storage.path and state_file must be distinct")
 	}
 
 	return nil

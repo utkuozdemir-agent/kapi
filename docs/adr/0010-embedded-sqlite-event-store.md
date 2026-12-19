@@ -1,0 +1,20 @@
+# Embedded SQLite Request-Event Store
+
+Request events (normalized metadata, timings, tokens, and denial reasons, never prompts, responses, or raw API keys) are stored in a single embedded pure-Go SQLite database (`modernc.org/sqlite`, WAL mode on disk). By default `kapi` opens `:memory:` bounded by `policy.activity_buffer_size` so stateless deployments require zero writable storage. Setting `storage.path` persists raw request events to disk bounded by `storage.retention` (default `30d`).
+
+This supersedes the no-SQLite consequence in [ADR 0001](0001-direct-upstream-proxy.md).
+
+## Rationale
+
+Built-in activity exploration and upcoming Usage panels need multi-day filtering, sorting, and aggregation without requiring Prometheus, VictoriaMetrics, or Grafana. Keeping a single pure-Go SQLite driver preserves `CGO_ENABLED=0` static builds and one small binary.
+
+## Design Invariants
+
+- **Separate from `state.yaml`:** Runtime policy state remains in `--state-file` (`state.yaml`). If the history database is missing, corrupt, or fails to open, `kapi` logs the error, increments `kapi_storage_errors_total`, and falls back to an in-memory event store without affecting inference or policy enforcement.
+- **Off the inference path:** `Record()` enqueues events onto a bounded channel and never blocks on disk I/O. A background writer batches inserts inside a single transaction, drops failed batches after reporting `kapi_storage_errors_total`, and checkpoints WAL on clean shutdown (`SIGTERM` / `SIGINT`) so external backup tools such as Litestream can replicate the database cleanly.
+- **Raw events only:** The schema starts at `PRAGMA user_version = 1` with ordered migrations and stores an `upstream` column (`TEXT NOT NULL DEFAULT 'default'`) on every row so multi-upstream attribution survives upgrades.
+
+## Considered Options
+
+- **In-memory ring buffer only:** rejected because restarts wipe activity history and multi-day usage panels cannot work without an external TSDB.
+- **Dual ring-buffer + SQLite implementations:** rejected because maintaining two query engines invites subtle behavior drift when `:memory:` SQLite already serves stateless setups with the same code path.

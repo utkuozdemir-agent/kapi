@@ -11,3 +11,4 @@
 
 - `kapi` owns SSE/JSON usage parsing across `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, and `/v1/messages`, backed by golden stream fixtures and Go fuzz tests.
 - Structured JSON metadata logs (`slog`, never logging prompts or answers) replace an embedded SQLite request-log database.
+  - _Superseded in part by [ADR 0010](0010-embedded-sqlite-event-store.md):_ `kapi` now stores normalized request-event metadata in embedded pure-Go SQLite (`:memory:` by default, optional disk persistence via `storage.path`). Prompts, responses, and raw API keys are still never stored or logged.

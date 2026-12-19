@@ -1,8 +1,12 @@
 package activity_test
 
 import (
+	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,4 +158,152 @@ func TestStoreQueryFiltersSortAndCursors(t *testing.T) {
 		2,
 		store.Query(activity.Query{Since: base.Add(time.Minute), Until: base.Add(2 * time.Minute)}).Matched,
 	)
+}
+
+func TestStoreDiskPersistenceWALAndSchemaVersion(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "nested", "events.db")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	s1, err := activity.Open(activity.Options{
+		Path:      dbPath,
+		Retention: 7 * 24 * time.Hour,
+		Now:       func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	// Disk mode defaults to unbounded row count (capacity == 0).
+	require.Equal(t, 0, s1.Capacity())
+	for i := range 120 {
+		s1.Record(activity.Record{
+			At:       now.Add(time.Duration(i) * time.Second),
+			UserID:   "alice",
+			UserName: "Alice",
+			ClientID: "alice_cli",
+			Model:    "m1",
+			Endpoint: "/v1/chat/completions",
+			Kind:     activity.KindChat,
+			Status:   200,
+			Upstream: "primary",
+		})
+	}
+	require.Equal(t, 120, s1.Count())
+	require.NoError(t, s1.Close())
+
+	// Reopening preserves rows, continues IDs, and keeps WAL + user_version=1.
+	s2, err := activity.Open(activity.Options{
+		Path: dbPath,
+		Now:  func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	defer func() { _ = s2.Close() }()
+
+	require.Equal(t, 120, s2.Count())
+	rec := s2.Record(activity.Record{UserID: "bob", Model: "m2", Status: 200})
+	require.Equal(t, uint64(121), rec.ID)
+	got, ok := s2.Get(121)
+	require.True(t, ok)
+	require.Equal(t, "bob", got.UserID)
+	require.Equal(t, "default", got.Upstream)
+	require.Equal(t, activity.KindChat, got.Kind)
+
+	// Verify WAL mode and schema version directly.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	defer func() { _ = rawDB.Close() }()
+
+	var mode string
+	require.NoError(t, rawDB.QueryRowContext(t.Context(), `PRAGMA journal_mode`).Scan(&mode))
+	require.Equal(t, "wal", mode)
+
+	var version int
+	require.NoError(t, rawDB.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&version))
+	require.Equal(t, 1, version)
+}
+
+func TestStoreRetentionPruning(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	clock := now
+
+	s, err := activity.Open(activity.Options{
+		Path:      ":memory:",
+		Capacity:  100,
+		Retention: 24 * time.Hour,
+		Now:       func() time.Time { return clock },
+	})
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+
+	s.Record(activity.Record{At: now.Add(-48 * time.Hour), UserID: "old", Status: 200})
+	s.Record(activity.Record{At: now.Add(-2 * time.Hour), UserID: "recent", Status: 200})
+	s.Flush()
+
+	pruned, err := s.Prune()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), pruned)
+	require.Equal(t, 1, s.Count())
+
+	clock = now.Add(48 * time.Hour)
+	pruned, err = s.Prune()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), pruned)
+	require.Equal(t, 0, s.Count())
+
+	// Retention == 0 disables pruning.
+	noPrune, err := activity.Open(activity.Options{
+		Path:      ":memory:",
+		Retention: 0,
+		Now:       func() time.Time { return clock },
+	})
+	require.NoError(t, err)
+	defer func() { _ = noPrune.Close() }()
+	noPrune.Record(activity.Record{At: now.Add(-365 * 24 * time.Hour), UserID: "ancient", Status: 200})
+	pruned, err = noPrune.Prune()
+	require.NoError(t, err)
+	require.Equal(t, int64(0), pruned)
+	require.Equal(t, 1, noPrune.Count())
+}
+
+func TestStoreRejectsNewerSchemaAndCorruptFile(t *testing.T) {
+	dir := t.TempDir()
+
+	// Newer schema version.
+	newerPath := filepath.Join(dir, "newer.db")
+	rawDB, err := sql.Open("sqlite", newerPath)
+	require.NoError(t, err)
+	_, err = rawDB.ExecContext(t.Context(), `PRAGMA user_version = 99`)
+	require.NoError(t, err)
+	require.NoError(t, rawDB.Close())
+
+	_, err = activity.Open(activity.Options{Path: newerPath})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "newer than supported")
+
+	// Corrupt file.
+	corruptPath := filepath.Join(dir, "corrupt.db")
+	require.NoError(t, os.WriteFile(corruptPath, []byte("not a sqlite database"), 0o600))
+	_, err = activity.Open(activity.Options{Path: corruptPath})
+	require.Error(t, err)
+}
+
+func TestStoreReportsErrorWithoutBlocking(t *testing.T) {
+	var errCount atomic.Int64
+	s, err := activity.Open(activity.Options{
+		Path: ":memory:",
+		OnError: func(op string) {
+			if op == "enqueue" {
+				errCount.Add(1)
+			}
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	// Calling Record after Close must not block or panic, and must report an error.
+	rec := s.Record(activity.Record{UserID: "alice", Status: 200})
+	require.Equal(t, uint64(1), rec.ID)
+	require.Equal(t, int64(1), errCount.Load())
+
+	// Double Close is idempotent.
+	require.NoError(t, s.Close())
 }

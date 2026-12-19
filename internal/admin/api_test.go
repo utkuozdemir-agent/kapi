@@ -491,6 +491,8 @@ func TestAPISessionAndConfigRedactsSecrets(t *testing.T) {
 	raw := f.do(t, http.MethodGet, "/api/v1/config", "", http.StatusOK)
 	require.NotContains(t, string(raw), "super-secret-upstream-key")
 	require.NotContains(t, string(raw), "super-secret-alice-key")
+	require.Contains(t, string(raw), `"storage"`)
+	require.Contains(t, string(raw), `"retention":"30d"`)
 	require.NotContains(t, string(raw), "super-secret-bob-key")
 
 	var cfg api.ConfigSummary

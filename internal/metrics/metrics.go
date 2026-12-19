@@ -28,6 +28,7 @@ type Collector struct {
 	requestDurationSecs *prometheus.HistogramVec
 	deniedRequestsTotal *prometheus.CounterVec
 	authRejectedTotal   *prometheus.CounterVec
+	storageErrorsTotal  *prometheus.CounterVec
 
 	reservationStateDesc      *prometheus.Desc
 	reservationUntilDesc      *prometheus.Desc
@@ -86,6 +87,10 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			Name: "kapi_auth_rejected_total",
 			Help: "Total proxy requests rejected during authentication.",
 		}, []string{"listener", "reason"}),
+		storageErrorsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_storage_errors_total",
+			Help: "Total embedded request-event storage errors.",
+		}, []string{"op"}),
 		reservationStateDesc: prometheus.NewDesc(
 			"kapi_reservation_state",
 			"Global reservation state: 0=open, 1=auto_reserve, 2=reservation.",
@@ -142,6 +147,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			c.requestDurationSecs,
 			c.deniedRequestsTotal,
 			c.authRejectedTotal,
+			c.storageErrorsTotal,
 		)
 	}
 
@@ -227,6 +233,11 @@ func (c *Collector) ensureTokenSeries(user, client, model string) {
 // RecordAuthRejected increments kapi_auth_rejected_total for a rejected proxy credential.
 func (c *Collector) RecordAuthRejected(listener, reason string) {
 	c.authRejectedTotal.WithLabelValues(listener, reason).Inc()
+}
+
+// RecordStorageError increments kapi_storage_errors_total for a failed activity storage operation.
+func (c *Collector) RecordStorageError(op string) {
+	c.storageErrorsTotal.WithLabelValues(op).Inc()
 }
 
 // Record records one completed or denied inference request from a single normalized Record.
