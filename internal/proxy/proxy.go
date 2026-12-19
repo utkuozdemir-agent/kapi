@@ -217,7 +217,12 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, listener acti
 	}
 
 	if !isAllowedRoute(r.Method, canonicalPath) {
-		s.logger.Warn("rejected disallowed proxy route", "method", r.Method, "path", r.URL.Path)
+		s.logger.Debug(
+			"rejected disallowed proxy route",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"remote", r.RemoteAddr,
+		)
 		writeOpenAIError(w, http.StatusNotFound, "not_found", "route not allowed", false)
 
 		return
@@ -256,6 +261,22 @@ func (s *Server) handleSelfStatus(w http.ResponseWriter, cl clientEntry) {
 func (s *Server) authenticateKeyRequest(w http.ResponseWriter, r *http.Request) (clientEntry, bool) {
 	cl, ok := s.authenticate(r)
 	if !ok {
+		reason := "missing_api_key"
+		if len(extractKey(r)) > 0 {
+			reason = "invalid_api_key"
+		}
+
+		s.logger.Warn("rejected API key proxy request",
+			"reason", reason,
+			"method", r.Method,
+			"path", r.URL.Path,
+			"remote", r.RemoteAddr,
+		)
+
+		if s.metrics != nil {
+			s.metrics.RecordAuthRejected(string(activity.ListenerProxy), reason)
+		}
+
 		writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or missing API key", false)
 
 		return clientEntry{}, false
@@ -273,7 +294,13 @@ func (s *Server) authenticateHeaderRequest(w http.ResponseWriter, r *http.Reques
 			"identity", received,
 			"method", r.Method,
 			"path", r.URL.Path,
+			"remote", r.RemoteAddr,
 		)
+
+		if s.metrics != nil {
+			s.metrics.RecordAuthRejected(string(activity.ListenerTrustedProxy), reason)
+		}
+
 		writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or missing credentials", false)
 
 		return clientEntry{}, false

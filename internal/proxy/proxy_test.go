@@ -794,3 +794,76 @@ func TestProxyRejectsDuplicateAndOversizedModelKeys(t *testing.T) {
 	h.ServeHTTP(okRec, okReq)
 	require.Equal(t, http.StatusOK, okRec.Code)
 }
+
+func TestProxyRejectedAPIKeysAndDisallowedRoutes(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:1"
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "sk-valid"}}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+
+	reg := prometheus.NewRegistry()
+	col := metrics.New(eng, reg)
+
+	srv, err := proxy.New(cfg, eng, col, nil, logger)
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// Disallowed route produces no log entry at Info level.
+	req404 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/nope", nil)
+	rec404 := httptest.NewRecorder()
+	h.ServeHTTP(rec404, req404)
+	require.Equal(t, http.StatusNotFound, rec404.Code)
+	require.Empty(t, logBuf.String())
+
+	// Missing API key logs Warn with remote and increments counter.
+	reqMissing := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	reqMissing.RemoteAddr = "192.0.2.10:54321"
+	recMissing := httptest.NewRecorder()
+	h.ServeHTTP(recMissing, reqMissing)
+	require.Equal(t, http.StatusUnauthorized, recMissing.Code)
+
+	// Invalid API key logs Warn without leaking the key and increments counter.
+	const badKey = "sk-secret-do-not-log"
+	reqBad := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	reqBad.RemoteAddr = "192.0.2.11:54322"
+	reqBad.Header.Set("Authorization", "Bearer "+badKey)
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, reqBad)
+	require.Equal(t, http.StatusUnauthorized, recBad.Code)
+
+	logs := logBuf.String()
+	require.Contains(t, logs, `"reason":"missing_api_key"`)
+	require.Contains(t, logs, `"remote":"192.0.2.10:54321"`)
+	require.Contains(t, logs, `"reason":"invalid_api_key"`)
+	require.Contains(t, logs, `"remote":"192.0.2.11:54322"`)
+	require.NotContains(t, logs, badKey)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	counts := map[string]float64{}
+	for _, mf := range families {
+		if mf.GetName() != "kapi_auth_rejected_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			var listener, reason string
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "listener" {
+					listener = lp.GetValue()
+				}
+				if lp.GetName() == "reason" {
+					reason = lp.GetValue()
+				}
+			}
+			counts[listener+"/"+reason] = m.GetCounter().GetValue()
+		}
+	}
+	require.InDelta(t, 1.0, counts["proxy/missing_api_key"], 0)
+	require.InDelta(t, 1.0, counts["proxy/invalid_api_key"], 0)
+}

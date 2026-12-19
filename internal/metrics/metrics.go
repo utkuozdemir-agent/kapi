@@ -27,6 +27,7 @@ type Collector struct {
 	ttftSeconds         *prometheus.HistogramVec
 	requestDurationSecs *prometheus.HistogramVec
 	deniedRequestsTotal *prometheus.CounterVec
+	authRejectedTotal   *prometheus.CounterVec
 
 	reservationStateDesc      *prometheus.Desc
 	reservationUntilDesc      *prometheus.Desc
@@ -81,6 +82,10 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			Name: "kapi_denied_requests_total",
 			Help: "Total inference requests denied by kapi policy.",
 		}, []string{"user", "client", "model", "reason"}),
+		authRejectedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kapi_auth_rejected_total",
+			Help: "Total proxy requests rejected during authentication.",
+		}, []string{"listener", "reason"}),
 		reservationStateDesc: prometheus.NewDesc(
 			"kapi_reservation_state",
 			"Global reservation state: 0=open, 1=auto_reserve, 2=reservation.",
@@ -136,6 +141,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			c.ttftSeconds,
 			c.requestDurationSecs,
 			c.deniedRequestsTotal,
+			c.authRejectedTotal,
 		)
 	}
 
@@ -216,6 +222,11 @@ func (c *Collector) ensureTokenSeries(user, client, model string) {
 		c.cacheReadTokens.WithLabelValues(user, client, model).Add(0)
 		c.outputTokensTotal.WithLabelValues(user, client, model).Add(0)
 	}
+}
+
+// RecordAuthRejected increments kapi_auth_rejected_total for a rejected proxy credential.
+func (c *Collector) RecordAuthRejected(listener, reason string) {
+	c.authRejectedTotal.WithLabelValues(listener, reason).Inc()
 }
 
 // Record records one completed or denied inference request from a single normalized Record.
