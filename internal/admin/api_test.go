@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -531,4 +532,12 @@ func findUser(t *testing.T, st api.Status, id string) api.User {
 	t.Fatalf("user %q not in status", id)
 
 	return api.User{}
+}
+
+func TestControlAPIBodyTooLarge(t *testing.T) {
+	f := newAPIFixture(t)
+	huge := `{"user":"alice","reason":"` + strings.Repeat("x", 70<<10) + `"}`
+	rec := doAPI(t, f.h, http.MethodPut, "/api/v1/reservation", huge)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"request_too_large"`)
 }

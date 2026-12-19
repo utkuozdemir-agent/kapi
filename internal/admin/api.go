@@ -23,6 +23,7 @@ import (
 const (
 	apiPrefix         = "/api/v1"
 	maxReservationExt = 24 * time.Hour
+	maxAdminBodyBytes = 64 << 10 // 64 KiB
 )
 
 // apiError is an error with the HTTP status and code the Control API answers it with.
@@ -55,6 +56,17 @@ func (s *Server) apiHandler() (http.Handler, error) {
 		[]api.StrictMiddlewareFunc{s.logAPIWrite, rejectUnknownQuery(doc)},
 		api.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+				if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+					writeAPIError(
+						w,
+						http.StatusRequestEntityTooLarge,
+						"request_too_large",
+						"request body exceeds limit",
+					)
+
+					return
+				}
+
 				writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			},
 			ResponseErrorHandlerFunc: s.writeAPIErrorFor,
@@ -74,6 +86,12 @@ func (s *Server) apiHandler() (http.Handler, error) {
 		ErrorHandlerWithOpts: func(
 			_ context.Context, err error, w http.ResponseWriter, _ *http.Request, opts middleware.ErrorHandlerOpts,
 		) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				writeAPIError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds limit")
+
+				return
+			}
+
 			status := opts.StatusCode
 			if errors.Is(err, routers.ErrMethodNotAllowed) { // the middleware reports every route miss as 404
 				status = http.StatusMethodNotAllowed
@@ -88,6 +106,8 @@ func (s *Server) apiHandler() (http.Handler, error) {
 	validated := validator(mux)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxAdminBodyBytes)
+
 		// curl -H 'Content-Type: application/json' without -d would otherwise fail to decode an empty body.
 		if r.ContentLength == 0 {
 			r.Header.Del("Content-Type")
@@ -180,6 +200,8 @@ func codeForStatus(status int) string {
 		return "method_not_allowed"
 	case http.StatusConflict:
 		return "conflict"
+	case http.StatusRequestEntityTooLarge:
+		return "request_too_large"
 	default:
 		return "internal_error"
 	}

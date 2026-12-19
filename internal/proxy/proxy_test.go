@@ -867,3 +867,47 @@ func TestProxyRejectedAPIKeysAndDisallowedRoutes(t *testing.T) {
 	require.InDelta(t, 1.0, counts["proxy/missing_api_key"], 0)
 	require.InDelta(t, 1.0, counts["proxy/invalid_api_key"], 0)
 }
+
+func TestProxyBodyReadTimeout(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:1"
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "sk-alice"}}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+
+	srv, err := proxy.New(cfg, eng, nil, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	srv.SetBodyReadTimeout(80 * time.Millisecond)
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+
+	go func() {
+		_, _ = pw.Write([]byte(`{"model":"m1"`))
+		// Intentionally leave the pipe open so the server hits its body read deadline.
+	}()
+
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		ts.URL+"/v1/chat/completions",
+		pr,
+	)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := ts.Client().Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusRequestTimeout, resp.StatusCode, string(body))
+	require.Contains(t, string(body), `"request_timeout"`)
+}

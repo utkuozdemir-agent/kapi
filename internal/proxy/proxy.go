@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -25,9 +27,10 @@ import (
 )
 
 const (
-	retryBackoff       = 250 * time.Millisecond
-	streamBufSize      = 32 << 10 // 32 KiB
-	modelsMaxBodyBytes = 4 << 20  // 4 MiB
+	retryBackoff           = 250 * time.Millisecond
+	streamBufSize          = 32 << 10 // 32 KiB
+	modelsMaxBodyBytes     = 4 << 20  // 4 MiB
+	defaultBodyReadTimeout = 30 * time.Second
 )
 
 type clientEntry struct {
@@ -42,16 +45,22 @@ type clientEntry struct {
 // Server is the OpenAI-compatible inference reverse proxy served on --proxy-listen
 // and optionally on --trusted-proxy-listen.
 type Server struct {
-	cfg           config.Config
-	upstreamURL   *url.URL
-	httpClient    *http.Client
-	engine        *policy.Engine
-	metrics       *metrics.Collector
-	activity      *activity.Store
-	logger        *slog.Logger
-	clients       []clientEntry
-	trustedHeader string
-	identities    map[string]clientEntry
+	cfg             config.Config
+	upstreamURL     *url.URL
+	httpClient      *http.Client
+	engine          *policy.Engine
+	metrics         *metrics.Collector
+	activity        *activity.Store
+	logger          *slog.Logger
+	clients         []clientEntry
+	trustedHeader   string
+	identities      map[string]clientEntry
+	bodyReadTimeout time.Duration
+}
+
+// SetBodyReadTimeout configures the deadline for reading an inference request body.
+func (s *Server) SetBodyReadTimeout(d time.Duration) {
+	s.bodyReadTimeout = d
 }
 
 // New creates a proxy Server.
@@ -110,13 +119,14 @@ func New(
 			Transport: transport,
 			Timeout:   0, // Never cap long streaming responses; per-chunk write deadlines apply.
 		},
-		engine:        engine,
-		metrics:       col,
-		activity:      store,
-		logger:        logger,
-		clients:       entries,
-		trustedHeader: trustedHeader,
-		identities:    identities,
+		engine:          engine,
+		metrics:         col,
+		activity:        store,
+		logger:          logger,
+		clients:         entries,
+		trustedHeader:   trustedHeader,
+		identities:      identities,
+		bodyReadTimeout: defaultBodyReadTimeout,
 	}, nil
 }
 
@@ -582,8 +592,16 @@ func (s *Server) handleInference(
 ) {
 	startedAt := time.Now()
 
+	rc := http.NewResponseController(w)
+	if s.bodyReadTimeout > 0 {
+		_ = rc.SetReadDeadline(time.Now().Add(s.bodyReadTimeout))
+	}
+
 	limited := http.MaxBytesReader(w, r.Body, s.cfg.Upstream.MaxBodyBytes)
 	body, err := io.ReadAll(limited)
+	if s.bodyReadTimeout > 0 {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeOpenAIError(
@@ -591,6 +609,19 @@ func (s *Server) handleInference(
 				http.StatusRequestEntityTooLarge,
 				"request_too_large",
 				"request body exceeds limit",
+				false,
+			)
+
+			return
+		}
+
+		var netErr net.Error
+		if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			writeOpenAIError(
+				w,
+				http.StatusRequestTimeout,
+				"request_timeout",
+				"request body read timed out",
 				false,
 			)
 

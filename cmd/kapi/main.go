@@ -28,6 +28,9 @@ const (
 	startupRefreshTimeout = 10 * time.Second
 	shutdownTimeout       = 45 * time.Second
 	readHeaderTimeout     = 30 * time.Second
+	idleTimeout           = 120 * time.Second
+	adminReadTimeout      = 30 * time.Second
+	adminWriteTimeout     = 30 * time.Second
 )
 
 func main() {
@@ -117,6 +120,17 @@ func run() error {
 	}
 	initCancel()
 
+	servers := buildHTTPServers(cfg, ver, proxySrv, adminSrv)
+
+	return serveAndShutdown(ctx, logger, servers)
+}
+
+func buildHTTPServers(
+	cfg config.Config,
+	ver string,
+	proxySrv *proxy.Server,
+	adminSrv *admin.Server,
+) []namedServer {
 	servers := []namedServer{
 		{
 			name: "proxy",
@@ -124,6 +138,7 @@ func run() error {
 				Addr:              cfg.ProxyListen,
 				Handler:           proxySrv.Handler(),
 				ReadHeaderTimeout: readHeaderTimeout,
+				IdleTimeout:       idleTimeout,
 			},
 			logArgs: []any{"version", ver, "addr", cfg.ProxyListen, "upstream", cfg.Upstream.URL},
 		},
@@ -133,6 +148,9 @@ func run() error {
 				Addr:              cfg.AdminListen,
 				Handler:           adminSrv.Handler(),
 				ReadHeaderTimeout: readHeaderTimeout,
+				ReadTimeout:       adminReadTimeout,
+				WriteTimeout:      adminWriteTimeout,
+				IdleTimeout:       idleTimeout,
 			},
 			logArgs: []any{"addr", cfg.AdminListen},
 		},
@@ -144,12 +162,13 @@ func run() error {
 				Addr:              cfg.TrustedProxyListen,
 				Handler:           proxySrv.TrustedHeaderHandler(),
 				ReadHeaderTimeout: readHeaderTimeout,
+				IdleTimeout:       idleTimeout,
 			},
 			logArgs: []any{"addr", cfg.TrustedProxyListen, "header", cfg.TrustedHeader},
 		})
 	}
 
-	return serveAndShutdown(ctx, logger, servers)
+	return servers
 }
 
 type namedServer struct {
