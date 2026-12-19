@@ -542,6 +542,12 @@ func (s *Server) handleInference(
 
 	meta, metaErr := usage.ExtractRequestMeta(body)
 	if metaErr != nil {
+		if errors.Is(metaErr, usage.ErrDuplicateModelKey) {
+			writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "duplicate model key in request body", false)
+
+			return
+		}
+
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body", false)
 
 		return
@@ -549,6 +555,12 @@ func (s *Server) handleInference(
 
 	if meta.Model == "" {
 		writeOpenAIError(w, http.StatusBadRequest, "missing_model", "model field is required", false)
+
+		return
+	}
+
+	if len(meta.Model) > usage.MaxModelBytes {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_model", "model name exceeds 256 bytes", false)
 
 		return
 	}

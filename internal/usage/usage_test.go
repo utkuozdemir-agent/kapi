@@ -29,6 +29,48 @@ func TestExtractRequestMetaAndSplice(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestExtractRequestMetaStrictKeys(t *testing.T) {
+	t.Run("exact_model_key", func(t *testing.T) {
+		meta, err := usage.ExtractRequestMeta(
+			[]byte(`{"model":"allowed","stream":true,"stream_options":{"include_usage":true}}`),
+		)
+		require.NoError(t, err)
+		require.Equal(t, "allowed", meta.Model)
+		require.True(t, meta.Stream)
+		require.True(t, meta.HasStreamOptions)
+	})
+
+	t.Run("wrong_case_model_key_is_ignored", func(t *testing.T) {
+		meta, err := usage.ExtractRequestMeta([]byte(`{"Model":"allowed","Stream":true,"Stream_Options":{}}`))
+		require.NoError(t, err)
+		require.Empty(t, meta.Model)
+		require.False(t, meta.Stream)
+		require.False(t, meta.HasStreamOptions)
+	})
+
+	t.Run("duplicate_case_insensitive_model_key", func(t *testing.T) {
+		_, err := usage.ExtractRequestMeta([]byte(`{"model":"forbidden","Model":"allowed"}`))
+		require.ErrorIs(t, err, usage.ErrDuplicateModelKey)
+	})
+
+	t.Run("duplicate_exact_model_key", func(t *testing.T) {
+		_, err := usage.ExtractRequestMeta([]byte(`{"model":"forbidden","model":"allowed"}`))
+		require.ErrorIs(t, err, usage.ErrDuplicateModelKey)
+	})
+
+	t.Run("non_object_json_rejected", func(t *testing.T) {
+		for _, body := range []string{`null`, `[]`, `"hi"`, `123`} {
+			_, err := usage.ExtractRequestMeta([]byte(body))
+			require.Error(t, err, "body=%s", body)
+		}
+	})
+
+	t.Run("non_string_model_rejected", func(t *testing.T) {
+		_, err := usage.ExtractRequestMeta([]byte(`{"model":123}`))
+		require.Error(t, err)
+	})
+}
+
 func TestStreamObserverOpenAI(t *testing.T) {
 	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
 	step := 0
@@ -177,6 +219,10 @@ func TestStreamObserverDetectsStreamErrors(t *testing.T) {
 
 func FuzzExtractRequestMeta(f *testing.F) {
 	f.Add([]byte(`{"model":"a","stream":true}`))
+	f.Add([]byte(`{"model":"forbidden","Model":"allowed"}`))
+	f.Add([]byte(`{"model":"a","model":"b"}`))
+	f.Add([]byte(`null`))
+	f.Add([]byte(`[]`))
 	f.Add([]byte(`{`))
 	f.Fuzz(func(_ *testing.T, data []byte) {
 		_, _ = usage.ExtractRequestMeta(data)

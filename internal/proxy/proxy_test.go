@@ -728,3 +728,61 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, last.Status)
 	require.Equal(t, "upstream_stream_error", last.Reason)
 }
+
+func TestProxyRejectsDuplicateAndOversizedModelKeys(t *testing.T) {
+	up := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1"}]}`))
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	srv, _ := setupProxy(t, up)
+	h := srv.Handler()
+
+	// Duplicate case-insensitive model keys are rejected with 400.
+	dupReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"forbidden","Model":"m1"}`),
+	)
+	dupReq.Header.Set("Authorization", "Bearer sk-bob")
+	dupRec := httptest.NewRecorder()
+	h.ServeHTTP(dupRec, dupReq)
+	require.Equal(t, http.StatusBadRequest, dupRec.Code)
+	require.Contains(t, dupRec.Body.String(), `"duplicate model key in request body"`)
+
+	// Model names longer than 256 bytes are rejected with 400.
+	tooLong := strings.Repeat("a", 257)
+	longReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"`+tooLong+`"}`),
+	)
+	longReq.Header.Set("Authorization", "Bearer sk-bob")
+	longRec := httptest.NewRecorder()
+	h.ServeHTTP(longRec, longReq)
+	require.Equal(t, http.StatusBadRequest, longRec.Code)
+	require.Contains(t, longRec.Body.String(), `"invalid_model"`)
+
+	// Model name of exactly 256 bytes is allowed through validation.
+	exact256 := strings.Repeat("a", 256)
+	okReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"`+exact256+`"}`),
+	)
+	okReq.Header.Set("Authorization", "Bearer sk-alice")
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	require.Equal(t, http.StatusOK, okRec.Code)
+}

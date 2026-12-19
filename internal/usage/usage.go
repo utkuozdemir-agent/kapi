@@ -3,6 +3,8 @@ package usage
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -25,23 +27,81 @@ type RequestMeta struct {
 	HasStreamOptions bool
 }
 
-// ExtractRequestMeta decodes only model, stream, and stream_options presence.
+// MaxModelBytes is the maximum allowed length of a request model name.
+const MaxModelBytes = 256
+
+// ErrDuplicateModelKey is returned when a request body contains more than one
+// top-level key matching "model" case-insensitively.
+var ErrDuplicateModelKey = errors.New("duplicate model key")
+
+// ExtractRequestMeta decodes only the exact top-level model, stream, and stream_options fields.
 func ExtractRequestMeta(body []byte) (RequestMeta, error) {
-	var raw struct {
-		Model         string          `json:"model"`
-		Stream        bool            `json:"stream"`
-		StreamOptions json.RawMessage `json:"stream_options"`
+	if !json.Valid(body) {
+		return RequestMeta{}, errors.New("invalid JSON request body")
 	}
 
-	if err := json.Unmarshal(body, &raw); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
 		return RequestMeta{}, err
 	}
 
-	hasOpts := len(bytes.TrimSpace(raw.StreamOptions)) > 0 && string(bytes.TrimSpace(raw.StreamOptions)) != "null"
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return RequestMeta{}, errors.New("request body must be a JSON object")
+	}
+
+	var (
+		model         string
+		stream        bool
+		hasOpts       bool
+		modelKeyCount int
+	)
+
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return RequestMeta{}, err
+		}
+
+		key, ok := keyTok.(string)
+		if !ok {
+			return RequestMeta{}, fmt.Errorf("expected object key string, got %T", keyTok)
+		}
+
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return RequestMeta{}, err
+		}
+
+		switch {
+		case strings.EqualFold(key, "model"):
+			modelKeyCount++
+			if modelKeyCount > 1 {
+				return RequestMeta{}, ErrDuplicateModelKey
+			}
+
+			if key == "model" {
+				if err := json.Unmarshal(raw, &model); err != nil {
+					return RequestMeta{}, err
+				}
+			}
+		case key == "stream":
+			if err := json.Unmarshal(raw, &stream); err != nil {
+				return RequestMeta{}, err
+			}
+		case key == "stream_options":
+			trimmed := bytes.TrimSpace(raw)
+			hasOpts = len(trimmed) > 0 && string(trimmed) != "null"
+		}
+	}
+
+	if _, err := dec.Token(); err != nil {
+		return RequestMeta{}, err
+	}
 
 	return RequestMeta{
-		Model:            strings.TrimSpace(raw.Model),
-		Stream:           raw.Stream,
+		Model:            strings.TrimSpace(model),
+		Stream:           stream,
 		HasStreamOptions: hasOpts,
 	}, nil
 }
