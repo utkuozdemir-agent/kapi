@@ -165,11 +165,23 @@ func (c portalControlAPI) GetMyUsage(
 		GroupBy: groupBy,
 		User:    caller.UserID,
 	}
+	if req.Params.Client != nil {
+		q.Client = *req.Params.Client
+	}
 	if req.Params.Model != nil {
 		q.Model = *req.Params.Model
 	}
 	if req.Params.Kind != nil {
 		q.Kind = activity.Kind(*req.Params.Kind)
+	}
+	if req.Params.Endpoint != nil {
+		q.Endpoint = *req.Params.Endpoint
+	}
+	if req.Params.Stream != nil {
+		q.Stream = req.Params.Stream
+	}
+	if req.Params.TzOffsetMinutes != nil {
+		q.TZOffsetMinutes = *req.Params.TzOffsetMinutes
 	}
 
 	var rep activity.UsageReport
@@ -242,8 +254,12 @@ func (c portalControlAPI) GetPortalSharedUsage(
 		rawRange = &r
 	}
 	rangeLabel, span := parseUsageRange(rawRange)
+	tzOffset := 0
+	if req.Params.TzOffsetMinutes != nil {
+		tzOffset = *req.Params.TzOffsetMinutes
+	}
 	modelFilter := c.s.engine.ModelAccessChecker(caller.UserID)
-	shared := c.s.buildSharedUsageData(rangeLabel, span, caller.UserID, modelFilter)
+	shared := c.s.buildSharedUsageData(rangeLabel, span, caller.UserID, tzOffset, modelFilter)
 
 	var out portalapi.SharedUsageReport
 	if err = remarshal(shared, &out); err != nil {
@@ -251,6 +267,21 @@ func (c portalControlAPI) GetPortalSharedUsage(
 	}
 
 	return portalapi.GetPortalSharedUsage200JSONResponse(out), nil
+}
+
+func (c portalControlAPI) CancelMyRequest(
+	ctx context.Context, req portalapi.CancelMyRequestRequestObject,
+) (portalapi.CancelMyRequestResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if !c.s.engine.CancelUserRequest(caller.UserID, uint64(req.Id)) { //nolint:gosec // schema requires id >= 1
+		return nil, &apiError{status: http.StatusNotFound, code: "not_found", msg: "active request not found"}
+	}
+
+	return portalapi.CancelMyRequest204Response{}, nil
 }
 
 func (c portalControlAPI) CreateMyAPIKey(
@@ -352,6 +383,10 @@ func toPortalActivityEvent(rec activity.Record) portalapi.ActivityEvent {
 		Reason:       optional(rec.Reason),
 		ReasonDetail: optional(rec.ReasonDetail),
 	}
+	if rec.RuntimeState != "" {
+		rs := portalapi.ModelLoadState(rec.RuntimeState)
+		ev.RuntimeState = &rs
+	}
 	if rec.Duration > 0 {
 		ms := rec.Duration.Milliseconds()
 		ev.DurationMs = &ms
@@ -429,6 +464,20 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		proxyURL = optional(sanitizePublicProxyURL(s.meta.ProxyURL))
 	}
 
+	conc := portalapi.Concurrency{
+		InFlight: snap.TotalActiveInFlight,
+		Counted:  snap.CountedActiveInFlight,
+		Max:      snap.MaxConcurrentRequests,
+	}
+	if snap.LiveStreamingRequests > 0 {
+		st := snap.LiveStreamingRequests
+		conc.Streaming = &st
+	}
+	if snap.LiveStreamedTokens > 0 {
+		toks := snap.LiveStreamedTokens
+		conc.StreamedTokens = &toks
+	}
+
 	return portalapi.MemberStatus{
 		Version:             ver,
 		Now:                 snap.Now,
@@ -438,13 +487,9 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 			Enabled: snap.Maintenance,
 			Reason:  optional(snap.MaintenanceReason),
 		},
-		Upstream:  topUpstream,
-		Upstreams: upstreams,
-		Concurrency: portalapi.Concurrency{
-			InFlight: snap.TotalActiveInFlight,
-			Counted:  snap.CountedActiveInFlight,
-			Max:      snap.MaxConcurrentRequests,
-		},
+		Upstream:        topUpstream,
+		Upstreams:       upstreams,
+		Concurrency:     conc,
 		Reservation:     portalMemberReservation(snap, caller.UserID),
 		SelfReservation: selfRes,
 		MaxApiKeys:      maxAPIKeys,
@@ -551,9 +596,9 @@ func buildMemberCaller(
 		me.Name = meSnap.Name
 	}
 
-	if len(meSnap.Budgets) > 0 {
-		budgets := make([]portalapi.UserBudget, 0, len(meSnap.Budgets))
-		for _, bs := range meSnap.Budgets {
+	me.Budgets = mapUserBudgets(
+		meSnap.Budgets,
+		func(bs policy.BudgetStatus, availAt, oldestExp *time.Time) portalapi.UserBudget {
 			b := portalapi.UserBudget{
 				Id:            bs.ID,
 				Label:         bs.Label,
@@ -562,19 +607,20 @@ func buildMemberCaller(
 				LimitSeconds:  bs.LimitSeconds,
 				Utilization:   bs.Utilization,
 				Exhausted:     bs.Exhausted,
+				AvailableAt:   availAt,
+				OldestExpires: oldestExp,
 			}
-			if bs.AvailableAt > 0 {
-				t := time.Unix(bs.AvailableAt, 0).UTC()
-				b.AvailableAt = &t
+			if len(bs.Releases) > 0 {
+				rels := make([]portalapi.BudgetRelease, 0, len(bs.Releases))
+				for _, r := range bs.Releases {
+					rels = append(rels, portalapi.BudgetRelease{At: time.Unix(r.At, 0).UTC(), Seconds: r.Seconds})
+				}
+				b.Releases = &rels
 			}
-			if bs.OldestExpires > 0 {
-				t := time.Unix(bs.OldestExpires, 0).UTC()
-				b.OldestExpires = &t
-			}
-			budgets = append(budgets, b)
-		}
-		me.Budgets = &budgets
-	}
+
+			return b
+		},
+	)
 
 	return me, meSnap.AccessState, meSnap.SelfReserveEnabled, meSnap.Budgets
 }
@@ -589,14 +635,20 @@ func buildMemberActivitySummary(
 			activeSet[r.UserName] = struct{}{}
 		}
 		if r.UserID == callerID {
-			myReqs = append(myReqs, portalapi.ActiveRequest{
-				Id:        int64(r.ID), //nolint:gosec // monotonic ID fits in int64
-				User:      r.UserID,
-				UserName:  r.UserName,
-				Client:    r.ClientID,
-				Model:     r.Model,
-				StartedAt: r.StartedAt,
-			})
+			ar := portalapi.ActiveRequest{
+				Id:           int64(r.ID), //nolint:gosec // monotonic ID fits in int64
+				User:         r.UserID,
+				UserName:     r.UserName,
+				Client:       r.ClientID,
+				Model:        r.Model,
+				StartedAt:    r.StartedAt,
+				FirstTokenAt: optional(r.FirstTokenAt),
+			}
+			if r.StreamedTokens > 0 {
+				toks := r.StreamedTokens
+				ar.StreamedTokens = &toks
+			}
+			myReqs = append(myReqs, ar)
 		}
 	}
 	activeUsers := make([]string, 0, len(activeSet))

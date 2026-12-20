@@ -314,10 +314,11 @@ func (s Summary) DecodeSeconds() float64 {
 
 // StreamObserver incrementally parses SSE chunks for one streaming response.
 type StreamObserver struct {
-	endpoint Endpoint
-	now      func() time.Time
-	buf      []byte
-	summary  Summary
+	endpoint    Endpoint
+	now         func() time.Time
+	buf         []byte
+	summary     Summary
+	tokenChunks int64
 
 	// Anthropic Messages splits usage across message_start and message_delta.
 	anthropicInput         int64
@@ -398,6 +399,12 @@ func (o *StreamObserver) markToken() {
 	}
 
 	o.summary.LastTokenAt = t
+	o.tokenChunks++
+}
+
+// Progress returns the first observed token timestamp and streaming chunk count so far.
+func (o *StreamObserver) Progress() (time.Time, int64) {
+	return o.summary.FirstTokenAt, o.tokenChunks
 }
 
 func (o *StreamObserver) processLine(line []byte) {

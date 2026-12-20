@@ -859,65 +859,91 @@ func (s *Server) buildStatus() api.Status {
 
 	ranks, scoredTotal := computeOverallRanks(snap.DiscoveredModels, s.meta.Models)
 	for _, m := range snap.DiscoveredModels {
-		mc := s.meta.Models[m]
-		kind := api.Chat
-		if mc.Kind != "" {
-			kind = api.ModelKind(mc.Kind)
-		} else if dk := snap.ModelKinds[m]; dk != "" {
-			kind = api.ModelKind(dk)
-		}
-		am := api.Model{
-			Id:            m,
-			Kind:          &kind,
-			Upstream:      optional(snap.ModelUpstreams[m]),
-			MemberEnabled: snap.ModelMemberEnabled[m],
-			LastUsed:      optional(snap.ModelLastUsed[m]),
-			Url:           optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
-			Runtime:       apiModelRuntime(snap.ModelRuntime, m),
-		}
-
-		tags := make([]string, 0, len(mc.Tags))
-		for _, raw := range mc.Tags {
-			if t := strings.TrimSpace(raw); t != "" {
-				tags = append(tags, t)
-			}
-		}
-		if len(tags) > 0 {
-			am.Tags = &tags
-		}
-
-		if mc.Scores.HasAny() {
-			sc := &api.ModelScores{
-				Overall: mc.Scores.Overall,
-				Coding:  mc.Scores.Coding,
-				General: mc.Scores.General,
-				Source:  optional(strings.TrimSpace(mc.Scores.Source)),
-			}
-			if r := ranks[m]; r > 0 && scoredTotal >= 2 {
-				sc.Rank = &r
-				sc.ScoredTotal = &scoredTotal
-			}
-
-			am.Scores = sc
-		}
-
-		applyAdminModelMeta(&am, mc, snap.ModelContextWindows[m])
-
-		st.Models = append(st.Models, am)
+		st.Models = append(st.Models, s.buildAdminModel(snap, m, ranks, scoredTotal))
 	}
 
-	for _, r := range snap.ActiveRequestList {
-		st.Requests = append(st.Requests, api.ActiveRequest{
-			Id:        int64(r.ID), //nolint:gosec // request IDs are a counter that never reaches 2^63
-			User:      r.UserID,
-			UserName:  r.UserName,
-			Client:    r.ClientID,
-			Model:     r.Model,
-			StartedAt: r.StartedAt,
-		})
+	if snap.LiveStreamingRequests > 0 {
+		v := snap.LiveStreamingRequests
+		st.Concurrency.Streaming = &v
 	}
+	if snap.LiveStreamedTokens > 0 {
+		v := snap.LiveStreamedTokens
+		st.Concurrency.StreamedTokens = &v
+	}
+
+	st.Requests = buildAdminActiveRequests(snap.ActiveRequestList)
 
 	return st
+}
+
+func (s *Server) buildAdminModel(snap policy.Snapshot, m string, ranks map[string]int, scoredTotal int) api.Model {
+	mc := s.meta.Models[m]
+	kind := api.Chat
+	if mc.Kind != "" {
+		kind = api.ModelKind(mc.Kind)
+	} else if dk := snap.ModelKinds[m]; dk != "" {
+		kind = api.ModelKind(dk)
+	}
+	am := api.Model{
+		Id:            m,
+		Kind:          &kind,
+		Upstream:      optional(snap.ModelUpstreams[m]),
+		MemberEnabled: snap.ModelMemberEnabled[m],
+		LastUsed:      optional(snap.ModelLastUsed[m]),
+		Url:           optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
+		Runtime:       apiModelRuntime(snap.ModelRuntime, m),
+	}
+
+	tags := make([]string, 0, len(mc.Tags))
+	for _, raw := range mc.Tags {
+		if t := strings.TrimSpace(raw); t != "" {
+			tags = append(tags, t)
+		}
+	}
+	if len(tags) > 0 {
+		am.Tags = &tags
+	}
+
+	if mc.Scores.HasAny() {
+		sc := &api.ModelScores{
+			Overall: mc.Scores.Overall,
+			Coding:  mc.Scores.Coding,
+			General: mc.Scores.General,
+			Source:  optional(strings.TrimSpace(mc.Scores.Source)),
+		}
+		if r := ranks[m]; r > 0 && scoredTotal >= 2 {
+			sc.Rank = &r
+			sc.ScoredTotal = &scoredTotal
+		}
+
+		am.Scores = sc
+	}
+
+	applyAdminModelMeta(&am, mc, snap.ModelContextWindows[m])
+
+	return am
+}
+
+func buildAdminActiveRequests(list []policy.ActiveRequestSnapshot) []api.ActiveRequest {
+	out := make([]api.ActiveRequest, 0, len(list))
+	for _, r := range list {
+		ar := api.ActiveRequest{
+			Id:           int64(r.ID), //nolint:gosec // request IDs are a counter that never reaches 2^63
+			User:         r.UserID,
+			UserName:     r.UserName,
+			Client:       r.ClientID,
+			Model:        r.Model,
+			StartedAt:    r.StartedAt,
+			FirstTokenAt: optional(r.FirstTokenAt),
+		}
+		if r.StreamedTokens > 0 {
+			toks := r.StreamedTokens
+			ar.StreamedTokens = &toks
+		}
+		out = append(out, ar)
+	}
+
+	return out
 }
 
 func applyAdminModelMeta(am *api.Model, mc config.ModelConfig, discoveredCtx int) {
@@ -1068,32 +1094,55 @@ func apiUser(u policy.UserSnapshot) api.User {
 		out.Clients = append(out.Clients, entry)
 	}
 
-	if len(u.Budgets) > 0 {
-		budgets := make([]api.UserBudget, 0, len(u.Budgets))
-		for _, bs := range u.Budgets {
-			b := api.UserBudget{
-				Id:            bs.ID,
-				Label:         bs.Label,
-				WindowSeconds: bs.WindowSeconds,
-				UsedSeconds:   bs.UsedSeconds,
-				LimitSeconds:  bs.LimitSeconds,
-				Utilization:   bs.Utilization,
-				Exhausted:     bs.Exhausted,
-			}
-			if bs.AvailableAt > 0 {
-				t := time.Unix(bs.AvailableAt, 0).UTC()
-				b.AvailableAt = &t
-			}
-			if bs.OldestExpires > 0 {
-				t := time.Unix(bs.OldestExpires, 0).UTC()
-				b.OldestExpires = &t
-			}
-			budgets = append(budgets, b)
+	out.Budgets = mapUserBudgets(u.Budgets, func(bs policy.BudgetStatus, availAt, oldestExp *time.Time) api.UserBudget {
+		b := api.UserBudget{
+			Id:            bs.ID,
+			Label:         bs.Label,
+			WindowSeconds: bs.WindowSeconds,
+			UsedSeconds:   bs.UsedSeconds,
+			LimitSeconds:  bs.LimitSeconds,
+			Utilization:   bs.Utilization,
+			Exhausted:     bs.Exhausted,
+			AvailableAt:   availAt,
+			OldestExpires: oldestExp,
 		}
-		out.Budgets = &budgets
-	}
+		if len(bs.Releases) > 0 {
+			rels := make([]api.BudgetRelease, 0, len(bs.Releases))
+			for _, r := range bs.Releases {
+				rels = append(rels, api.BudgetRelease{At: time.Unix(r.At, 0).UTC(), Seconds: r.Seconds})
+			}
+			b.Releases = &rels
+		}
+
+		return b
+	})
 
 	return out
+}
+
+func mapUserBudgets[T any](
+	in []policy.BudgetStatus,
+	build func(bs policy.BudgetStatus, availAt, oldestExp *time.Time) T,
+) *[]T {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]T, 0, len(in))
+	for _, bs := range in {
+		var availAt, oldestExp *time.Time
+		if bs.AvailableAt > 0 {
+			t := time.Unix(bs.AvailableAt, 0).UTC()
+			availAt = &t
+		}
+		if bs.OldestExpires > 0 {
+			t := time.Unix(bs.OldestExpires, 0).UTC()
+			oldestExp = &t
+		}
+		out = append(out, build(bs, availAt, oldestExp))
+	}
+
+	return &out
 }
 
 func apiAccess(state policy.AccessState) api.UserAccess {
@@ -1133,6 +1182,10 @@ func apiActivityEvent(ev activity.Record) api.ActivityEvent {
 		Denied:       ev.Denied,
 		Reason:       optional(ev.Reason),
 		ReasonDetail: optional(ev.ReasonDetail),
+	}
+	if ev.RuntimeState != "" {
+		rs := api.ModelLoadState(ev.RuntimeState)
+		e.RuntimeState = &rs
 	}
 	if ev.Listener != "" {
 		l := api.ActivityEventListener(ev.Listener)

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks'
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 
 import type { Status } from '../api'
 import { APIKeysPanel } from '../components/APIKeysPanel'
@@ -18,16 +18,19 @@ import {
   reconcileSelectedIds,
   type ConnectModel,
 } from '../connectTemplates'
-import { scoreTone } from '../format'
-import type { MemberStatus } from '../portalApi'
+import { denialReasonDescription, formatElapsedMs, scoreTone } from '../format'
+import { listMyActivity, type MemberStatus, type PortalActivityEvent } from '../portalApi'
 import { copyTextToClipboard, portalOrigin, PREVIEW_PORTAL_ORIGIN } from '../portalBaseUrl'
 
 interface ConnectViewProps {
   status?: MemberStatus
   adminStatus?: Status
+  search?: string
+  nowMs?: number
   previewMode?: boolean
   onRefresh?: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
+  onNavigate?: (to: string) => void
 }
 
 type ClientTab = 'opencode' | 'other' | 'claude' | 'codex' | 'curl'
@@ -172,7 +175,16 @@ function capabilityLabels(m: ConnectModel): string[] {
   return labels
 }
 
-export function ConnectView({ status, adminStatus, previewMode, onRefresh, onNotify }: ConnectViewProps) {
+export function ConnectView({
+  status,
+  adminStatus,
+  search,
+  nowMs,
+  previewMode,
+  onRefresh,
+  onNotify,
+  onNavigate,
+}: ConnectViewProps) {
   const [client, setClient] = useState<ClientTab>('opencode')
   const [openCodeMode, setOpenCodeMode] = useState<'merge' | 'full'>('merge')
   const [claudeMode, setClaudeMode] = useState<'shell' | 'settings'>('shell')
@@ -180,6 +192,15 @@ export function ConnectView({ status, adminStatus, previewMode, onRefresh, onNot
   const [selectedOpenCodeIds, setSelectedOpenCodeIds] = useState<string[] | null>(null)
   const [selectedChatModel, setSelectedChatModel] = useState<string>('')
   const [selectedAnyModel, setSelectedAnyModel] = useState<string>('')
+  const [watchingSince, setWatchingSince] = useState<string | null>(null)
+  const [detectedEvent, setDetectedEvent] = useState<PortalActivityEvent | null>(null)
+
+  const requestedModel = useMemo(() => {
+    if (!search) {
+      return ''
+    }
+    return new URLSearchParams(search).get('model') ?? ''
+  }, [search])
 
   const isAdminAPIKeyMode = Boolean(adminStatus) && !previewMode
   const adminProxyURL = adminStatus?.ui?.proxy_url?.trim().replace(/\/+$/, '') || ''
@@ -229,21 +250,77 @@ export function ConnectView({ status, adminStatus, previewMode, onRefresh, onNot
     })
   }, [chatModels])
 
+  const appliedRequestedRef = useRef('')
   useEffect(() => {
     const fallbackChat = defaultChatModelId(allModels)
+    const shouldApplyRequested =
+      Boolean(requestedModel) &&
+      appliedRequestedRef.current !== requestedModel &&
+      allModels.some((m) => m.id === requestedModel)
+    const wantedChat =
+      shouldApplyRequested && chatModels.some((m) => m.id === requestedModel) ? requestedModel : ''
+    const wantedAny = shouldApplyRequested ? requestedModel : ''
+    if (shouldApplyRequested) {
+      appliedRequestedRef.current = requestedModel
+    } else if (!requestedModel) {
+      appliedRequestedRef.current = ''
+    }
     setSelectedChatModel((prev) => {
+      if (wantedChat) {
+        return wantedChat
+      }
       if (prev && chatModels.some((m) => m.id === prev)) {
         return prev
       }
       return fallbackChat
     })
     setSelectedAnyModel((prev) => {
+      if (wantedAny) {
+        return wantedAny
+      }
       if (prev && allModels.some((m) => m.id === prev)) {
         return prev
       }
       return fallbackChat || allModels[0]?.id || ''
     })
-  }, [allModels, chatModels])
+    if (wantedChat) {
+      setSelectedOpenCodeIds((prev) => {
+        const current = reconcileSelectedIds(prev, chatModels)
+        return current.includes(wantedChat) ? current : [wantedChat, ...current]
+      })
+    }
+  }, [allModels, chatModels, requestedModel])
+
+  const hasStatus = Boolean(status)
+  useEffect(() => {
+    if (!watchingSince || previewMode || !hasStatus) {
+      return
+    }
+    let active = true
+    const ctrl = new AbortController()
+    const poll = () => {
+      listMyActivity({ since: watchingSince, limit: 1, sort: 'newest' }, ctrl.signal)
+        .then((page) => {
+          if (!active) return
+          if (page.events.length > 0) {
+            setDetectedEvent(page.events[0])
+            setWatchingSince(null)
+            onNotify(
+              page.events[0].denied || page.events[0].status >= 400 ? 'err' : 'ok',
+              `Received request on ${page.events[0].model || page.events[0].endpoint} (HTTP ${page.events[0].status})`,
+            )
+          }
+        })
+        .catch(() => {})
+    }
+    poll()
+    const timer = window.setInterval(poll, 2500)
+    return () => {
+      active = false
+      ctrl.abort()
+      window.clearInterval(timer)
+    }
+  }, [watchingSince, previewMode, hasStatus, onNotify])
 
   const selectedOpenCodeModels = useMemo(() => {
     const chosen = new Set(openCodeIds)
@@ -314,7 +391,87 @@ export function ConnectView({ status, adminStatus, previewMode, onRefresh, onNot
           previewMode={previewMode}
           onRefresh={onRefresh}
           onNotify={onNotify}
+          onNavigate={onNavigate}
         />
+      )}
+
+      {status && !isAdminAPIKeyMode && !previewMode && (
+        <section class="panel" aria-label="Live connection check">
+          <div class="panel-head">
+            <h2 class="panel-title">Connection Check</h2>
+            <div class="row-actions">
+              {watchingSince ? (
+                <button type="button" class="btn sm" onClick={() => setWatchingSince(null)}>
+                  Stop watching
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  class="btn sm primary"
+                  onClick={() => {
+                    setDetectedEvent(null)
+                    setWatchingSince(new Date((nowMs ?? Date.now()) - 1000).toISOString())
+                  }}
+                >
+                  {detectedEvent ? 'Watch again' : 'Watch for test request'}
+                </button>
+              )}
+            </div>
+          </div>
+          <div class="connect-body">
+            {watchingSince ? (
+              <div class="live-stage">
+                <span class="live-pulse-dot" aria-hidden="true" />
+                <span>
+                  Waiting for your next request... Run a snippet below or send a message from your
+                  client.
+                </span>
+              </div>
+            ) : detectedEvent ? (
+              <div class="connect-check-result">
+                <div class="pill-list">
+                  <span
+                    class={`badge ${
+                      detectedEvent.denied
+                        ? 'warn'
+                        : detectedEvent.status >= 200 && detectedEvent.status < 300
+                          ? 'ok'
+                          : 'fail'
+                    } num`}
+                  >
+                    HTTP {detectedEvent.status}
+                  </span>
+                  <span class="mono">{detectedEvent.model || detectedEvent.endpoint}</span>
+                  <span class="pill">{detectedEvent.client}</span>
+                  {detectedEvent.listener && <span class="pill">{detectedEvent.listener}</span>}
+                  {detectedEvent.ttft_ms ? (
+                    <span class="muted num">TTFT {formatElapsedMs(detectedEvent.ttft_ms)}</span>
+                  ) : null}
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      class="btn sm"
+                      onClick={() => onNavigate(`/activity?id=${detectedEvent.id}`)}
+                    >
+                      Inspect
+                    </button>
+                  )}
+                </div>
+                {(detectedEvent.reason_detail || detectedEvent.reason) && (
+                  <p class="muted" style={{ margin: '6px 0 0' }}>
+                    {detectedEvent.reason_detail || denialReasonDescription(detectedEvent.reason)}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p class="connect-sub" style={{ margin: 0 }}>
+                After configuring a client below, click <strong>Watch for test request</strong> and
+                send a test prompt. kapi will confirm when your request arrives without asking you to
+                paste any API key into the browser.
+              </p>
+            )}
+          </div>
+        </section>
       )}
 
       <section class="panel">

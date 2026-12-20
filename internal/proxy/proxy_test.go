@@ -1356,3 +1356,97 @@ func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
 	require.Equal(t, "auto_reserve", recent[0].Reason)
 	require.Contains(t, recent[0].ReasonDetail, "Alice")
 }
+
+func TestProxyJSONErrorReasonAndCancelWhileReadingBody(t *testing.T) {
+	t.Parallel()
+
+	hdrSent := make(chan struct{})
+	releaseBody := make(chan struct{})
+	var holdBody atomic.Bool
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !holdBody.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"boom"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		fl, _ := w.(http.Flusher)
+		_, _ = w.Write([]byte(`{"partial":`))
+		if fl != nil {
+			fl.Flush()
+		}
+		close(hdrSent)
+		<-releaseBody
+	}))
+	t.Cleanup(up.Close)
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{
+		"bob": {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"bob_cli": {User: "bob", Key: "sk-bob"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	store := activity.NewStore(100, time.Now)
+	t.Cleanup(func() { _ = store.Close() })
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, err := proxy.New(cfg, eng, col, store, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// Upstream 500 JSON response persists reason "upstream_error" so Activity drill-down matches.
+	req500 := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req500.Header.Set("Authorization", "Bearer sk-bob")
+	rec500 := httptest.NewRecorder()
+	h.ServeHTTP(rec500, req500)
+	require.Equal(t, http.StatusInternalServerError, rec500.Code)
+
+	store.Flush()
+	page := store.Query(activity.Query{Reason: "upstream_error", Limit: 10})
+	require.Len(t, page.Events, 1)
+	require.Equal(t, http.StatusInternalServerError, page.Events[0].Status)
+	require.Equal(t, "upstream_error", page.Events[0].Reason)
+
+	// Canceling while reading an open JSON response body records 503 request_aborted, not 502 upstream_error.
+	holdBody.Store(true)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		reqHold := httptest.NewRequestWithContext(
+			context.Background(),
+			http.MethodPost,
+			"/v1/chat/completions",
+			strings.NewReader(`{"model":"m1"}`),
+		)
+		reqHold.Header.Set("Authorization", "Bearer sk-bob")
+		recHold := httptest.NewRecorder()
+		h.ServeHTTP(recHold, reqHold)
+		done <- recHold
+	}()
+
+	<-hdrSent
+	snap := eng.Snapshot()
+	require.Len(t, snap.ActiveRequestList, 1)
+	require.True(t, eng.CancelUserRequest("bob", snap.ActiveRequestList[0].ID))
+
+	recHold := <-done
+	close(releaseBody)
+	require.Equal(t, http.StatusServiceUnavailable, recHold.Code)
+
+	store.Flush()
+	recent := store.Recent()
+	require.NotEmpty(t, recent)
+	require.Equal(t, http.StatusServiceUnavailable, recent[0].Status)
+	require.Equal(t, "request_aborted", recent[0].Reason)
+}

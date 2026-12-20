@@ -1,6 +1,8 @@
-import { useState } from 'preact/hooks'
+import { useEffect, useMemo, useState } from 'preact/hooks'
 
-import { createMyAPIKey, revokeMyAPIKey, type MemberStatus } from '../portalApi'
+import { getUsage, type ClientUsage } from '../api'
+import { formatAge, formatTokens } from '../format'
+import { createMyAPIKey, getMyUsage, revokeMyAPIKey, type MemberStatus } from '../portalApi'
 import { copyTextToClipboard } from '../portalBaseUrl'
 
 interface APIKeysPanelProps {
@@ -8,16 +10,63 @@ interface APIKeysPanelProps {
   previewMode?: boolean
   onRefresh?: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
+  onNavigate?: (to: string) => void
 }
 
-export function APIKeysPanel({ status, previewMode, onRefresh, onNotify }: APIKeysPanelProps) {
+const STALE_KEY_MS = 30 * 24 * 3600 * 1000
+
+export function APIKeysPanel({
+  status,
+  previewMode,
+  onRefresh,
+  onNotify,
+  onNavigate,
+}: APIKeysPanelProps) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [revokingId, setRevokingId] = useState<string | null>(null)
   const [created, setCreated] = useState<{ id: string; name: string; secret: string } | null>(null)
   const [copiedSecret, setCopiedSecret] = useState(false)
+  const [clientStats, setClientStats] = useState<ClientUsage[]>([])
+  const [oldestAt, setOldestAt] = useState<string | undefined>(undefined)
 
   const runtimeKeys = status.me.clients.filter((c) => Boolean(c.key))
+  const hasRuntimeKeys = runtimeKeys.length > 0
+
+  useEffect(() => {
+    if (!hasRuntimeKeys) {
+      return
+    }
+    let active = true
+    const ctrl = new AbortController()
+    const promise = previewMode
+      ? getUsage({ range: '30d', group_by: 'client', user: status.me.id }, ctrl.signal)
+      : getMyUsage({ range: '30d', group_by: 'client' }, ctrl.signal)
+    promise
+      .then((rep) => {
+        if (active) {
+          setClientStats(rep.clients ?? [])
+          setOldestAt(rep.oldest_at)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+      ctrl.abort()
+    }
+  }, [previewMode, status.me.id, hasRuntimeKeys])
+
+  const statsByClient = useMemo(() => {
+    const map = new Map<string, ClientUsage>()
+    for (const c of clientStats) {
+      map.set(c.client, c)
+    }
+    return map
+  }, [clientStats])
+
+  const nowMs = Date.now()
+  const oldestMs = oldestAt ? Date.parse(oldestAt) : 0
+
   const maxKeys = status.max_api_keys
   const canCreate = !previewMode && maxKeys > 0 && runtimeKeys.length < maxKeys && !created
   const proxyURL = status.proxy_url?.trim().replace(/\/+$/, '') || ''
@@ -173,6 +222,8 @@ export function APIKeysPanel({ status, previewMode, onRefresh, onNotify }: APIKe
                 <tr>
                   <th>Name</th>
                   <th>Key prefix</th>
+                  <th>Last used</th>
+                  <th class="right">30d Activity</th>
                   <th>Created</th>
                   {!previewMode && <th class="right"></th>}
                 </tr>
@@ -180,16 +231,58 @@ export function APIKeysPanel({ status, previewMode, onRefresh, onNotify }: APIKe
               <tbody>
                 {runtimeKeys.map((c) => {
                   const meta = c.key!
+                  const createdMs = meta.created_at ? Date.parse(meta.created_at) : 0
                   const createdLabel = meta.created_at
                     ? new Date(meta.created_at).toLocaleDateString()
                     : '-'
+                  const usage = statsByClient.get(c.id)
+                  const lastUsed = usage?.last_used_at
+                  const lastUsedMs = lastUsed ? Date.parse(lastUsed) : 0
+                  const hasFull30dHistory = oldestMs > 0 && nowMs - oldestMs >= STALE_KEY_MS
+                  const isStale =
+                    (lastUsedMs > 0 && nowMs - lastUsedMs > STALE_KEY_MS) ||
+                    (!lastUsedMs && hasFull30dHistory && createdMs > 0 && nowMs - createdMs > STALE_KEY_MS)
                   return (
                     <tr key={c.id}>
                       <td>
-                        <div class="cell-main">{meta.name}</div>
+                        <div class="cell-main">
+                          {meta.name}
+                          {isStale && (
+                            <span
+                              class="pill warn"
+                              style={{ marginLeft: '6px' }}
+                              title="Unused for over 30 days. Consider revoking if no longer needed."
+                            >
+                              Unused 30d+
+                            </span>
+                          )}
+                        </div>
                         <div class="muted mono cell-sub">{c.id}</div>
                       </td>
                       <td class="mono">{meta.prefix}...</td>
+                      <td class="muted num">
+                        {lastUsed ? formatAge(lastUsed, nowMs) : 'No retained activity'}
+                      </td>
+                      <td class="right mono num">
+                        {usage && usage.requests > 0 ? (
+                          onNavigate ? (
+                            <a
+                              href={`/activity?client=${encodeURIComponent(c.id)}`}
+                              onClick={(e) => {
+                                e.preventDefault()
+                                onNavigate(`/activity?client=${encodeURIComponent(c.id)}`)
+                              }}
+                              title="Inspect this key's activity"
+                            >
+                              {usage.requests} req · {formatTokens(usage.total_tokens)}
+                            </a>
+                          ) : (
+                            `${usage.requests} req · ${formatTokens(usage.total_tokens)}`
+                          )
+                        ) : (
+                          <span class="muted">0 req</span>
+                        )}
+                      </td>
                       <td class="muted num">{createdLabel}</td>
                       {!previewMode && (
                         <td class="right">

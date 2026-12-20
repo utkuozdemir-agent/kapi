@@ -49,6 +49,32 @@ func (e *Engine) ClearUpstreamRuntime(upstreamID string) {
 	e.mu.Unlock()
 }
 
+// ModelRuntimeState returns the current best-effort residency state for modelID
+// from the ephemeral in-memory telemetry map, or empty string when unknown.
+func (e *Engine) ModelRuntimeState(modelID string) ModelLoadState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.upstreamRuntime) == 0 {
+		return ""
+	}
+
+	norm := e.normalizeModelLocked(modelID)
+	uid := e.modelUpstreams[norm]
+	rt, ok := e.upstreamRuntime[uid]
+	if !ok || rt.Error != "" {
+		return ""
+	}
+	if mr, found := rt.Models[norm]; found {
+		return mr.State
+	}
+	if rt.DefaultUnloaded {
+		return ModelStateUnloaded
+	}
+
+	return ""
+}
+
 func (e *Engine) populateRuntimeLocked(snap *Snapshot) {
 	if len(e.upstreamRuntime) == 0 {
 		return

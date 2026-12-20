@@ -118,6 +118,8 @@ type activeReq struct {
 	startedAt         time.Time
 	cancel            context.CancelFunc
 	exemptConcurrency bool
+	firstTokenUnixNs  atomic.Int64
+	streamedTokens    atomic.Int64
 }
 
 // AdmitOptions controls per-request admission behavior.
@@ -149,9 +151,23 @@ type Decision struct {
 type Lease struct {
 	engine       *Engine
 	id           uint64
+	req          *activeReq
 	autoReserved bool
 	released     bool
 	mu           sync.Mutex
+}
+
+// UpdateStreamProgress records lock-free streaming progress for live UI indicators.
+func (l *Lease) UpdateStreamProgress(firstTokenAt time.Time, streamedTokens int64) {
+	if l == nil || l.req == nil {
+		return
+	}
+	if !firstTokenAt.IsZero() && l.req.firstTokenUnixNs.Load() == 0 {
+		l.req.firstTokenUnixNs.CompareAndSwap(0, firstTokenAt.UTC().UnixNano())
+	}
+	if streamedTokens > 0 {
+		l.req.streamedTokens.Store(streamedTokens)
+	}
 }
 
 // AutoReserved reports whether this admission acquired or extended Auto-Reserve.
@@ -185,12 +201,14 @@ func (l *Lease) Release() {
 
 // ActiveRequestSnapshot describes one in-flight request for the admin UI.
 type ActiveRequestSnapshot struct {
-	ID        uint64
-	UserID    string
-	UserName  string
-	ClientID  string
-	Model     string
-	StartedAt time.Time
+	ID             uint64
+	UserID         string
+	UserName       string
+	ClientID       string
+	Model          string
+	StartedAt      time.Time
+	FirstTokenAt   time.Time
+	StreamedTokens int64
 }
 
 // ClientSummary describes one configured or runtime-created client belonging to a User.
@@ -309,6 +327,8 @@ type Snapshot struct {
 	TotalActiveInFlight          int
 	CountedActiveInFlight        int
 	MaxConcurrentRequests        int
+	LiveStreamingRequests        int
+	LiveStreamedTokens           int64
 	Upstream                     UpstreamHealth
 	Upstreams                    []NamedUpstreamHealth
 	UpstreamRuntime              map[string]UpstreamRuntime
@@ -934,7 +954,7 @@ func (e *Engine) AdmitWithOptions(
 
 	e.nextReqID++
 	reqID := e.nextReqID
-	e.active[reqID] = &activeReq{
+	req := &activeReq{
 		id:                reqID,
 		userID:            userID,
 		clientID:          clientID,
@@ -946,6 +966,7 @@ func (e *Engine) AdmitWithOptions(
 		cancel:            cancel,
 		exemptConcurrency: opts.ExemptConcurrency,
 	}
+	e.active[reqID] = req
 
 	limit := 0
 	avail := 0
@@ -961,6 +982,7 @@ func (e *Engine) AdmitWithOptions(
 	}, &Lease{
 		engine:       e,
 		id:           reqID,
+		req:          req,
 		autoReserved: acquiredAuto != nil,
 	}
 }
@@ -1197,9 +1219,23 @@ func (e *Engine) AbortRequests() int {
 // CancelRequest cancels a single in-flight request by ID.
 // It returns true if the request was found and had a cancel function.
 func (e *Engine) CancelRequest(reqID uint64) bool {
+	return e.cancelRequest(reqID, "")
+}
+
+// CancelUserRequest cancels a single in-flight request owned by userID.
+// It returns true only if the request exists, belongs to userID, and has a cancel function.
+func (e *Engine) CancelUserRequest(userID string, reqID uint64) bool {
+	if userID == "" {
+		return false
+	}
+
+	return e.cancelRequest(reqID, userID)
+}
+
+func (e *Engine) cancelRequest(reqID uint64, ownerUserID string) bool {
 	e.mu.Lock()
 	var cancelFn context.CancelFunc
-	if req, ok := e.active[reqID]; ok && req.cancel != nil {
+	if req, ok := e.active[reqID]; ok && req.cancel != nil && (ownerUserID == "" || req.userID == ownerUserID) {
 		cancelFn = req.cancel
 	}
 	e.mu.Unlock()
@@ -2313,13 +2349,24 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 		}
 
 		activeByUser[req.userID][req.model] = struct{}{}
+		var firstTokAt time.Time
+		if ns := req.firstTokenUnixNs.Load(); ns > 0 {
+			firstTokAt = time.Unix(0, ns).UTC()
+		}
+		streamed := req.streamedTokens.Load()
+		if streamed > 0 || !firstTokAt.IsZero() {
+			snap.LiveStreamingRequests++
+			snap.LiveStreamedTokens += streamed
+		}
 		reqList = append(reqList, ActiveRequestSnapshot{
-			ID:        req.id,
-			UserID:    req.userID,
-			UserName:  uName,
-			ClientID:  req.clientID,
-			Model:     req.model,
-			StartedAt: req.startedAt,
+			ID:             req.id,
+			UserID:         req.userID,
+			UserName:       uName,
+			ClientID:       req.clientID,
+			Model:          req.model,
+			StartedAt:      req.startedAt,
+			FirstTokenAt:   firstTokAt,
+			StreamedTokens: streamed,
 		})
 	}
 
@@ -2455,7 +2502,7 @@ func (e *Engine) populateUsersLocked(
 			LastActive:                e.userLastActive[uid],
 			SessionRequests:           e.userSessionReqs[uid],
 			SessionTokens:             e.userSessionToks[uid],
-			Budgets:                   e.userBudgetStatusesLocked(uid, now),
+			Budgets:                   e.userBudgetStatusesLocked(uid, now, true),
 		})
 	}
 }
@@ -2545,7 +2592,7 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 		Role:      string(u.Role),
 		Models:    models,
 		ModelInfo: modelInfo,
-		Budgets:   e.userBudgetStatusesLocked(userID, now),
+		Budgets:   e.userBudgetStatusesLocked(userID, now, true),
 	}
 	if maxConc := e.cfg.Upstream.MaxConcurrentRequests; maxConc > 0 {
 		active := e.countedActiveLocked()

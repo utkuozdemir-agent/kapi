@@ -138,29 +138,61 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                   <th>User</th>
                   <th>Client</th>
                   <th>Model</th>
+                  <th>Progress</th>
                   <th class="right">Elapsed</th>
                   <th class="right">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {status.requests.map((req) => (
-                  <tr key={req.id}>
-                    <td class="cell-main">{req.user_name}</td>
-                    <td class="mono muted">{req.client}</td>
-                    <td class="mono">{req.model}</td>
-                    <td class="right mono num">{formatElapsedSince(req.started_at, nowMs)}</td>
-                    <td class="right">
-                      <button
-                        type="button"
-                        class="btn sm danger"
-                        disabled={busyId === req.id}
-                        onClick={() => void cancelRequest(req.id)}
-                      >
-                        Cancel
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {status.requests.map((req) => {
+                  const firstMs = req.first_token_at ? Date.parse(req.first_token_at) : 0
+                  const streamed = req.streamed_tokens ?? 0
+                  const isStreaming = firstMs > 0 || streamed > 0
+                  return (
+                    <tr key={req.id}>
+                      <td class="cell-main">{req.user_name}</td>
+                      <td class="mono muted">{req.client}</td>
+                      <td class="mono">{req.model}</td>
+                      <td>
+                        <span class="live-stage num">
+                          <span
+                            class={`live-pulse-dot ${isStreaming ? 'streaming' : 'waiting'}`}
+                            aria-hidden="true"
+                          />
+                          {isStreaming ? (
+                            <>
+                              <span class="ok">Streaming</span>
+                              {streamed > 0 && (
+                                <>
+                                  <span class="muted">
+                                    · {streamed.toLocaleString()} chunks
+                                  </span>
+                                  <InfoTip
+                                    text="SSE output chunks received so far. Depending on the backend and speculative decoding, one chunk is roughly 1 to 4 tokens. Exact token counts are reported when the stream finishes."
+                                    label="About streamed chunks"
+                                  />
+                                </>
+                              )}
+                            </>
+                          ) : (
+                            <span class="warn">Waiting for first token</span>
+                          )}
+                        </span>
+                      </td>
+                      <td class="right mono num">{formatElapsedSince(req.started_at, nowMs)}</td>
+                      <td class="right">
+                        <button
+                          type="button"
+                          class="btn sm danger"
+                          disabled={busyId === req.id}
+                          onClick={() => void cancelRequest(req.id)}
+                        >
+                          Cancel
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

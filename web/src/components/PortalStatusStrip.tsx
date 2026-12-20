@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'preact/hooks'
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 
-import { formatClockWithRemaining } from '../format'
+import { formatClockWithRemaining, formatTokens } from '../format'
 import { cancelMyReservation, setMyReservation, type MemberStatus } from '../portalApi'
 import { InfoTip } from './InfoTip'
 import { Popover } from './Popover'
@@ -27,6 +27,97 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
   const [reserveOpen, setReserveOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
+  const [watchOpen, setWatchOpen] = useState(() => {
+    try {
+      return window.localStorage.getItem('kapi_notify_open') === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const isBlockedNow =
+    status.maintenance.enabled ||
+    status.me.access === 'paused' ||
+    status.me.access === 'waiting' ||
+    Boolean(exhaustedBudgetSummary(status.me.budgets))
+
+  const prevBlockedRef = useRef(isBlockedNow)
+
+  useEffect(() => {
+    const wasBlocked = prevBlockedRef.current
+    prevBlockedRef.current = isBlockedNow
+
+    if (!watchOpen) {
+      return
+    }
+    if (!isBlockedNow) {
+      setWatchOpen(false)
+      try {
+        window.localStorage.removeItem('kapi_notify_open')
+      } catch {
+        // Ignore storage restrictions.
+      }
+      if (wasBlocked) {
+        onNotify('ok', 'Server is open and ready for your requests')
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          try {
+            new Notification('kapi: server is open', {
+              body: 'Your access is available again.',
+            })
+          } catch {
+            // Ignore browser notification restrictions.
+          }
+        }
+      }
+    }
+  }, [isBlockedNow, watchOpen, onNotify])
+
+  useEffect(() => {
+    if (readOnly) {
+      return
+    }
+    const baseTitle = 'kapi'
+    if (watchOpen && isBlockedNow) {
+      document.title = '● Waiting · kapi'
+    } else if ((status.concurrency.streaming ?? 0) > 0) {
+      document.title = `● ${status.concurrency.streaming} live · kapi`
+    } else {
+      document.title = baseTitle
+    }
+    return () => {
+      document.title = baseTitle
+    }
+  }, [readOnly, watchOpen, isBlockedNow, status.concurrency.streaming])
+
+  const toggleNotifyWhenOpen = async () => {
+    if (readOnly) {
+      return
+    }
+    if (watchOpen) {
+      setWatchOpen(false)
+      try {
+        window.localStorage.removeItem('kapi_notify_open')
+      } catch {
+        // Ignore storage restrictions.
+      }
+      onNotify('info', 'Availability alert turned off')
+      return
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission()
+      } catch {
+        // Fall back to in-tab toast and title alert.
+      }
+    }
+    setWatchOpen(true)
+    try {
+      window.localStorage.setItem('kapi_notify_open', '1')
+    } catch {
+      // Ignore storage restrictions.
+    }
+    onNotify('info', 'Will notify you as soon as the server opens')
+  }
 
   const maxSec = status.self_reservation.max_duration_seconds ?? 0
   const maxLabel = status.self_reservation.max_duration
@@ -183,10 +274,35 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
       </div>
 
       <div class="status-right">
-        <span class="slots-pill num" title={`${status.concurrency.in_flight} total in-flight requests`}>
+        {(status.concurrency.streaming ?? 0) > 0 && (
+          <span
+            class="live-flow-pill num"
+            title="SSE output chunks streamed across active requests (roughly 1 to 4 tokens per chunk). Exact token counts are reported when each stream finishes."
+          >
+            <span class="live-pulse-dot streaming" aria-hidden="true" />
+            {status.concurrency.streamed_tokens
+              ? `${formatTokens(status.concurrency.streamed_tokens)} chunks`
+              : `${status.concurrency.streaming} streaming`}
+          </span>
+        )}
+        <span
+          class={`slots-pill num${status.concurrency.in_flight > 0 ? ' active' : ''}`}
+          title={`${status.concurrency.in_flight} total in-flight requests`}
+        >
+          {status.concurrency.in_flight > 0 && <span class="live-pulse-dot" aria-hidden="true" />}
           {slotLabel}
         </span>
         <InfoTip text={slotTip} label="About concurrency slots" />
+        {isBlockedNow && !readOnly && (
+          <button
+            type="button"
+            class={`btn sm${watchOpen ? ' primary' : ''}`}
+            onClick={() => void toggleNotifyWhenOpen()}
+            title="Show a browser alert and toast as soon as your access becomes available"
+          >
+            {watchOpen ? 'Alert armed' : 'Notify when open'}
+          </button>
+        )}
         {showCancelButton && (
           <button
             type="button"

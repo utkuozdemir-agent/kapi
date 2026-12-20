@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -634,6 +635,158 @@ func TestPortalSelfReservationHTTP(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), portalAdminOnlyModelID)
 }
 
+func TestPortalCancelMyRequestAndLiveStreamProgress(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t, 2*time.Hour)
+
+	aliceCanceled := false
+	bobCanceled := false
+	decA, leaseA := f.eng.Admit("alice", portalAliceClientCanary, portalMemberModelID, func() { aliceCanceled = true })
+	require.True(t, decA.Allowed)
+	t.Cleanup(leaseA.Release)
+
+	decB, leaseB := f.eng.Admit("bob", "bob_cli", portalMemberModelID, func() { bobCanceled = true })
+	require.True(t, decB.Allowed)
+	t.Cleanup(leaseB.Release)
+
+	firstTok := f.now.Add(250 * time.Millisecond)
+	leaseB.UpdateStreamProgress(firstTok, 84)
+
+	stRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, stRec.Code)
+	var st portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(stRec.Body.Bytes(), &st))
+	require.Len(t, st.Requests, 1)
+	require.NotNil(t, st.Requests[0].FirstTokenAt)
+	require.NotNil(t, st.Requests[0].StreamedTokens)
+	require.Equal(t, int64(84), *st.Requests[0].StreamedTokens)
+	require.NotNil(t, st.Concurrency.Streaming)
+	require.Equal(t, 1, *st.Concurrency.Streaming)
+	require.NotNil(t, st.Concurrency.StreamedTokens)
+	require.Equal(t, int64(84), *st.Concurrency.StreamedTokens)
+
+	// Find Alice's request ID via engine snapshot and confirm Bob cannot cancel it.
+	snap := f.eng.Snapshot()
+	var aliceReqID, bobReqID uint64
+	for _, r := range snap.ActiveRequestList {
+		if r.UserID == "alice" {
+			aliceReqID = r.ID
+		}
+		if r.UserID == "bob" {
+			bobReqID = r.ID
+		}
+	}
+	require.NotZero(t, aliceReqID)
+	require.NotZero(t, bobReqID)
+
+	rec := doReq(
+		f.trustedH,
+		http.MethodDelete,
+		fmt.Sprintf("/api/v1/me/requests/%d", aliceReqID),
+		portalBobIdentity,
+		"",
+		nil,
+	)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.False(t, aliceCanceled)
+
+	rec = doReq(
+		f.trustedH,
+		http.MethodDelete,
+		fmt.Sprintf("/api/v1/me/requests/%d", bobReqID),
+		portalBobIdentity,
+		"",
+		nil,
+	)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	require.True(t, bobCanceled)
+}
+
+func TestPortalUsageFiltersAndSharedSelfEnrichment(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t, 2*time.Hour)
+
+	f.act.Record(activity.Record{
+		At:              f.now.Add(-2 * time.Hour),
+		Upstream:        "default",
+		UserID:          "alice",
+		UserName:        "Alice",
+		ClientID:        portalAliceClientCanary,
+		Model:           portalMemberModelID,
+		Endpoint:        "/v1/chat/completions",
+		Kind:            activity.KindChat,
+		Stream:          true,
+		Status:          200,
+		Duration:        4 * time.Second,
+		TTFT:            200 * time.Millisecond,
+		DecodeSeconds:   3.8,
+		HasUsage:        true,
+		InputTokens:     1000,
+		CacheReadTokens: 200,
+		OutputTokens:    190,
+	})
+	f.act.Record(activity.Record{
+		At:              f.now.Add(-1 * time.Hour),
+		Upstream:        "default",
+		UserID:          "bob",
+		UserName:        "Bob",
+		ClientID:        "bob_cli",
+		Model:           portalMemberModelID,
+		Endpoint:        "/v1/messages",
+		Kind:            activity.KindChat,
+		Stream:          true,
+		Status:          200,
+		Duration:        2 * time.Second,
+		TTFT:            150 * time.Millisecond,
+		DecodeSeconds:   1.85,
+		HasUsage:        true,
+		InputTokens:     500,
+		CacheReadTokens: 250,
+		OutputTokens:    90,
+	})
+	f.act.Flush()
+
+	// Filtered personal usage respects client, endpoint, stream, and tz_offset_minutes.
+	rec := doReq(
+		f.trustedH,
+		http.MethodGet,
+		"/api/v1/me/usage?range=24h&group_by=endpoint&client=bob_cli&endpoint=/v1/messages&stream=true&tz_offset_minutes=60",
+		portalBobIdentity,
+		"",
+		nil,
+	)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var uRep portalapi.UsageReport
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &uRep))
+	require.Equal(t, int64(1), uRep.Summary.Requests)
+	require.NotNil(t, uRep.Heatmap)
+	require.Len(t, *uRep.Heatmap, 168)
+
+	// Shared usage includes aligned self timeseries, rank, peer count, and 168-cell heatmap.
+	rec = doReq(
+		f.trustedH,
+		http.MethodGet,
+		"/api/v1/shared/usage?range=24h&tz_offset_minutes=60",
+		portalBobIdentity,
+		"",
+		nil,
+	)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var sRep portalapi.SharedUsageReport
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sRep))
+	require.NotNil(t, sRep.Heatmap)
+	require.Len(t, *sRep.Heatmap, 168)
+	require.NotNil(t, sRep.Self)
+	require.NotNil(t, sRep.Self.Rank)
+	require.Equal(t, 2, *sRep.Self.Rank)
+	require.NotNil(t, sRep.Self.PeerCount)
+	require.Equal(t, 2, *sRep.Self.PeerCount)
+	require.NotNil(t, sRep.Self.Timeseries)
+	require.Len(t, sRep.Self.Timeseries.Tokens, len(sRep.Timeseries.Timestamps))
+}
+
 func FuzzPortalEndpoints(f *testing.F) {
 	f.Add(http.MethodGet, "/api/v1/me/status", portalBobIdentity, "")
 	f.Add(http.MethodGet, "/api/v1/me/activity?limit=10", portalBobIdentity, "")
@@ -699,6 +852,11 @@ func FuzzPortalEndpoints(f *testing.F) {
 		})
 	})
 	handler := proxySrv.TrustedHeaderHandler()
+
+	// Fuzz seed for new portal endpoints.
+	f.Add(http.MethodDelete, "/api/v1/me/requests/1", portalBobIdentity, "")
+	f.Add(http.MethodGet, "/api/v1/me/usage?range=6h&group_by=endpoint&tz_offset_minutes=60", portalBobIdentity, "")
+	f.Add(http.MethodGet, "/api/v1/shared/usage?range=7d&tz_offset_minutes=60", portalBobIdentity, "")
 
 	f.Fuzz(func(t *testing.T, method, target, identity, body string) {
 		if !strings.HasPrefix(target, "/") || strings.ContainsAny(target, "\r\n ") {

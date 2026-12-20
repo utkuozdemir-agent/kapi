@@ -19,6 +19,7 @@ export function useNow(intervalMs = 1000): number {
 export function usePoller<T extends { now: string }>(
   fetcher: (signal: AbortSignal) => Promise<T>,
   clearOnUnauthorized = false,
+  pollWhenHidden?: () => boolean,
 ) {
   const [status, setStatus] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -60,7 +61,7 @@ export function usePoller<T extends { now: string }>(
     void refresh()
 
     const tick = () => {
-      if (!document.hidden) {
+      if (!document.hidden || pollWhenHidden?.()) {
         void refresh()
       }
     }
@@ -73,7 +74,7 @@ export function usePoller<T extends { now: string }>(
       document.removeEventListener('visibilitychange', tick)
       inflightRef.current?.abort()
     }
-  }, [refresh])
+  }, [refresh, pollWhenHidden])
 
   return { status, error, version, serverOffsetMs, refresh }
 }
@@ -82,6 +83,14 @@ export function useStatusPoller() {
   return usePoller<Status>(getStatus, false)
 }
 
+function isPortalAlertArmed(): boolean {
+  try {
+    return window.localStorage.getItem('kapi_notify_open') === '1'
+  } catch {
+    return false
+  }
+}
+
 export function usePortalStatusPoller() {
-  return usePoller<MemberStatus>(getMyStatus, true)
+  return usePoller<MemberStatus>(getMyStatus, true, isPortalAlertArmed)
 }

@@ -210,7 +210,7 @@ func TestStoreDiskPersistenceWALAndSchemaVersion(t *testing.T) {
 
 	var version int
 	require.NoError(t, rawDB.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&version))
-	require.Equal(t, 2, version)
+	require.Equal(t, 3, version)
 }
 
 func TestStoreRetentionPruning(t *testing.T) {
@@ -416,4 +416,114 @@ func TestMigrationV2AndReasonDetail(t *testing.T) {
 	got, ok := store.Get(recorded.ID)
 	require.True(t, ok)
 	require.Len(t, []rune(got.ReasonDetail), 256)
+	require.Empty(t, got.RuntimeState)
+
+	// Migration v3 persists normalized RuntimeState and drops unknown values.
+	coldRec := store.Record(activity.Record{
+		UserID:       "bob",
+		UserName:     "Bob",
+		Status:       200,
+		RuntimeState: "Unloaded",
+	})
+	badRec := store.Record(activity.Record{
+		UserID:       "bob",
+		UserName:     "Bob",
+		Status:       200,
+		RuntimeState: "weird",
+	})
+	store.Flush()
+
+	gotCold, ok := store.Get(coldRec.ID)
+	require.True(t, ok)
+	require.Equal(t, "unloaded", gotCold.RuntimeState)
+	gotBad, ok := store.Get(badRec.ID)
+	require.True(t, ok)
+	require.Empty(t, gotBad.RuntimeState)
+}
+
+func TestStoreRichUsage(t *testing.T) {
+	now := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	s := activity.NewStore(200, func() time.Time { return now })
+	t.Cleanup(func() { _ = s.Close() })
+
+	s.Record(activity.Record{
+		At:              now.Add(-2 * time.Hour),
+		Upstream:        "mac-studio",
+		UserID:          "bob",
+		UserName:        "Bob",
+		ClientID:        "bob_cli",
+		Model:           "qwen",
+		Endpoint:        "/v1/chat/completions",
+		Kind:            activity.KindChat,
+		Stream:          true,
+		Status:          200,
+		RuntimeState:    "loaded",
+		Duration:        4 * time.Second,
+		TTFT:            200 * time.Millisecond,
+		DecodeSeconds:   3.8,
+		HasUsage:        true,
+		InputTokens:     2000,
+		CacheReadTokens: 1500,
+		OutputTokens:    190,
+	})
+	s.Record(activity.Record{
+		At:              now.Add(-1 * time.Hour),
+		Upstream:        "mac-studio",
+		UserID:          "bob",
+		UserName:        "Bob",
+		ClientID:        "bob_key_1",
+		Model:           "qwen",
+		Endpoint:        "/v1/messages",
+		Kind:            activity.KindChat,
+		Stream:          true,
+		Status:          200,
+		RuntimeState:    "unloaded",
+		Duration:        12 * time.Second,
+		TTFT:            6000 * time.Millisecond,
+		DecodeSeconds:   6.0,
+		HasUsage:        true,
+		InputTokens:     4000,
+		CacheReadTokens: 500,
+		OutputTokens:    300,
+	})
+	s.Record(activity.Record{
+		At:       now.Add(-30 * time.Minute),
+		Upstream: "mac-studio",
+		UserID:   "bob",
+		UserName: "Bob",
+		ClientID: "bob_cli",
+		Model:    "qwen",
+		Endpoint: "/v1/chat/completions",
+		Kind:     activity.KindChat,
+		Status:   502,
+		Reason:   "upstream_error",
+		Duration: 500 * time.Millisecond,
+	})
+	s.Flush()
+
+	rep := s.Usage(activity.UsageQuery{
+		Since:           now.Add(-6 * time.Hour),
+		Until:           now,
+		GroupBy:         activity.GroupByEndpoint,
+		User:            "bob",
+		TZOffsetMinutes: 60,
+	})
+	require.Equal(t, int64(3), rep.Summary.Requests)
+	require.Equal(t, int64(2), rep.Summary.StreamRequests)
+	require.Equal(t, int64(1), rep.Summary.ColdStarts)
+	require.InDelta(t, 200.0, rep.Summary.WarmTTFTP50Ms, 0.1)
+	require.InDelta(t, 6000.0, rep.Summary.ColdTTFTP50Ms, 0.1)
+	require.Len(t, rep.Clients, 2)
+	require.Len(t, rep.Endpoints, 2)
+	require.Len(t, rep.Upstreams, 1)
+	require.Len(t, rep.Errors, 1)
+	require.Equal(t, "upstream_error", rep.Errors[0].Reason)
+	require.Equal(t, 502, rep.Errors[0].Status)
+	require.Len(t, rep.Heatmap, 168)
+	require.NotNil(t, rep.Records)
+	require.Equal(t, 1, rep.Records.ActiveDays)
+	require.Equal(t, int64(4000), rep.Records.LargestInputTokens)
+	require.Len(t, rep.Models, 1)
+	require.Equal(t, int64(4000), rep.Models[0].InputMax)
+	require.Equal(t, int64(1), rep.Models[0].ColdStarts)
 }

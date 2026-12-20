@@ -13,6 +13,7 @@ import { Drawer } from '../components/Drawer'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { ReasonPill } from '../components/ReasonPill'
+import { exportActivityCSV, exportJSON } from '../exportData'
 import {
   denialReasonDescription,
   denialReasonLabel,
@@ -94,6 +95,8 @@ interface ParsedFilters {
   result: ResultFilter
   reason: string
   range: TimeRange
+  since: string
+  until: string
   sort: SortOrder
   limit: number
   selectedId: number | null
@@ -123,6 +126,8 @@ function parseFilters(search: string): ParsedFilters {
     result,
     reason: params.get('reason') ?? '',
     range,
+    since: params.get('since') ?? '',
+    until: params.get('until') ?? '',
     sort,
     limit,
     selectedId,
@@ -139,6 +144,8 @@ function buildSearch(filters: ParsedFilters): string {
   if (filters.result !== 'all') params.set('result', filters.result)
   if (filters.reason) params.set('reason', filters.reason)
   if (filters.range !== 'all') params.set('range', filters.range)
+  if (filters.since) params.set('since', filters.since)
+  if (filters.until) params.set('until', filters.until)
   if (filters.sort !== 'newest') params.set('sort', filters.sort)
   if (filters.limit !== 50) params.set('limit', String(filters.limit))
   if (filters.selectedId !== null) params.set('id', String(filters.selectedId))
@@ -191,6 +198,8 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
         result: filters.result,
         reason: filters.reason,
         range: filters.range,
+        since: filters.since,
+        until: filters.until,
         sort: filters.sort,
         limit: filters.limit,
       }),
@@ -201,7 +210,8 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
     (overrides?: Partial<ActivityQuery>): ActivityQuery => {
       const rangeDef = TIME_RANGES.find((t) => t.value === filters.range)
       const since =
-        rangeDef && rangeDef.ms > 0 ? new Date(nowMsRef.current - rangeDef.ms).toISOString() : undefined
+        filters.since ||
+        (rangeDef && rangeDef.ms > 0 ? new Date(nowMsRef.current - rangeDef.ms).toISOString() : undefined)
       return {
         user: filters.user || undefined,
         client: filters.client || undefined,
@@ -211,6 +221,7 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
         result: filters.result,
         reason: filters.reason || undefined,
         since,
+        until: filters.until || undefined,
         sort: filters.sort,
         limit: filters.limit,
         before: currentBefore,
@@ -400,6 +411,8 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
     if (filters.result !== 'all') chips.push({ key: 'result', label: `result: ${filters.result}`, clearValue: 'all' })
     if (filters.reason) chips.push({ key: 'reason', label: `reason: ${filters.reason}`, clearValue: '' })
     if (filters.range !== 'all') chips.push({ key: 'range', label: `range: ${filters.range}`, clearValue: 'all' })
+    if (filters.since) chips.push({ key: 'since', label: `since: ${formatTimestamp(filters.since)}`, clearValue: '' })
+    if (filters.until) chips.push({ key: 'until', label: `until: ${formatTimestamp(filters.until)}`, clearValue: '' })
     return chips
   }, [filters])
 
@@ -413,6 +426,8 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
       result: 'all',
       reason: '',
       range: 'all',
+      since: '',
+      until: '',
     })
   }
 
@@ -457,7 +472,11 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
             aria-label="Time range"
             value={filters.range}
             onChange={(e) =>
-              updateFilters({ range: (e.currentTarget as HTMLSelectElement).value as TimeRange })
+              updateFilters({
+                range: (e.currentTarget as HTMLSelectElement).value as TimeRange,
+                since: '',
+                until: '',
+              })
             }
           >
             {TIME_RANGES.map((opt) => (
@@ -484,15 +503,32 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
             </select>
           )}
 
-          <input
-            id="act-client"
-            type="search"
-            class="input sm"
-            placeholder="Client..."
-            style={{ width: '120px' }}
-            value={filters.client}
-            onInput={(e) => updateFilters({ client: (e.currentTarget as HTMLInputElement).value })}
-          />
+          {isPortal && portalStatus && portalStatus.me.clients.length > 0 ? (
+            <select
+              id="act-client"
+              class="select sm"
+              aria-label="Filter by client"
+              value={filters.client}
+              onChange={(e) => updateFilters({ client: (e.currentTarget as HTMLSelectElement).value })}
+            >
+              <option value="">All clients</option>
+              {portalStatus.me.clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.key ? `${c.key.name} (${c.id})` : c.id}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="act-client"
+              type="search"
+              class="input sm"
+              placeholder="Client..."
+              style={{ width: '120px' }}
+              value={filters.client}
+              onInput={(e) => updateFilters({ client: (e.currentTarget as HTMLInputElement).value })}
+            />
+          )}
 
           <select
             id="act-model"
@@ -606,7 +642,77 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
           <button type="button" class="btn sm" onClick={() => void fetchPage(false)}>
             Refresh
           </button>
+
+          {page && page.events.length > 0 && (
+            <>
+              <button
+                type="button"
+                class="btn sm"
+                onClick={() => exportActivityCSV(page.events)}
+                title="Download current page as CSV"
+              >
+                CSV
+              </button>
+              <button
+                type="button"
+                class="btn sm"
+                onClick={() => exportJSON(page.events, 'kapi-activity.json')}
+                title="Download current page as JSON"
+              >
+                JSON
+              </button>
+            </>
+          )}
         </div>
+      </div>
+
+      <div class="preset-row" aria-label="Quick filter presets">
+        <span class="muted">Presets:</span>
+        <button
+          type="button"
+          class="chip-btn"
+          onClick={() =>
+            updateFilters({
+              result: 'denied',
+              range: '24h',
+              since: '',
+              until: '',
+              sort: 'newest',
+            })
+          }
+        >
+          Denials (24h)
+        </button>
+        <button
+          type="button"
+          class="chip-btn"
+          onClick={() => updateFilters({ result: 'error', sort: 'newest', range: 'all', since: '', until: '' })}
+        >
+          Errors
+        </button>
+        <button
+          type="button"
+          class="chip-btn"
+          onClick={() => updateFilters({ result: 'ok', sort: 'duration_desc', range: 'all', since: '', until: '' })}
+        >
+          Slowest
+        </button>
+        <button
+          type="button"
+          class="chip-btn"
+          onClick={() =>
+            updateFilters({
+              result: 'all',
+              kind: 'chat',
+              range: '24h',
+              since: '',
+              until: '',
+              sort: 'newest',
+            })
+          }
+        >
+          Chat (24h)
+        </button>
       </div>
 
       {activeChips.length > 0 && (
@@ -707,6 +813,14 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
                           ((ev.cache_read_tokens ?? 0) / (ev.input_tokens ?? 1)) * 100,
                         )}% hit)`
                       : undefined
+                  const decodeTps =
+                    ev.decode_seconds && ev.decode_seconds > 0 && (ev.output_tokens ?? 0) > 0
+                      ? (ev.output_tokens ?? 0) / ev.decode_seconds
+                      : 0
+                  const cachePct =
+                    (ev.input_tokens ?? 0) > 0 && (ev.cache_read_tokens ?? 0) > 0
+                      ? Math.round(((ev.cache_read_tokens ?? 0) / (ev.input_tokens ?? 1)) * 100)
+                      : 0
                   return (
                     <tr
                       key={ev.id}
@@ -735,16 +849,26 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
                         <div class="pill-list">
                           <span class={`badge ${tone} num`}>{ev.status}</span>
                           {ev.reason && <ReasonPill reason={ev.reason} detail={ev.reason_detail} />}
+                          {ev.runtime_state === 'unloaded' && (
+                            <span class="pill warn" title="Model was unloaded at admission time">
+                              Cold
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td class="right mono num">
                         <div>{ev.duration_ms ? formatElapsedMs(ev.duration_ms) : '-'}</div>
-                        {ev.ttft_ms !== undefined && ev.ttft_ms > 0 && (
-                          <div class="cell-sub">TTFT {formatElapsedMs(ev.ttft_ms)}</div>
+                        {(ev.ttft_ms || decodeTps > 0) && (
+                          <div class="cell-sub">
+                            {ev.ttft_ms ? `TTFT ${formatElapsedMs(ev.ttft_ms)}` : ''}
+                            {ev.ttft_ms && decodeTps > 0 ? ' · ' : ''}
+                            {decodeTps > 0 ? `${decodeTps.toFixed(0)} tok/s` : ''}
+                          </div>
                         )}
                       </td>
                       <td class="right mono num" title={cacheTip}>
-                        {tokText}
+                        <div>{tokText}</div>
+                        {cachePct > 0 && <div class="cell-sub">{cachePct}% cached</div>}
                       </td>
                     </tr>
                   )
@@ -800,15 +924,21 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
                   <ReasonPill reason={selectedEvent.reason} detail={selectedEvent.reason_detail} />
                 )}
                 {selectedEvent.stream && <span class="pill info">stream</span>}
+                {selectedEvent.runtime_state === 'unloaded' && (
+                  <span class="pill warn">Cold start</span>
+                )}
+                {selectedEvent.runtime_state === 'loaded' && (
+                  <span class="pill ok">Warm</span>
+                )}
               </div>
-              <div class="row-actions">
+              <div class="row-actions" style={{ flexWrap: 'wrap' }}>
                 {!isPortal && selectedEvent.user && (
                   <button
                     type="button"
                     class="btn sm"
                     onClick={() => updateFilters({ user: selectedEvent.user, selectedId: null })}
                   >
-                    Filter user
+                    Same user
                   </button>
                 )}
                 {selectedEvent.model && (
@@ -817,11 +947,127 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
                     class="btn sm"
                     onClick={() => updateFilters({ model: selectedEvent.model, selectedId: null })}
                   >
-                    Filter model
+                    Same model
+                  </button>
+                )}
+                {selectedEvent.client && (
+                  <button
+                    type="button"
+                    class="btn sm"
+                    onClick={() => updateFilters({ client: selectedEvent.client, selectedId: null })}
+                  >
+                    Same client
+                  </button>
+                )}
+                {selectedEvent.endpoint && (
+                  <button
+                    type="button"
+                    class="btn sm"
+                    onClick={() => updateFilters({ endpoint: selectedEvent.endpoint, selectedId: null })}
+                  >
+                    Same endpoint
+                  </button>
+                )}
+                {selectedEvent.reason && (
+                  <button
+                    type="button"
+                    class="btn sm"
+                    onClick={() => updateFilters({ reason: selectedEvent.reason, selectedId: null })}
+                  >
+                    Same reason
                   </button>
                 )}
               </div>
             </div>
+
+            {(() => {
+              const totalMs = selectedEvent.duration_ms ?? 0
+              const ttftMs = selectedEvent.ttft_ms ?? 0
+              const decodeMs = Math.round((selectedEvent.decode_seconds ?? 0) * 1000)
+              if (totalMs <= 0 || (ttftMs <= 0 && decodeMs <= 0)) {
+                return null
+              }
+              const clampedTtft = Math.min(ttftMs, totalMs)
+              const clampedDecode = Math.min(decodeMs, Math.max(0, totalMs - clampedTtft))
+              const tailMs = Math.max(0, totalMs - clampedTtft - clampedDecode)
+              const ttftPct = (clampedTtft / totalMs) * 100
+              const decodePct = (clampedDecode / totalMs) * 100
+              const tailPct = Math.max(0, 100 - ttftPct - decodePct)
+              const uncachedIn = Math.max(
+                0,
+                (selectedEvent.input_tokens ?? 0) - (selectedEvent.cache_read_tokens ?? 0),
+              )
+              const isCold = selectedEvent.runtime_state === 'unloaded'
+              const prefillTps =
+                !isCold && clampedTtft > 0 && uncachedIn > 0 ? uncachedIn / (clampedTtft / 1000) : 0
+              const decodeTps =
+                (selectedEvent.decode_seconds ?? 0) > 0 && (selectedEvent.output_tokens ?? 0) > 0
+                  ? (selectedEvent.output_tokens ?? 0) / (selectedEvent.decode_seconds ?? 1)
+                  : 0
+              return (
+                <div class="anatomy-card">
+                  <div class="anatomy-head">
+                    <span class="anatomy-title">Request Anatomy</span>
+                    <span class="mono muted num">{formatElapsedMs(totalMs)} total</span>
+                  </div>
+                  <div class="anatomy-bar" role="img" aria-label="Request timing breakdown">
+                    {ttftPct > 0 && (
+                      <div
+                        class="anatomy-seg ttft"
+                        style={{ width: `${Math.max(2, ttftPct)}%` }}
+                        title={`Wait / prefill (TTFT): ${formatElapsedMs(clampedTtft)} (${Math.round(ttftPct)}%)`}
+                      />
+                    )}
+                    {decodePct > 0 && (
+                      <div
+                        class="anatomy-seg decode"
+                        style={{ width: `${Math.max(2, decodePct)}%` }}
+                        title={`Decode: ${formatElapsedMs(clampedDecode)} (${Math.round(decodePct)}%)`}
+                      />
+                    )}
+                    {tailPct > 1 && (
+                      <div
+                        class="anatomy-seg tail"
+                        style={{ width: `${tailPct}%` }}
+                        title={`Overhead / tail: ${formatElapsedMs(tailMs)} (${Math.round(tailPct)}%)`}
+                      />
+                    )}
+                  </div>
+                  <div class="anatomy-legend num">
+                    <span>
+                      <span class="swatch ttft" />
+                      TTFT {formatElapsedMs(clampedTtft)} ({Math.round(ttftPct)}%)
+                    </span>
+                    <span>
+                      <span class="swatch decode" />
+                      Decode {formatElapsedMs(clampedDecode)} ({Math.round(decodePct)}%)
+                    </span>
+                    {tailMs > 10 && (
+                      <span>
+                        <span class="swatch tail" />
+                        Tail {formatElapsedMs(tailMs)}
+                      </span>
+                    )}
+                  </div>
+                  {(prefillTps > 0 || decodeTps > 0 || isCold) && (
+                    <div class="anatomy-speeds num">
+                      {isCold ? (
+                        <span class="muted">Cold start (TTFT includes model load)</span>
+                      ) : prefillTps > 0 ? (
+                        <span>
+                          Prefill: <strong>{Math.round(prefillTps).toLocaleString()} tok/s</strong>
+                        </span>
+                      ) : null}
+                      {decodeTps > 0 && (
+                        <span>
+                          Decode: <strong>{decodeTps.toFixed(1)} tok/s</strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
 
             <dl class="dl">
               <dt>Event ID</dt>

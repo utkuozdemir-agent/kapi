@@ -115,7 +115,13 @@ function PortalApp() {
       )}
 
       {route.path === '/' && (
-        <PortalOverviewView status={status} nowMs={nowMs} onNavigate={navigate} />
+        <PortalOverviewView
+          status={status}
+          nowMs={nowMs}
+          onRefresh={refresh}
+          onNotify={notify}
+          onNavigate={navigate}
+        />
       )}
       {route.path === '/activity' && (
         <ActivityView portalStatus={status} search={route.search} nowMs={nowMs} onNavigate={navigate} />
@@ -124,7 +130,14 @@ function PortalApp() {
         <LazyUsageView portalStatus={status} search={route.search} onNavigate={navigate} />
       )}
       {route.path === '/connect' && (
-        <ConnectView status={status} onRefresh={refresh} onNotify={notify} />
+        <ConnectView
+          status={status}
+          search={route.search}
+          nowMs={nowMs}
+          onRefresh={refresh}
+          onNotify={notify}
+          onNavigate={navigate}
+        />
       )}
 
       <footer class="footer">kapi {status.version}</footer>
@@ -232,6 +245,8 @@ function AdminApp() {
             status={previewStatus}
             nowMs={nowMs}
             previewMode
+            onRefresh={refresh}
+            onNotify={notify}
             onNavigate={previewNavigate}
           />
         )}
@@ -253,7 +268,14 @@ function AdminApp() {
           />
         )}
         {previewRoute.path === '/connect' && (
-          <ConnectView status={previewStatus} previewMode onNotify={notify} />
+          <ConnectView
+            status={previewStatus}
+            search={previewRoute.search}
+            nowMs={nowMs}
+            previewMode
+            onNotify={notify}
+            onNavigate={previewNavigate}
+          />
         )}
 
         <footer class="footer">kapi {status.version}</footer>
@@ -320,7 +342,7 @@ function AdminApp() {
         <LazyUsageView status={status} search={route.search} onNavigate={navigate} />
       )}
       {route.path === '/connect' && (
-        <ConnectView adminStatus={status} onNotify={notify} />
+        <ConnectView adminStatus={status} search={route.search} nowMs={nowMs} onNotify={notify} onNavigate={navigate} />
       )}
       {route.path === '/settings' && <SettingsView status={status} />}
 

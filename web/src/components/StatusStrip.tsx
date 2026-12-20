@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks'
 
 import { apiRequest, type Status } from '../api'
-import { formatClockWithRemaining } from '../format'
+import { formatClockWithRemaining, formatTokens } from '../format'
 import { InfoTip } from './InfoTip'
 import { Popover } from './Popover'
 
@@ -193,7 +193,22 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
       </div>
 
       <div class="status-right">
-        <span class="slots-pill num" title={`${status.concurrency.in_flight} total in-flight requests`}>
+        {(status.concurrency.streaming ?? 0) > 0 && (
+          <span
+            class="live-flow-pill num"
+            title="SSE output chunks streamed across active requests (roughly 1 to 4 tokens per chunk). Exact token counts are reported when each stream finishes."
+          >
+            <span class="live-pulse-dot streaming" aria-hidden="true" />
+            {status.concurrency.streamed_tokens
+              ? `${formatTokens(status.concurrency.streamed_tokens)} chunks`
+              : `${status.concurrency.streaming} streaming`}
+          </span>
+        )}
+        <span
+          class={`slots-pill num${status.concurrency.in_flight > 0 ? ' active' : ''}`}
+          title={`${status.concurrency.in_flight} total in-flight requests`}
+        >
+          {status.concurrency.in_flight > 0 && <span class="live-pulse-dot" aria-hidden="true" />}
           {slotLabel}
         </span>
         <InfoTip text={slotTip} label="About concurrency slots" />

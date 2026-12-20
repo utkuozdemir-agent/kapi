@@ -394,9 +394,54 @@ func StartTrafficLoop(
 				if col != nil {
 					col.Record(rec)
 				}
+				if engine != nil && ticks%3 == 1 {
+					go simulateLiveStream(ctx, engine, rng.Uint64())
+				}
 			}
 		}
 	}()
+}
+
+func simulateLiveStream(ctx context.Context, engine *policy.Engine, seed uint64) {
+	rng := rand.New(rand.NewPCG(seed, demoSeed)) //nolint:gosec // demo PRNG seed
+	candidates := []struct {
+		userID   string
+		clientID string
+		model    string
+	}{
+		{userID: "alice", clientID: "alice_chat", model: "qwen-coder-32b"},
+		{userID: "bob", clientID: "bob_chat", model: "llama-70b-instruct"},
+		{userID: "carol", clientID: "carol_cli", model: "gemma-27b-fast"},
+	}
+	pick := candidates[rng.IntN(len(candidates))]
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	dec, lease := engine.Admit(pick.userID, pick.clientID, pick.model, cancel)
+	if !dec.Allowed || lease == nil {
+		return
+	}
+	defer lease.Release()
+
+	// Brief prefill delay, then stream token chunks for ~7s unless canceled.
+	select {
+	case <-reqCtx.Done():
+		return
+	case <-time.After(450 * time.Millisecond):
+	}
+	firstTok := time.Now().UTC()
+	var toks int64
+	step := time.NewTicker(350 * time.Millisecond)
+	defer step.Stop()
+	for range 20 {
+		select {
+		case <-reqCtx.Done():
+			return
+		case <-step.C:
+			toks += int64(14 + rng.IntN(16))
+			lease.UpdateStreamProgress(firstTok, toks)
+		}
+	}
 }
 
 func applyDemoBudgetDenial(engine *policy.Engine, rec activity.Record) activity.Record {
@@ -511,13 +556,25 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 		outTok = max(int64(20), int64(m.outMean*(0.25+rng.Float64()*1.8)))
 	}
 
+	runtimeState := "loaded"
 	if m.stream && m.tpsMean > 0 {
+		// ~15% cold starts with noticeable extra load TTFT so warm vs cold comparisons are realistic.
+		cold := rng.Float64() < 0.15
 		ttftMs := m.ttftMs * (0.55 + rng.Float64()*1.4)
+		if cold {
+			runtimeState = "unloaded"
+			ttftMs += 2400 + rng.Float64()*5200
+		}
 		ttft = time.Duration(ttftMs * float64(time.Millisecond))
 		tps := m.tpsMean * (0.78 + rng.Float64()*0.44)
 		decodeSec = float64(outTok) / tps
 		dur = ttft + time.Duration(decodeSec*float64(time.Second))
 	} else {
+		if m.upstream == "images" {
+			runtimeState = ""
+		} else if rng.Float64() < 0.3 {
+			runtimeState = "unloaded"
+		}
 		switch m.kind {
 		case activity.KindImage:
 			dur = time.Duration((2.8 + rng.Float64()*5.5) * float64(time.Second))
@@ -546,6 +603,7 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 		Status:          status,
 		Denied:          false,
 		Reason:          reason,
+		RuntimeState:    runtimeState,
 		Duration:        dur,
 		TTFT:            ttft,
 		DecodeSeconds:   decodeSec,

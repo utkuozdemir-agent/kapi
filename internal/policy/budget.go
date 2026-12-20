@@ -17,17 +17,24 @@ type ActiveTimeBucket struct {
 	DurationNs int64
 }
 
+// BudgetRelease reports a scheduled active-time recovery step as old buckets age out.
+type BudgetRelease struct {
+	At      int64   `json:"at"`
+	Seconds float64 `json:"seconds"`
+}
+
 // BudgetStatus reports a user's live consumption against one rolling active-time budget.
 type BudgetStatus struct {
-	ID            string  `json:"id"`
-	Label         string  `json:"label"`
-	WindowSeconds int64   `json:"window_seconds"`
-	UsedSeconds   float64 `json:"used_seconds"`
-	LimitSeconds  float64 `json:"limit_seconds"`
-	Utilization   float64 `json:"utilization"`
-	Exhausted     bool    `json:"exhausted"`
-	AvailableAt   int64   `json:"available_at,omitempty"`
-	OldestExpires int64   `json:"oldest_expires,omitempty"`
+	ID            string          `json:"id"`
+	Label         string          `json:"label"`
+	WindowSeconds int64           `json:"window_seconds"`
+	UsedSeconds   float64         `json:"used_seconds"`
+	LimitSeconds  float64         `json:"limit_seconds"`
+	Utilization   float64         `json:"utilization"`
+	Exhausted     bool            `json:"exhausted"`
+	AvailableAt   int64           `json:"available_at,omitempty"`
+	OldestExpires int64           `json:"oldest_expires,omitempty"`
+	Releases      []BudgetRelease `json:"releases,omitempty"`
 }
 
 type budgetBucket struct {
@@ -335,7 +342,7 @@ func (e *Engine) ResetUserBudgets(userID string) error {
 	return nil
 }
 
-func (e *Engine) userBudgetStatusesLocked(userID string, now time.Time) []BudgetStatus {
+func (e *Engine) userBudgetStatusesLocked(userID string, now time.Time, includeReleases bool) []BudgetStatus {
 	if len(e.budgetDefs) == 0 {
 		return nil
 	}
@@ -349,7 +356,7 @@ func (e *Engine) userBudgetStatusesLocked(userID string, now time.Time) []Budget
 
 	out := make([]BudgetStatus, 0, len(e.budgetDefs))
 	for _, d := range e.budgetDefs {
-		out = append(out, evalBudgetStatus(d, list, now))
+		out = append(out, evalBudgetStatus(d, list, now, includeReleases))
 	}
 
 	return out
@@ -359,6 +366,7 @@ func evalBudgetStatus(
 	d budgetDef,
 	buckets []budgetBucket,
 	now time.Time,
+	includeReleases bool,
 ) BudgetStatus {
 	cutoffMin := minuteOf(now.Add(-d.window))
 	windowMin := max(int64(d.window/time.Minute), 1)
@@ -392,6 +400,9 @@ func evalBudgetStatus(
 
 	if usedNs > 0 {
 		status.OldestExpires = (oldestMin + windowMin + 1) * 60
+		if includeReleases {
+			status.Releases = buildBudgetReleases(buckets, cutoffMin, windowMin, now)
+		}
 	}
 
 	if usedNs >= limitNs {
@@ -400,6 +411,51 @@ func evalBudgetStatus(
 	}
 
 	return status
+}
+
+const maxBudgetReleaseSteps = 24
+
+func buildBudgetReleases(
+	buckets []budgetBucket,
+	cutoffMin, windowMin int64,
+	now time.Time,
+) []BudgetRelease {
+	nowUnix := now.UTC().Unix()
+	var raw []BudgetRelease
+	for _, b := range buckets {
+		if b.minute < cutoffMin || b.durationNs <= 0 {
+			continue
+		}
+		expAt := max((b.minute+windowMin+1)*60, nowUnix+1)
+		secs := float64(b.durationNs) / float64(time.Second)
+		if n := len(raw); n > 0 && raw[n-1].At == expAt {
+			raw[n-1].Seconds += secs
+		} else {
+			raw = append(raw, BudgetRelease{At: expAt, Seconds: secs})
+		}
+	}
+	if len(raw) <= maxBudgetReleaseSteps {
+		return raw
+	}
+
+	firstAt := raw[0].At
+	lastAt := raw[len(raw)-1].At
+	span := max(lastAt-firstAt, 1)
+	step := max((span+maxBudgetReleaseSteps-1)/maxBudgetReleaseSteps, 60)
+
+	merged := make([]BudgetRelease, 0, maxBudgetReleaseSteps)
+	lastIdx := int64(-1)
+	for _, r := range raw {
+		idx := min((r.At-firstAt)/step, maxBudgetReleaseSteps-1)
+		if idx == lastIdx && len(merged) > 0 {
+			merged[len(merged)-1].Seconds += r.Seconds
+		} else {
+			merged = append(merged, BudgetRelease{At: r.At, Seconds: r.Seconds})
+			lastIdx = idx
+		}
+	}
+
+	return merged
 }
 
 func budgetAvailableAt(
@@ -433,7 +489,7 @@ func budgetAvailableAt(
 }
 
 func (e *Engine) checkBudgetsLocked(userID string, now time.Time) (bool, BudgetStatus, int64) {
-	statuses := e.userBudgetStatusesLocked(userID, now)
+	statuses := e.userBudgetStatusesLocked(userID, now, false)
 	if len(statuses) == 0 {
 		return false, BudgetStatus{}, 0
 	}

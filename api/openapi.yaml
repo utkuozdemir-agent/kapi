@@ -188,6 +188,21 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/ModelKind"
+        - name: endpoint
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - name: stream
+          in: query
+          schema:
+            type: boolean
+        - name: tz_offset_minutes
+          in: query
+          schema:
+            type: integer
+            minimum: -720
+            maximum: 840
       responses:
         "200":
           description: Aggregated admin usage report.
@@ -216,6 +231,12 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/ID"
+        - name: tz_offset_minutes
+          in: query
+          schema:
+            type: integer
+            minimum: -720
+            maximum: 840
       responses:
         "200":
           description: Redacted shared usage report.
@@ -895,6 +916,13 @@ components:
         max:
           type: integer
           description: The configured upstream concurrency limit, 0 when unlimited.
+        streaming:
+          type: integer
+          description: Number of in-flight requests currently streaming output tokens.
+        streamed_tokens:
+          type: integer
+          format: int64
+          description: Approximate aggregate output token chunks streamed across active requests.
     Reservation:
       type: object
       required: [kind, user, user_name]
@@ -1013,6 +1041,22 @@ components:
           type: string
           format: date-time
           description: When the oldest active charge in this window expires.
+        releases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BudgetRelease"
+    BudgetRelease:
+      type: object
+      required: [at, seconds]
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: UTC timestamp when this budget capacity becomes free again.
+        seconds:
+          type: number
+          format: double
+          description: Active compute seconds freed at this timestamp.
     Pause:
       type: object
       properties:
@@ -1133,6 +1177,13 @@ components:
         started_at:
           type: string
           format: date-time
+        first_token_at:
+          type: string
+          format: date-time
+        streamed_tokens:
+          type: integer
+          format: int64
+          description: Approximate live SSE output chunk count for this request.
     ActivityPage:
       type: object
       required: [total, denied, matched, capacity, events]
@@ -1197,6 +1248,8 @@ components:
         reason_detail:
           type: string
           description: Optional human-readable denial detail, such as which user held a blocking reservation.
+        runtime_state:
+          $ref: "#/components/schemas/ModelLoadState"
         duration_ms:
           type: integer
           format: int64
@@ -1217,10 +1270,10 @@ components:
           format: int64
     UsageRange:
       type: string
-      enum: ["24h", "7d", "30d"]
+      enum: ["6h", "24h", "7d", "30d"]
     UsageGroupBy:
       type: string
-      enum: [user, model, client, kind]
+      enum: [user, model, client, kind, endpoint]
     UsageReport:
       type: object
       required: [range, since, until, bucket_seconds, group_by, summary, timeseries, users, models, kinds, denials]
@@ -1260,6 +1313,30 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DenialUsage"
+        clients:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClientUsage"
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointUsage"
+        upstreams:
+          type: array
+          items:
+            $ref: "#/components/schemas/UpstreamUsage"
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ErrorUsage"
+        heatmap:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: 168-element weekday (0=Mon..6=Sun) by local hour active-second totals.
+        records:
+          $ref: "#/components/schemas/UsageRecords"
     UsageSummary:
       type: object
       required:
@@ -1292,6 +1369,9 @@ components:
         errors:
           type: integer
           format: int64
+        stream_requests:
+          type: integer
+          format: int64
         input_tokens:
           type: integer
           format: int64
@@ -1319,6 +1399,15 @@ components:
         ttft_p95_ms:
           type: number
           format: double
+        warm_ttft_p50_ms:
+          type: number
+          format: double
+        cold_ttft_p50_ms:
+          type: number
+          format: double
+        cold_starts:
+          type: integer
+          format: int64
         active_users:
           type: integer
         active_models:
@@ -1360,6 +1449,31 @@ components:
           items:
             type: integer
             format: int64
+        bucket_denied:
+          type: array
+          items:
+            type: integer
+            format: int64
+        bucket_errors:
+          type: array
+          items:
+            type: integer
+            format: int64
+        bucket_active_seconds:
+          type: array
+          items:
+            type: number
+            format: double
+        bucket_ttft_p50_ms:
+          type: array
+          items:
+            type: number
+            format: double
+        bucket_decode_tps:
+          type: array
+          items:
+            type: number
+            format: double
     UsageSeries:
       type: object
       required: [key, label, requests, tokens, input_tokens, output_tokens, cache_read_tokens]
@@ -1503,6 +1617,169 @@ components:
           type: number
           format: double
         stream_samples:
+          type: integer
+        stream_requests:
+          type: integer
+          format: int64
+        warm_ttft_p50_ms:
+          type: number
+          format: double
+        cold_ttft_p50_ms:
+          type: number
+          format: double
+        cold_starts:
+          type: integer
+          format: int64
+        input_p50:
+          type: integer
+          format: int64
+        input_p95:
+          type: integer
+          format: int64
+        input_max:
+          type: integer
+          format: int64
+    ClientUsage:
+      type: object
+      required:
+        - client
+        - requests
+        - denied
+        - errors
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - ttft_p50_ms
+        - decode_tps
+      properties:
+        client:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        denied:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        decode_tps:
+          type: number
+          format: double
+        favorite_model:
+          type: string
+        last_used_at:
+          type: string
+          format: date-time
+    EndpointUsage:
+      type: object
+      required: [endpoint, requests, errors, total_tokens, active_seconds]
+      properties:
+        endpoint:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        active_seconds:
+          type: number
+          format: double
+    UpstreamUsage:
+      type: object
+      required: [upstream, requests, errors, total_tokens, active_seconds, ttft_p50_ms, decode_tps]
+      properties:
+        upstream:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        active_seconds:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        decode_tps:
+          type: number
+          format: double
+    ErrorUsage:
+      type: object
+      required: [reason, status, count, share]
+      properties:
+        reason:
+          type: string
+        status:
+          type: integer
+        count:
+          type: integer
+          format: int64
+        share:
+          type: number
+          format: double
+    UsageRecords:
+      type: object
+      required: [active_days, current_streak_days, busiest_weekday, busiest_hour]
+      properties:
+        longest_request_id:
+          type: integer
+          format: int64
+        longest_duration_ms:
+          type: integer
+          format: int64
+        largest_input_id:
+          type: integer
+          format: int64
+        largest_input_tokens:
+          type: integer
+          format: int64
+        peak_decode_id:
+          type: integer
+          format: int64
+        peak_decode_tps:
+          type: number
+          format: double
+        active_days:
+          type: integer
+        current_streak_days:
+          type: integer
+        busiest_weekday:
+          type: integer
+        busiest_hour:
           type: integer
     KindUsage:
       type: object
@@ -1653,6 +1930,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/KindUsage"
+        heatmap:
+          type: array
+          items:
+            type: integer
+            format: int64
     SharedUsageSummary:
       type: object
       required:
@@ -1723,10 +2005,51 @@ components:
         active_seconds:
           type: number
           format: double
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        avg_decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        active_share:
+          type: number
+          format: double
+        rank:
+          type: integer
+        peer_count:
+          type: integer
+        timeseries:
+          $ref: "#/components/schemas/SharedSelfTimeseries"
         rejections:
           type: array
           items:
             $ref: "#/components/schemas/SharedRejectionEntry"
+    SharedSelfTimeseries:
+      type: object
+      required: [requests, tokens]
+      properties:
+        requests:
+          type: array
+          items:
+            type: integer
+            format: int64
+        tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
     SharedRejectionEntry:
       type: object
       required: [code, count, share]

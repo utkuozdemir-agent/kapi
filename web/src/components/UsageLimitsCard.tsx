@@ -144,28 +144,57 @@ export function UsageLimitsCard({ budgets, nowMs }: UsageLimitsCardProps) {
           const tone = budgetTone(b)
           const pctUsed = budgetPercentValue(b)
           const pctLabel = `${budgetPercentLabel(b)} used`
+          const releases = (b.releases ?? []).filter((r) => r.seconds > 0)
+          const maxRelSec = releases.reduce((m, r) => Math.max(m, r.seconds), 0)
+          const nextRelease = releases[0]
+          const nextRelMs = nextRelease ? Math.max(0, Date.parse(nextRelease.at) - nowMs) : 0
           return (
-            <div key={b.id} class="limit-row">
-              <div class="limit-meta">
-                <span class="limit-name">{b.label}</span>
-                <span class="limit-sub muted">{formatResetSub(b, nowMs)}</span>
+            <div key={b.id} class="limit-item">
+              <div class="limit-row">
+                <div class="limit-meta">
+                  <span class="limit-name">{b.label}</span>
+                  <span class="limit-sub muted">{formatResetSub(b, nowMs)}</span>
+                </div>
+                <div
+                  class="limit-track"
+                  role="progressbar"
+                  aria-label={b.label}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(pctUsed)}
+                >
+                  <div class={`limit-fill ${tone}`} style={{ width: `${pctUsed}%` }} />
+                </div>
+                <div class="limit-stats">
+                  <span class={`limit-pct num ${tone}`}>{pctLabel}</span>
+                  <span class="limit-detail muted num">
+                    {formatElapsedMs(b.used_seconds * 1000)} / {formatElapsedMs(b.limit_seconds * 1000)}
+                  </span>
+                </div>
               </div>
-              <div
-                class="limit-track"
-                role="progressbar"
-                aria-label={b.label}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(pctUsed)}
-              >
-                <div class={`limit-fill ${tone}`} style={{ width: `${pctUsed}%` }} />
-              </div>
-              <div class="limit-stats">
-                <span class={`limit-pct num ${tone}`}>{pctLabel}</span>
-                <span class="limit-detail muted num">
-                  {formatElapsedMs(b.used_seconds * 1000)} / {formatElapsedMs(b.limit_seconds * 1000)}
-                </span>
-              </div>
+              {releases.length > 0 && maxRelSec > 0 && (
+                <div class="limit-releases">
+                  <div class="limit-release-bars" aria-label={`Upcoming quota releases for ${b.label}`}>
+                    {releases.map((rel) => {
+                      const hPct = Math.max(18, Math.round((rel.seconds / maxRelSec) * 100))
+                      const clock = formatBudgetClock(Date.parse(rel.at), nowMs)
+                      const tip = `+${formatElapsedMs(rel.seconds * 1000)} frees at ${clock}`
+                      return (
+                        <span
+                          key={rel.at}
+                          class="limit-release-bar"
+                          style={{ height: `${hPct}%` }}
+                          title={tip}
+                        />
+                      )
+                    })}
+                  </div>
+                  <span class="muted limit-release-note num">
+                    Next release: +{formatElapsedMs(nextRelease.seconds * 1000)} in{' '}
+                    {formatBudgetDuration(nextRelMs)} ({formatBudgetClock(Date.parse(nextRelease.at), nowMs)})
+                  </span>
+                </div>
+              )}
             </div>
           )
         })}

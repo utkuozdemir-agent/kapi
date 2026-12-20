@@ -72,17 +72,23 @@ func FuzzActivityUsageQuery(f *testing.F) {
 		activity.GroupByModel,
 		activity.GroupByClient,
 		activity.GroupByKind,
+		activity.GroupByEndpoint,
 	}
 
+	states := []string{"", "loaded", "loading", "unloaded"}
+
 	f.Fuzz(func(t *testing.T, user, model string, inTok, cacheTok, outTok int64, decodeSec float64, groupIdx uint8) {
+		stream := groupIdx%2 == 0
 		store.Record(activity.Record{
 			At:              now.Add(-time.Hour),
 			UserID:          user,
 			UserName:        user,
 			ClientID:        "cli",
 			Model:           model,
-			Stream:          true,
+			Endpoint:        "/v1/chat/completions",
+			Stream:          stream,
 			Status:          200,
+			RuntimeState:    states[int(groupIdx)%len(states)],
 			Duration:        time.Second,
 			TTFT:            100 * time.Millisecond,
 			DecodeSeconds:   decodeSec,
@@ -92,19 +98,26 @@ func FuzzActivityUsageQuery(f *testing.F) {
 		})
 
 		rep := store.Usage(activity.UsageQuery{
-			Since:   now.Add(-24 * time.Hour),
-			Until:   now,
-			GroupBy: groups[int(groupIdx)%len(groups)],
+			Since:           now.Add(-24 * time.Hour),
+			Until:           now,
+			GroupBy:         groups[int(groupIdx)%len(groups)],
+			TZOffsetMinutes: (int(groupIdx) % 27 * 60) - 720,
 		})
 
 		require.False(t, math.IsNaN(rep.Summary.CacheHitRate) || math.IsInf(rep.Summary.CacheHitRate, 0))
 		require.GreaterOrEqual(t, rep.Summary.CacheHitRate, 0.0)
 		require.LessOrEqual(t, rep.Summary.CacheHitRate, 1.0)
 		require.False(t, math.IsNaN(rep.Summary.AvgDecodeTPS) || math.IsInf(rep.Summary.AvgDecodeTPS, 0))
+		require.Len(t, rep.Heatmap, 168)
 
 		n := len(rep.Timeseries.Timestamps)
 		require.Len(t, rep.Timeseries.BucketInputTokens, n)
 		require.Len(t, rep.Timeseries.BucketCacheReadTokens, n)
+		require.Len(t, rep.Timeseries.BucketDenied, n)
+		require.Len(t, rep.Timeseries.BucketErrors, n)
+		require.Len(t, rep.Timeseries.BucketActiveSeconds, n)
+		require.Len(t, rep.Timeseries.BucketTTFTP50Ms, n)
+		require.Len(t, rep.Timeseries.BucketDecodeTPS, n)
 		for _, s := range rep.Timeseries.Series {
 			require.Len(t, s.Tokens, n)
 			require.Len(t, s.Requests, n)

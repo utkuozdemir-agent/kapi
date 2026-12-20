@@ -127,6 +127,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel one in-flight inference request owned by the authenticated caller. */
+        delete: operations["cancelMyRequest"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/shared/usage": {
         parameters: {
             query?: never;
@@ -223,6 +240,19 @@ export interface components {
             available_at?: string;
             /** Format: date-time */
             oldest_expires?: string;
+            releases?: components["schemas"]["BudgetRelease"][];
+        };
+        BudgetRelease: {
+            /**
+             * Format: date-time
+             * @description UTC timestamp when this budget capacity becomes free again.
+             */
+            at: string;
+            /**
+             * Format: double
+             * @description Active compute seconds freed at this timestamp.
+             */
+            seconds: number;
         };
         MemberUpstream: {
             id?: string;
@@ -283,6 +313,12 @@ export interface components {
             in_flight: number;
             counted: number;
             max: number;
+            streaming?: number;
+            /**
+             * Format: int64
+             * @description Approximate aggregate live SSE output chunk count across active requests.
+             */
+            streamed_tokens?: number;
         };
         Pause: {
             /** Format: date-time */
@@ -333,6 +369,13 @@ export interface components {
             model: string;
             /** Format: date-time */
             started_at: string;
+            /** Format: date-time */
+            first_token_at?: string;
+            /**
+             * Format: int64
+             * @description Approximate live SSE output chunk count for this request.
+             */
+            streamed_tokens?: number;
         };
         ActivityPage: {
             total: number;
@@ -365,6 +408,7 @@ export interface components {
             reason?: string;
             /** @description Optional human-readable denial detail, such as which user held a blocking reservation. */
             reason_detail?: string;
+            runtime_state?: components["schemas"]["ModelLoadState"];
             /** Format: int64 */
             duration_ms?: number;
             /** Format: int64 */
@@ -379,11 +423,11 @@ export interface components {
             output_tokens?: number;
         };
         /** @enum {string} */
-        UsageRange: "24h" | "7d" | "30d";
+        UsageRange: "6h" | "24h" | "7d" | "30d";
         /** @enum {string} */
-        UsageGroupBy: "user" | "model" | "client" | "kind";
+        UsageGroupBy: "user" | "model" | "client" | "kind" | "endpoint";
         /** @enum {string} */
-        PortalUsageGroupBy: "model" | "client" | "kind";
+        PortalUsageGroupBy: "model" | "client" | "kind" | "endpoint";
         UsageReport: {
             range: components["schemas"]["UsageRange"];
             /** Format: date-time */
@@ -400,6 +444,12 @@ export interface components {
             models: components["schemas"]["ModelUsage"][];
             kinds: components["schemas"]["KindUsage"][];
             denials: components["schemas"]["DenialUsage"][];
+            clients?: components["schemas"]["ClientUsage"][];
+            endpoints?: components["schemas"]["EndpointUsage"][];
+            upstreams?: components["schemas"]["UpstreamUsage"][];
+            errors?: components["schemas"]["ErrorUsage"][];
+            heatmap?: number[];
+            records?: components["schemas"]["UsageRecords"];
         };
         UsageSummary: {
             /** Format: int64 */
@@ -408,6 +458,8 @@ export interface components {
             denied: number;
             /** Format: int64 */
             errors: number;
+            /** Format: int64 */
+            stream_requests?: number;
             /** Format: int64 */
             input_tokens: number;
             /** Format: int64 */
@@ -426,6 +478,12 @@ export interface components {
             ttft_p50_ms: number;
             /** Format: double */
             ttft_p95_ms: number;
+            /** Format: double */
+            warm_ttft_p50_ms?: number;
+            /** Format: double */
+            cold_ttft_p50_ms?: number;
+            /** Format: int64 */
+            cold_starts?: number;
             active_users: number;
             active_models: number;
             has_prev_window: boolean;
@@ -443,6 +501,11 @@ export interface components {
             series: components["schemas"]["UsageSeries"][];
             bucket_input_tokens: number[];
             bucket_cache_read_tokens: number[];
+            bucket_denied?: number[];
+            bucket_errors?: number[];
+            bucket_active_seconds?: number[];
+            bucket_ttft_p50_ms?: number[];
+            bucket_decode_tps?: number[];
         };
         UsageSeries: {
             key: string;
@@ -505,6 +568,100 @@ export interface components {
             /** Format: double */
             ttft_p95_ms: number;
             stream_samples: number;
+            /** Format: int64 */
+            stream_requests?: number;
+            /** Format: double */
+            warm_ttft_p50_ms?: number;
+            /** Format: double */
+            cold_ttft_p50_ms?: number;
+            /** Format: int64 */
+            cold_starts?: number;
+            /** Format: int64 */
+            input_p50?: number;
+            /** Format: int64 */
+            input_p95?: number;
+            /** Format: int64 */
+            input_max?: number;
+        };
+        ClientUsage: {
+            client: string;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            denied: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            cache_read_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            cache_hit_rate: number;
+            /** Format: double */
+            active_seconds: number;
+            /** Format: double */
+            ttft_p50_ms: number;
+            /** Format: double */
+            decode_tps: number;
+            favorite_model?: string;
+            /** Format: date-time */
+            last_used_at?: string;
+        };
+        EndpointUsage: {
+            endpoint: string;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            active_seconds: number;
+        };
+        UpstreamUsage: {
+            upstream: string;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: double */
+            active_seconds: number;
+            /** Format: double */
+            ttft_p50_ms: number;
+            /** Format: double */
+            decode_tps: number;
+        };
+        ErrorUsage: {
+            reason: string;
+            status: number;
+            /** Format: int64 */
+            count: number;
+            /** Format: double */
+            share: number;
+        };
+        UsageRecords: {
+            /** Format: int64 */
+            longest_request_id?: number;
+            /** Format: int64 */
+            longest_duration_ms?: number;
+            /** Format: int64 */
+            largest_input_id?: number;
+            /** Format: int64 */
+            largest_input_tokens?: number;
+            /** Format: int64 */
+            peak_decode_id?: number;
+            /** Format: double */
+            peak_decode_tps?: number;
+            active_days: number;
+            current_streak_days: number;
+            busiest_weekday: number;
+            busiest_hour: number;
         };
         KindUsage: {
             kind: components["schemas"]["ModelKind"];
@@ -570,6 +727,7 @@ export interface components {
             leaderboard: components["schemas"]["SharedUserEntry"][];
             models: components["schemas"]["SharedModelUsage"][];
             kinds: components["schemas"]["KindUsage"][];
+            heatmap?: number[];
         };
         SharedUsageSummary: {
             /** Format: int64 */
@@ -606,7 +764,28 @@ export interface components {
             cache_hit_rate: number;
             /** Format: double */
             active_seconds: number;
+            /** Format: int64 */
+            input_tokens?: number;
+            /** Format: int64 */
+            cache_read_tokens?: number;
+            /** Format: int64 */
+            output_tokens?: number;
+            /** Format: double */
+            avg_decode_tps?: number;
+            /** Format: double */
+            ttft_p50_ms?: number;
+            /** Format: double */
+            ttft_p95_ms?: number;
+            /** Format: double */
+            active_share?: number;
+            rank?: number;
+            peer_count?: number;
+            timeseries?: components["schemas"]["SharedSelfTimeseries"];
             rejections: components["schemas"]["SharedRejectionEntry"][];
+        };
+        SharedSelfTimeseries: {
+            requests: number[];
+            tokens: number[];
         };
         SharedRejectionEntry: {
             code: string;
@@ -775,6 +954,10 @@ export interface operations {
                 group_by?: components["schemas"]["PortalUsageGroupBy"];
                 model?: string;
                 kind?: components["schemas"]["ModelKind"];
+                client?: string;
+                endpoint?: string;
+                stream?: boolean;
+                tz_offset_minutes?: number;
             };
             header?: never;
             path?: never;
@@ -903,10 +1086,34 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    cancelMyRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Request canceled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     getPortalSharedUsage: {
         parameters: {
             query?: {
                 range?: components["schemas"]["UsageRange"];
+                tz_offset_minutes?: number;
             };
             header?: never;
             path?: never;

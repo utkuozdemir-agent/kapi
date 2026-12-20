@@ -23,7 +23,13 @@ export type ModelUsage = components['schemas']['ModelUsage']
 export type UserUsage = components['schemas']['UserUsage']
 export type KindUsage = components['schemas']['KindUsage']
 export type DenialUsage = components['schemas']['DenialUsage']
+export type ClientUsage = components['schemas']['ClientUsage']
+export type EndpointUsage = components['schemas']['EndpointUsage']
+export type UpstreamUsage = components['schemas']['UpstreamUsage']
+export type ErrorUsage = components['schemas']['ErrorUsage']
+export type UsageRecords = components['schemas']['UsageRecords']
 export type UserBudget = components['schemas']['UserBudget']
+export type BudgetRelease = components['schemas']['BudgetRelease']
 
 export class APIError extends Error {
   status: number
@@ -135,6 +141,9 @@ export interface UsageQueryParams {
   client?: string
   model?: string
   kind?: string
+  endpoint?: string
+  stream?: boolean
+  tz_offset_minutes?: number
 }
 
 export function getUsage(query: UsageQueryParams, signal?: AbortSignal): Promise<UsageReport> {
@@ -151,10 +160,14 @@ export function getSharedUsage(
   range: UsageRange,
   user?: string,
   signal?: AbortSignal,
+  tzOffsetMinutes?: number,
 ): Promise<SharedUsageReport> {
   const params = new URLSearchParams({ range })
   if (user) {
     params.set('user', user)
+  }
+  if (tzOffsetMinutes !== undefined) {
+    params.set('tz_offset_minutes', String(tzOffsetMinutes))
   }
   return apiRequest<SharedUsageReport>('GET', `/shared/usage?${params.toString()}`, undefined, signal)
 }

@@ -248,7 +248,7 @@ export function denialReasonDescription(reason: string | undefined): string {
     case 'stream_interrupted':
       return 'The upstream stream closed unexpectedly before finishing.'
     case 'request_aborted':
-      return 'An admin canceled this in-flight request.'
+      return 'An admin or the request owner canceled this in-flight request.'
     case 'client_canceled':
       return 'The caller disconnected before the request finished.'
     case 'upstream_error':

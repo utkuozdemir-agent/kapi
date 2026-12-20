@@ -62,8 +62,14 @@ export function getMyActivity(id: number, signal?: AbortSignal): Promise<PortalA
 export interface PortalUsageQuery {
   range?: PortalUsageRange
   group_by?: PortalUsageGroupBy
+  client?: string
   model?: string
   kind?: string
+  endpoint?: string
+  stream?: boolean
+  since?: string
+  until?: string
+  tz_offset_minutes?: number
 }
 
 export function getMyUsage(
@@ -73,8 +79,12 @@ export function getMyUsage(
   const params = new URLSearchParams()
   if (query.range) params.set('range', query.range)
   if (query.group_by) params.set('group_by', query.group_by)
+  if (query.client) params.set('client', query.client)
   if (query.model) params.set('model', query.model)
   if (query.kind) params.set('kind', query.kind)
+  if (query.endpoint) params.set('endpoint', query.endpoint)
+  if (query.stream !== undefined) params.set('stream', String(query.stream))
+  if (query.tz_offset_minutes !== undefined) params.set('tz_offset_minutes', String(query.tz_offset_minutes))
   const qs = params.toString()
   return apiRequest<PortalUsageReport>('GET', `/me/usage${qs ? `?${qs}` : ''}`, undefined, signal)
 }
@@ -82,10 +92,18 @@ export function getMyUsage(
 export function getPortalSharedUsage(
   range: PortalUsageRange,
   signal?: AbortSignal,
+  tzOffsetMinutes?: number,
 ): Promise<PortalSharedUsageReport> {
   const params = new URLSearchParams()
   params.set('range', range)
+  if (tzOffsetMinutes !== undefined) {
+    params.set('tz_offset_minutes', String(tzOffsetMinutes))
+  }
   return apiRequest<PortalSharedUsageReport>('GET', `/shared/usage?${params.toString()}`, undefined, signal)
+}
+
+export function cancelMyRequest(id: number): Promise<void> {
+  return apiRequest<void>('DELETE', `/me/requests/${encodeURIComponent(String(id))}`)
 }
 
 export function setMyReservation(duration: string, reason?: string): Promise<void> {

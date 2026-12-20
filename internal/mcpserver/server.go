@@ -108,8 +108,8 @@ type idInput struct {
 }
 
 type usageInput struct {
-	Range   *string `json:"range,omitempty"    jsonschema:"Time range: 24h, 7d, or 30d"`
-	GroupBy *string `json:"group_by,omitempty" jsonschema:"Group by: user, model, client, or kind"`
+	Range   *string `json:"range,omitempty"    jsonschema:"Time range: 6h, 24h, 7d, or 30d"`
+	GroupBy *string `json:"group_by,omitempty" jsonschema:"Group by: user, model, client, kind, or endpoint"`
 	User    *string `json:"user,omitempty"     jsonschema:"Filter by user ID"`
 	Client  *string `json:"client,omitempty"   jsonschema:"Filter by client ID"`
 	Model   *string `json:"model,omitempty"    jsonschema:"Filter by model ID"`
@@ -117,7 +117,7 @@ type usageInput struct {
 }
 
 type sharedUsageInput struct {
-	Range *string `json:"range,omitempty" jsonschema:"Time range: 24h, 7d, or 30d"`
+	Range *string `json:"range,omitempty" jsonschema:"Time range: 6h, 24h, 7d, or 30d"`
 	User  *string `json:"user,omitempty"  jsonschema:"Optional user ID to scope model totals and self breakdown"`
 }
 

@@ -12,6 +12,8 @@ import {
 import { Chart, readChartTheme, type ECOption } from '../components/Chart'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
+import { UsageInsightsPanels } from '../components/UsageInsightsPanels'
+import { exportJSON } from '../exportData'
 import {
   denialReasonLabel,
   formatAge,
@@ -36,11 +38,12 @@ interface UsageViewProps {
   onNavigate: (to: string, replace?: boolean) => void
 }
 
-type TimelineMetric = 'tokens' | 'requests' | 'cache'
+type TimelineMetric = 'tokens' | 'requests' | 'cache' | 'active' | 'ttft' | 'decode' | 'issues'
 type LeaderboardMetric = 'tokens' | 'active' | 'requests'
 type ModelChartMetric = 'decode' | 'ttft' | 'tokens'
 
 const RANGES: { value: UsageRange; label: string }[] = [
+  { value: '6h', label: '6h' },
   { value: '24h', label: '24h' },
   { value: '7d', label: '7d' },
   { value: '30d', label: '30d' },
@@ -51,15 +54,31 @@ const GROUP_BYS: { value: UsageGroupBy; label: string }[] = [
   { value: 'model', label: 'Model' },
   { value: 'client', label: 'Client' },
   { value: 'kind', label: 'Kind' },
+  { value: 'endpoint', label: 'Endpoint' },
 ]
 
 const PORTAL_GROUP_BYS: { value: PortalUsageGroupBy; label: string }[] = [
   { value: 'model', label: 'Model' },
   { value: 'client', label: 'Client' },
   { value: 'kind', label: 'Kind' },
+  { value: 'endpoint', label: 'Endpoint' },
 ]
 
 const KIND_OPTIONS = ['chat', 'embedding', 'image', 'audio', 'rerank', 'decision']
+
+const ENDPOINT_OPTIONS = [
+  '/v1/chat/completions',
+  '/v1/responses',
+  '/v1/messages',
+  '/v1/completions',
+  '/v1/embeddings',
+  '/v1/rerank',
+  '/v1/systemone',
+  '/v1/audio/transcriptions',
+  '/v1/audio/speech',
+  '/v1/images/generations',
+  '/v1/images/edits',
+]
 
 const KIND_COLORS: Record<string, string> = {
   chat: '#58a6ff',
@@ -74,8 +93,11 @@ interface ParsedUsageParams {
   range: UsageRange
   groupBy: UsageGroupBy
   user: string
+  client: string
   model: string
   kind: string
+  endpoint: string
+  stream: '' | 'true' | 'false'
   shared: boolean
   previewUser: string
 }
@@ -83,21 +105,28 @@ interface ParsedUsageParams {
 function parseParams(search: string, isPortal: boolean): ParsedUsageParams {
   const p = new URLSearchParams(search)
   const rawRange = p.get('range')
-  const range: UsageRange = rawRange === '24h' || rawRange === '30d' ? rawRange : '7d'
+  const range: UsageRange =
+    rawRange === '6h' || rawRange === '24h' || rawRange === '30d' ? rawRange : '7d'
   const rawGroup = p.get('group_by')
   const defaultGroup: UsageGroupBy = isPortal ? 'model' : 'user'
   const groupBy: UsageGroupBy =
-    rawGroup === 'model' || rawGroup === 'client' || rawGroup === 'kind'
+    rawGroup === 'model' || rawGroup === 'client' || rawGroup === 'kind' || rawGroup === 'endpoint'
       ? rawGroup
       : !isPortal && rawGroup === 'user'
         ? 'user'
         : defaultGroup
+  const rawStream = p.get('stream')
+  const stream: '' | 'true' | 'false' =
+    rawStream === 'true' || rawStream === 'false' ? rawStream : ''
   return {
     range,
     groupBy,
     user: isPortal ? '' : (p.get('user') ?? ''),
+    client: p.get('client') ?? '',
     model: p.get('model') ?? '',
     kind: p.get('kind') ?? '',
+    endpoint: p.get('endpoint') ?? '',
+    stream,
     shared: p.get('shared') === '1',
     previewUser: isPortal ? '' : (p.get('as') ?? ''),
   }
@@ -109,8 +138,11 @@ function buildUsageSearch(params: ParsedUsageParams, isPortal: boolean): string 
   if (params.range !== '7d') p.set('range', params.range)
   if (params.groupBy !== defaultGroup) p.set('group_by', params.groupBy)
   if (!isPortal && params.user) p.set('user', params.user)
+  if (params.client) p.set('client', params.client)
   if (params.model) p.set('model', params.model)
   if (params.kind) p.set('kind', params.kind)
+  if (params.endpoint) p.set('endpoint', params.endpoint)
+  if (params.stream) p.set('stream', params.stream)
   if (params.shared) p.set('shared', '1')
   if (!isPortal && params.shared && params.previewUser) p.set('as', params.previewUser)
   const qs = p.toString()
@@ -122,7 +154,7 @@ function formatBucketLabel(iso: string, range: UsageRange): string {
   if (Number.isNaN(d.getTime())) {
     return iso
   }
-  if (range === '24h') {
+  if (range === '6h' || range === '24h') {
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
   }
   if (range === '7d') {
@@ -171,6 +203,17 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
   const [modelMetric, setModelMetric] = useState<ModelChartMetric>('decode')
   const refreshCtrlRef = useRef<AbortController | null>(null)
 
+  useEffect(() => {
+    if (
+      params.shared &&
+      timelineMetric !== 'tokens' &&
+      timelineMetric !== 'requests' &&
+      timelineMetric !== 'cache'
+    ) {
+      setTimelineMetric('tokens')
+    }
+  }, [params.shared, timelineMetric])
+
   const updateParams = useCallback(
     (patch: Partial<ParsedUsageParams>) => {
       const next = { ...params, ...patch }
@@ -179,6 +222,8 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
     [params, onNavigate, isPortal],
   )
 
+  const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), [])
+
   const loadData = useCallback(
     async (signal?: AbortSignal) => {
       setLoading(true)
@@ -186,24 +231,31 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
         if (params.shared) {
           const rep =
             isPortal && !previewMode
-              ? await getPortalSharedUsage(params.range, signal)
+              ? await getPortalSharedUsage(params.range, signal, tzOffsetMinutes)
               : await getSharedUsage(
                   params.range,
                   isPortal ? portalUserId : (params.previewUser || undefined),
                   signal,
+                  tzOffsetMinutes,
                 )
           if (signal?.aborted) return
           setSharedReport(rep)
           setError(null)
         } else {
+          const streamVal =
+            params.stream === 'true' ? true : params.stream === 'false' ? false : undefined
           const rep =
             isPortal && !previewMode
               ? await getMyUsage(
                   {
                     range: params.range,
                     group_by: params.groupBy as PortalUsageGroupBy,
+                    client: params.client || undefined,
                     model: params.model || undefined,
                     kind: params.kind || undefined,
+                    endpoint: params.endpoint || undefined,
+                    stream: streamVal,
+                    tz_offset_minutes: tzOffsetMinutes,
                   },
                   signal,
                 )
@@ -212,8 +264,12 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                     range: params.range,
                     group_by: params.groupBy,
                     user: isPortal ? portalUserId : (params.user || undefined),
+                    client: params.client || undefined,
                     model: params.model || undefined,
                     kind: params.kind || undefined,
+                    endpoint: params.endpoint || undefined,
+                    stream: streamVal,
+                    tz_offset_minutes: tzOffsetMinutes,
                   },
                   signal,
                 )
@@ -230,7 +286,22 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
         }
       }
     },
-    [isPortal, previewMode, portalUserId, params.shared, params.range, params.groupBy, params.user, params.model, params.kind, params.previewUser],
+    [
+      isPortal,
+      previewMode,
+      portalUserId,
+      tzOffsetMinutes,
+      params.shared,
+      params.range,
+      params.groupBy,
+      params.user,
+      params.client,
+      params.model,
+      params.kind,
+      params.endpoint,
+      params.stream,
+      params.previewUser,
+    ],
   )
 
   useEffect(() => {
@@ -325,8 +396,40 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
         }
       }
 
+      const selfTs = sharedReport?.self?.timeseries
+      const sharedSeries: NonNullable<ECOption['series']> = [
+        {
+          name: isTokens ? 'Server tokens' : 'Server requests',
+          type: 'bar',
+          barMaxWidth: 28,
+          itemStyle: { color: theme.info, borderRadius: [3, 3, 0, 0] },
+          data: isTokens ? sts.tokens : sts.requests,
+        },
+      ]
+      if (selfTs) {
+        sharedSeries.push({
+          name: 'You',
+          type: 'line',
+          smooth: 0.3,
+          showSymbol: false,
+          symbolSize: 6,
+          lineStyle: { width: 2.5, color: theme.purple },
+          itemStyle: { color: theme.purple },
+          data: isTokens ? selfTs.tokens : selfTs.requests,
+        })
+      }
+
       return {
-        grid: { top: 20, right: 16, bottom: 28, left: 54 },
+        grid: { top: selfTs ? 32 : 20, right: 16, bottom: 28, left: 54 },
+        legend: selfTs
+          ? {
+              top: 0,
+              left: 0,
+              textStyle: { color: theme.muted, fontSize: 11 },
+              itemWidth: 12,
+              itemHeight: 8,
+            }
+          : undefined,
         tooltip: {
           ...tip,
           trigger: 'axis',
@@ -349,15 +452,7 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
             formatter: (val: number) => (isTokens ? formatTokens(val) : String(val)),
           },
         },
-        series: [
-          {
-            name: isTokens ? 'Server tokens' : 'Server requests',
-            type: 'bar',
-            barMaxWidth: 28,
-            itemStyle: { color: theme.info, borderRadius: [3, 3, 0, 0] },
-            data: isTokens ? sts.tokens : sts.requests,
-          },
-        ],
+        series: sharedSeries,
       }
     }
 
@@ -366,6 +461,108 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
       return {}
     }
     const labels = timeseries.timestamps.map((t) => formatBucketLabel(t, params.range))
+
+    if (timelineMetric === 'ttft' || timelineMetric === 'decode' || timelineMetric === 'active') {
+      const isTtft = timelineMetric === 'ttft'
+      const isDecode = timelineMetric === 'decode'
+      const rawData = isTtft
+        ? (timeseries.bucket_ttft_p50_ms ?? [])
+        : isDecode
+          ? (timeseries.bucket_decode_tps ?? [])
+          : (timeseries.bucket_active_seconds ?? [])
+      const color = isTtft ? theme.warn : isDecode ? theme.purple : theme.info
+      return {
+        grid: { top: 20, right: 18, bottom: 28, left: 54 },
+        tooltip: {
+          ...tip,
+          trigger: 'axis',
+          valueFormatter: (v) => {
+            const n = Number(v)
+            if (isTtft) return `${Math.round(n)}ms`
+            if (isDecode) return `${n.toFixed(1)} tok/s`
+            return formatDurationSeconds(n)
+          },
+        },
+        xAxis: {
+          type: 'category',
+          data: labels,
+          axisLine: { lineStyle: { color: theme.lineSubtle } },
+          axisTick: { show: false },
+          axisLabel: { color: theme.muted, fontSize: 11 },
+        },
+        yAxis: {
+          type: 'value',
+          splitLine: { lineStyle: { color: theme.lineSubtle } },
+          axisLabel: {
+            color: theme.muted,
+            fontSize: 11,
+            formatter: (val: number) =>
+              isTtft ? `${Math.round(val)}ms` : isDecode ? `${val.toFixed(0)}/s` : formatDurationSeconds(val),
+          },
+        },
+        series: [
+          {
+            name: isTtft ? 'TTFT p50' : isDecode ? 'Decode tok/s' : 'Active compute',
+            type: isTtft || isDecode ? 'line' : 'bar',
+            barMaxWidth: 28,
+            smooth: 0.3,
+            showSymbol: false,
+            lineStyle: { width: 2.5, color },
+            itemStyle: { color, borderRadius: [3, 3, 0, 0] },
+            data: rawData,
+          },
+        ],
+      }
+    }
+
+    if (timelineMetric === 'issues') {
+      return {
+        grid: { top: 32, right: 16, bottom: 28, left: 46 },
+        legend: {
+          top: 0,
+          left: 0,
+          textStyle: { color: theme.muted, fontSize: 11 },
+          itemWidth: 10,
+          itemHeight: 10,
+        },
+        tooltip: {
+          ...tip,
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+        },
+        xAxis: {
+          type: 'category',
+          data: labels,
+          axisLine: { lineStyle: { color: theme.lineSubtle } },
+          axisTick: { show: false },
+          axisLabel: { color: theme.muted, fontSize: 11 },
+        },
+        yAxis: {
+          type: 'value',
+          minInterval: 1,
+          splitLine: { lineStyle: { color: theme.lineSubtle } },
+          axisLabel: { color: theme.muted, fontSize: 11 },
+        },
+        series: [
+          {
+            name: 'Denied',
+            type: 'bar',
+            stack: 'issues',
+            barMaxWidth: 26,
+            itemStyle: { color: theme.warn },
+            data: timeseries.bucket_denied ?? [],
+          },
+          {
+            name: 'Errors',
+            type: 'bar',
+            stack: 'issues',
+            barMaxWidth: 26,
+            itemStyle: { color: theme.fail },
+            data: timeseries.bucket_errors ?? [],
+          },
+        ],
+      }
+    }
 
     if (timelineMetric === 'cache') {
       const rates = timeseries.bucket_input_tokens.map((inTok, i) => {
@@ -808,6 +1005,23 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                 ))}
               </select>
 
+              {isPortal && portalStatus && portalStatus.me.clients.length > 0 && (
+                <select
+                  id="usage-client"
+                  class="select sm"
+                  aria-label="Filter by client"
+                  value={params.client}
+                  onChange={(e) => updateParams({ client: (e.currentTarget as HTMLSelectElement).value })}
+                >
+                  <option value="">All clients</option>
+                  {portalStatus.me.clients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.key ? `${c.key.name} (${c.id})` : c.id}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <select
                 id="usage-kind"
                 class="select sm"
@@ -821,6 +1035,36 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                     {k}
                   </option>
                 ))}
+              </select>
+
+              <select
+                id="usage-endpoint"
+                class="select sm"
+                aria-label="Filter by endpoint"
+                style={{ maxWidth: '170px' }}
+                value={params.endpoint}
+                onChange={(e) => updateParams({ endpoint: (e.currentTarget as HTMLSelectElement).value })}
+              >
+                <option value="">All endpoints</option>
+                {ENDPOINT_OPTIONS.map((ep) => (
+                  <option key={ep} value={ep}>
+                    {ep}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                id="usage-stream"
+                class="select sm"
+                aria-label="Filter by streaming mode"
+                value={params.stream}
+                onChange={(e) =>
+                  updateParams({ stream: (e.currentTarget as HTMLSelectElement).value as '' | 'true' | 'false' })
+                }
+              >
+                <option value="">Stream + non-stream</option>
+                <option value="true">Streaming only</option>
+                <option value="false">Non-streaming only</option>
               </select>
             </>
           )}
@@ -880,6 +1124,21 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
           <button type="button" class="btn sm" onClick={handleRefresh}>
             Refresh
           </button>
+          {activeReport && (
+            <button
+              type="button"
+              class="btn sm"
+              onClick={() =>
+                exportJSON(
+                  activeReport,
+                  `kapi-usage-${params.shared ? 'shared' : 'me'}-${params.range}.json`,
+                )
+              }
+              title="Download this usage report as JSON"
+            >
+              JSON
+            </button>
+          )}
         </div>
       </div>
 
@@ -1051,9 +1310,17 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                   ? 'Prompt Cache Efficiency Over Time'
                   : timelineMetric === 'requests'
                     ? 'Requests Over Time'
-                    : 'Tokens Over Time'}
+                    : timelineMetric === 'active'
+                      ? 'Active Compute Over Time'
+                      : timelineMetric === 'ttft'
+                        ? 'Time to First Token (p50) Over Time'
+                        : timelineMetric === 'decode'
+                          ? 'Decode Speed (tok/s) Over Time'
+                          : timelineMetric === 'issues'
+                            ? 'Denials & Errors Over Time'
+                            : 'Tokens Over Time'}
                 <InfoTip
-                  text="Gap-filled time series grouped by your selected dimension. Click any bar to jump into Activity."
+                  text="Gap-filled time series grouped by your selected dimension. Click any bar to jump into Activity for that exact window."
                   label="About usage timeline"
                 />
               </h2>
@@ -1077,8 +1344,40 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                   aria-pressed={timelineMetric === 'cache'}
                   onClick={() => setTimelineMetric('cache')}
                 >
-                  Cache hit %
+                  Cache %
                 </button>
+                {!params.shared && (
+                  <>
+                    <button
+                      type="button"
+                      aria-pressed={timelineMetric === 'active'}
+                      onClick={() => setTimelineMetric('active')}
+                    >
+                      Active
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={timelineMetric === 'ttft'}
+                      onClick={() => setTimelineMetric('ttft')}
+                    >
+                      TTFT
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={timelineMetric === 'decode'}
+                      onClick={() => setTimelineMetric('decode')}
+                    >
+                      tok/s
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={timelineMetric === 'issues'}
+                      onClick={() => setTimelineMetric('issues')}
+                    >
+                      Issues
+                    </button>
+                  </>
+                )}
               </div>
             </div>
             <div class="panel-body">
@@ -1086,7 +1385,26 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                 option={timelineOption}
                 height={260}
                 ariaLabel="Usage over time chart"
-                onClick={() => onNavigate('/activity')}
+                onClick={(p) => {
+                  if (params.shared) return
+                  const ts = adminReport?.timeseries.timestamps?.[p.dataIndex]
+                  if (!ts) {
+                    onNavigate('/activity')
+                    return
+                  }
+                  const startMs = Date.parse(ts)
+                  const bucketMs = (adminReport?.bucket_seconds ?? 3600) * 1000
+                  const qs = new URLSearchParams({
+                    since: ts,
+                    until: new Date(startMs + bucketMs - 1).toISOString(),
+                  })
+                  if (params.model) qs.set('model', params.model)
+                  if (params.client) qs.set('client', params.client)
+                  if (params.kind) qs.set('kind', params.kind)
+                  if (params.endpoint) qs.set('endpoint', params.endpoint)
+                  if (!isPortal && params.user) qs.set('user', params.user)
+                  onNavigate(`/activity?${qs.toString()}`)
+                }}
               />
             </div>
           </section>
@@ -1413,6 +1731,16 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
               </div>
             </section>
           </div>
+
+          <UsageInsightsPanels
+            report={adminReport}
+            sharedReport={sharedReport}
+            shared={params.shared}
+            isPortal={isPortal}
+            status={status}
+            portalStatus={portalStatus}
+            onNavigate={onNavigate}
+          />
         </>
       )}
     </div>

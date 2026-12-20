@@ -268,3 +268,87 @@ func assertBudgetClearsAtAvailableAt(t *testing.T, eng *policy.Engine, now *time
 		return
 	}
 }
+
+func TestBuildBudgetReleases(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name      string
+		window    time.Duration
+		numMin    int
+		stepMin   int
+		wantExact int
+	}{
+		{name: "under cap", window: 5 * time.Hour, numMin: 10, stepMin: 1, wantExact: 10},
+		{name: "clustered 60m", window: 7 * 24 * time.Hour, numMin: 60, stepMin: 1, wantExact: 0},
+		{name: "dense 24h", window: 24 * time.Hour, numMin: 1440, stepMin: 1, wantExact: 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := config.Default()
+			cfg.Users = map[string]config.UserConfig{
+				"bob": {Name: "Bob", Role: config.RoleMember},
+			}
+			cfg.Clients = map[string]config.ClientConfig{
+				"bob_cli": {User: "bob", Key: "sk-bob"},
+			}
+			cfg.Policy.Budgets = map[string]config.BudgetConfig{
+				"roll": {
+					Window:        tc.window,
+					MaxActiveTime: 100 * time.Hour,
+				},
+			}
+
+			eng, err := policy.New(cfg, "", func() time.Time { return now })
+			require.NoError(t, err)
+
+			start := now.Add(-tc.window + 5*time.Minute)
+			var wantTotal float64
+			for i := range tc.numMin {
+				at := start.Add(time.Duration(i*tc.stepMin) * time.Minute)
+				dur := time.Duration(5+i%10) * time.Second
+				eng.RecordBudgetUsage("bob", at, dur)
+				wantTotal += dur.Seconds()
+			}
+
+			st := eng.StatusForUser("bob", "bob_cli")
+			require.Len(t, st.Budgets, 1)
+			rels := st.Budgets[0].Releases
+			require.NotEmpty(t, rels)
+			require.LessOrEqual(t, len(rels), 24)
+			if tc.wantExact > 0 {
+				require.Len(t, rels, tc.wantExact)
+			}
+
+			var gotTotal float64
+			for i, r := range rels {
+				require.Greater(t, r.Seconds, 0.0)
+				gotTotal += r.Seconds
+				if i > 0 {
+					require.Greater(t, r.At, rels[i-1].At)
+				}
+			}
+			require.InDelta(t, wantTotal, gotTotal, 0.001)
+		})
+	}
+
+	// Admission check does not allocate or need releases.
+	cfg := config.Default()
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{"bob": {Name: "Bob", Role: config.RoleMember}}
+	cfg.Clients = map[string]config.ClientConfig{"bob_cli": {User: "bob", Key: "sk-bob"}}
+	cfg.Policy.Budgets = map[string]config.BudgetConfig{
+		"roll": {Window: time.Hour, MaxActiveTime: 10 * time.Second},
+	}
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.RecordBudgetUsage("bob", now.Add(-time.Minute), 15*time.Second)
+	dec, _ := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.False(t, dec.Allowed)
+	require.Equal(t, "budget_exceeded", dec.Reason)
+}

@@ -19,7 +19,7 @@ Authenticated portal **Users** may create personal inference API keys via `POST 
 
 ## Addendum (Member portal surface)
 
-`--trusted-proxy-listen` also serves the embedded SPA in member portal scope (`/`, `/activity`, `/usage`, `/connect`, and static assets) along with the dedicated OpenAPI-validated portal API (`api/portal/openapi.yaml`, mounted under `/api/v1/me/*` and `/api/v1/shared/usage`). Portal HTML injects `<meta name="kapi-scope" content="portal">` before `</head>` as a UI mode switch only. All access boundaries are enforced server-side by the listener router, identity header authentication, and OpenAPI schema validation. Non-inference requests without a valid identity header fail closed with `401` and `Cache-Control: no-store`.
+`--trusted-proxy-listen` also serves the embedded SPA in member portal scope (`/`, `/activity`, `/usage`, `/connect`, and static assets) along with the dedicated OpenAPI-validated portal API (`api/portal/openapi.yaml`, mounted under `/api/v1/me/*` and `/api/v1/shared/usage`), including cancelling the caller's own in-flight request via `DELETE /api/v1/me/requests/{id}`. Portal HTML injects `<meta name="kapi-scope" content="portal">` before `</head>` as a UI mode switch only. All access boundaries are enforced server-side by the listener router, identity header authentication, and OpenAPI schema validation. Non-inference requests without a valid identity header fail closed with `401` and `Cache-Control: no-store`.
 
 ## Addendum (Opt-in auto-provisioning and display name header)
 

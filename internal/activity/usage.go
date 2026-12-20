@@ -13,28 +13,35 @@ import (
 type UsageGroupBy string
 
 const (
-	GroupByUser   UsageGroupBy = "user"
-	GroupByModel  UsageGroupBy = "model"
-	GroupByClient UsageGroupBy = "client"
-	GroupByKind   UsageGroupBy = "kind"
+	GroupByUser     UsageGroupBy = "user"
+	GroupByModel    UsageGroupBy = "model"
+	GroupByClient   UsageGroupBy = "client"
+	GroupByKind     UsageGroupBy = "kind"
+	GroupByEndpoint UsageGroupBy = "endpoint"
 )
 
 const (
 	maxTimeseriesGroups = 8
 	defaultUsageSpan    = 7 * 24 * time.Hour
+	heatmapCells        = 7 * 24
+	minTZOffsetMinutes  = -720
+	maxTZOffsetMinutes  = 840
 )
 
 // UsageQuery describes the window, grouping, and filters for Store.Usage.
 type UsageQuery struct {
-	Since       time.Time
-	Until       time.Time
-	Bucket      time.Duration
-	GroupBy     UsageGroupBy
-	User        string
-	Client      string
-	Model       string
-	Kind        Kind
-	ModelFilter func(model string) bool
+	Since           time.Time
+	Until           time.Time
+	Bucket          time.Duration
+	GroupBy         UsageGroupBy
+	User            string
+	Client          string
+	Model           string
+	Kind            Kind
+	Endpoint        string
+	Stream          *bool
+	TZOffsetMinutes int
+	ModelFilter     func(model string) bool
 }
 
 // UsageReport holds aggregated usage, performance, and denial analytics for a time window.
@@ -48,8 +55,14 @@ type UsageReport struct {
 	Timeseries UsageTimeseries
 	Users      []UserUsage
 	Models     []ModelUsage
+	Clients    []ClientUsage
+	Endpoints  []EndpointUsage
+	Upstreams  []UpstreamUsage
 	Kinds      []KindUsage
 	Denials    []DenialUsage
+	Errors     []ErrorUsage
+	Heatmap    []int64
+	Records    *UsageRecords
 }
 
 // UsageSummary holds headline KPI totals and prior-window comparisons.
@@ -57,6 +70,7 @@ type UsageSummary struct {
 	Requests          int64
 	Denied            int64
 	Errors            int64
+	StreamRequests    int64
 	InputTokens       int64
 	CacheReadTokens   int64
 	OutputTokens      int64
@@ -66,6 +80,9 @@ type UsageSummary struct {
 	AvgDecodeTPS      float64
 	TTFTP50Ms         float64
 	TTFTP95Ms         float64
+	WarmTTFTP50Ms     float64
+	ColdTTFTP50Ms     float64
+	ColdStarts        int64
 	ActiveUsers       int
 	ActiveModels      int
 	HasPrevWindow     bool
@@ -81,6 +98,11 @@ type UsageTimeseries struct {
 	Series                []UsageSeries
 	BucketInputTokens     []int64
 	BucketCacheReadTokens []int64
+	BucketDenied          []int64
+	BucketErrors          []int64
+	BucketActiveSeconds   []float64
+	BucketTTFTP50Ms       []float64
+	BucketDecodeTPS       []float64
 }
 
 // UsageSeries holds per-bucket counts for one group key.
@@ -118,6 +140,7 @@ type ModelUsage struct {
 	Upstream        string
 	Requests        int64
 	Errors          int64
+	StreamRequests  int64
 	InputTokens     int64
 	CacheReadTokens int64
 	OutputTokens    int64
@@ -127,6 +150,12 @@ type ModelUsage struct {
 	DecodeTPS       float64
 	TTFTP50Ms       float64
 	TTFTP95Ms       float64
+	WarmTTFTP50Ms   float64
+	ColdTTFTP50Ms   float64
+	ColdStarts      int64
+	InputP50        int64
+	InputP95        int64
+	InputMax        int64
 	StreamSamples   int
 }
 
@@ -161,10 +190,12 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 
 	groupBy := q.GroupBy
 	switch groupBy {
-	case GroupByUser, GroupByModel, GroupByClient, GroupByKind:
+	case GroupByUser, GroupByModel, GroupByClient, GroupByKind, GroupByEndpoint:
 	default:
 		groupBy = GroupByUser
 	}
+
+	tzOffset := max(minTZOffsetMinutes, min(q.TZOffsetMinutes, maxTZOffsetMinutes))
 
 	bucket := q.Bucket
 	if bucket <= 0 {
@@ -200,11 +231,21 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 			Series:                []UsageSeries{},
 			BucketInputTokens:     make([]int64, numBuckets),
 			BucketCacheReadTokens: make([]int64, numBuckets),
+			BucketDenied:          make([]int64, numBuckets),
+			BucketErrors:          make([]int64, numBuckets),
+			BucketActiveSeconds:   make([]float64, numBuckets),
+			BucketTTFTP50Ms:       make([]float64, numBuckets),
+			BucketDecodeTPS:       make([]float64, numBuckets),
 		},
-		Users:   []UserUsage{},
-		Models:  []ModelUsage{},
-		Kinds:   []KindUsage{},
-		Denials: []DenialUsage{},
+		Users:     []UserUsage{},
+		Models:    []ModelUsage{},
+		Clients:   []ClientUsage{},
+		Endpoints: []EndpointUsage{},
+		Upstreams: []UpstreamUsage{},
+		Kinds:     []KindUsage{},
+		Denials:   []DenialUsage{},
+		Errors:    []ErrorUsage{},
+		Heatmap:   make([]int64, heatmapCells),
 	}
 
 	ctx := context.Background()
@@ -221,15 +262,26 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 	}
 
 	acc := &usageAccumulator{
-		groups:     map[string]*groupAccum{},
-		users:      map[string]*userAccum{},
-		models:     map[string]*modelAccum{},
-		kinds:      map[Kind]*KindUsage{},
-		denials:    map[string]int64{},
-		startNs:    startAligned.UnixNano(),
-		bucketNs:   bucketNs,
-		numBuckets: numBuckets,
-		groupBy:    groupBy,
+		groups:          map[string]*groupAccum{},
+		users:           map[string]*userAccum{},
+		models:          map[string]*modelAccum{},
+		clients:         map[string]*clientAccum{},
+		endpoints:       map[string]*EndpointUsage{},
+		upstreams:       map[string]*upstreamAccum{},
+		kinds:           map[Kind]*KindUsage{},
+		denials:         map[string]int64{},
+		errors:          map[errorKey]int64{},
+		bucketTTFTMs:    make([][]float64, numBuckets),
+		bucketStreamOut: make([]int64, numBuckets),
+		bucketStreamSec: make([]float64, numBuckets),
+		heatmapSecs:     make([]float64, heatmapCells),
+		activeDaySet:    map[int64]struct{}{},
+		startNs:         startAligned.UnixNano(),
+		bucketNs:        bucketNs,
+		numBuckets:      numBuckets,
+		groupBy:         groupBy,
+		tzOffsetNs:      int64(tzOffset) * int64(time.Minute),
+		untilNs:         until.UnixNano(),
 	}
 
 	hasRows := s.scanUsageEvents(ctx, since, until, q, func(r usageRow) {
@@ -256,6 +308,8 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 
 func chooseBucket(span time.Duration) time.Duration {
 	switch {
+	case span <= 12*time.Hour:
+		return 15 * time.Minute
 	case span <= 48*time.Hour:
 		return time.Hour
 	case span <= 7*24*time.Hour:
@@ -266,17 +320,20 @@ func chooseBucket(span time.Duration) time.Duration {
 }
 
 type usageRow struct {
+	id              uint64
 	atNs            int64
 	upstream        string
 	userID          string
 	userName        string
 	clientID        string
 	model           string
+	endpoint        string
 	kind            Kind
 	stream          bool
 	status          int
 	denied          bool
 	reason          string
+	runtimeState    string
 	durationNs      int64
 	ttftNs          int64
 	decodeSeconds   float64
@@ -312,6 +369,14 @@ func buildUsageWhere(since, until time.Time, q UsageQuery, includeUntilExclusive
 		clauses = append(clauses, "kind = ?")
 		args = append(args, string(q.Kind))
 	}
+	if q.Endpoint != "" {
+		clauses = append(clauses, "endpoint = ?")
+		args = append(args, q.Endpoint)
+	}
+	if q.Stream != nil {
+		clauses = append(clauses, "stream = ?")
+		args = append(args, boolToInt(*q.Stream))
+	}
 
 	return " WHERE " + strings.Join(clauses, " AND "), args
 }
@@ -324,7 +389,7 @@ func (s *Store) scanUsageEvents(
 ) bool {
 	where, args := buildUsageWhere(since, until, q, false)
 	//nolint:gosec // predicates are constant strings, all values are bound parameters
-	query := `SELECT at_unix_ns, upstream, user_id, user_name, client_id, model, kind, stream, status, denied, reason,
+	query := `SELECT id, at_unix_ns, upstream, user_id, user_name, client_id, model, endpoint, kind, stream, status, denied, reason, runtime_state,
 		duration_ns, ttft_ns, decode_seconds, input_tokens, cache_read_tokens, output_tokens
 		FROM request_events` + where
 
@@ -344,17 +409,20 @@ func (s *Store) scanUsageEvents(
 			deniedInt int
 		)
 		if scanErr := rows.Scan(
+			&r.id,
 			&r.atNs,
 			&r.upstream,
 			&r.userID,
 			&r.userName,
 			&r.clientID,
 			&r.model,
+			&r.endpoint,
 			&kindStr,
 			&streamInt,
 			&r.status,
 			&deniedInt,
 			&r.reason,
+			&r.runtimeState,
 			&r.durationNs,
 			&r.ttftNs,
 			&r.decodeSeconds,
@@ -439,34 +507,61 @@ type modelAccum struct {
 	streamOut  int64
 	streamSecs float64
 	ttftMs     []float64
+	warmTTFTMs []float64
+	coldTTFTMs []float64
+	inputs     []float64
 }
 
 type usageAccumulator struct {
 	groups          map[string]*groupAccum
 	users           map[string]*userAccum
 	models          map[string]*modelAccum
+	clients         map[string]*clientAccum
+	endpoints       map[string]*EndpointUsage
+	upstreams       map[string]*upstreamAccum
 	kinds           map[Kind]*KindUsage
 	denials         map[string]int64
+	errors          map[errorKey]int64
 	totalStreamOut  int64
 	totalStreamSecs float64
 	allTTFTMs       []float64
+	warmTTFTMs      []float64
+	coldTTFTMs      []float64
 	totalActiveSecs float64
+	bucketTTFTMs    [][]float64
+	bucketStreamOut []int64
+	bucketStreamSec []float64
+	heatmapSecs     []float64
+	activeDaySet    map[int64]struct{}
+	records         recordsAccum
 	startNs         int64
 	bucketNs        int64
 	numBuckets      int
 	groupBy         UsageGroupBy
+	tzOffsetNs      int64
+	untilNs         int64
 }
 
-func (a *usageAccumulator) recordDenied(report *UsageReport, ua *userAccum, reason string) {
+func (a *usageAccumulator) recordDenied(report *UsageReport, ua *userAccum, r usageRow) {
 	report.Summary.Denied++
 	ua.u.Denied++
+	bIdx := max(0, min(int((r.atNs-a.startNs)/a.bucketNs), a.numBuckets-1))
+	report.Timeseries.BucketDenied[bIdx]++
+	reason := r.reason
 	if reason == "" {
 		reason = "denied"
 	}
 	a.denials[reason]++
+	if r.clientID != "" {
+		ca := ensureClientAccum(a.clients, r.clientID)
+		ca.c.Denied++
+		if r.atNs > ca.lastNs {
+			ca.lastNs = r.atNs
+		}
+	}
 }
 
-func (a *usageAccumulator) recordBucket(r usageRow, inTok, cacheTok, outTok, totTok int64) {
+func (a *usageAccumulator) recordBucket(r usageRow, inTok, cacheTok, outTok, totTok int64) int {
 	bIdx := max(0, min(int((r.atNs-a.startNs)/a.bucketNs), a.numBuckets-1))
 	gKey, gLabel := groupKeyLabel(a.groupBy, r)
 	ga, ok := a.groups[gKey]
@@ -492,9 +587,17 @@ func (a *usageAccumulator) recordBucket(r usageRow, inTok, cacheTok, outTok, tot
 	ga.series.InputTokens[bIdx] += inTok
 	ga.series.OutputTokens[bIdx] += outTok
 	ga.series.CacheReadTokens[bIdx] += cacheTok
+
+	return bIdx
 }
 
-func (a *usageAccumulator) recordModel(r usageRow, isErr bool, inTok, cacheTok, outTok, totTok int64, durSec float64) {
+func (a *usageAccumulator) recordModel(
+	r usageRow,
+	bIdx int,
+	isErr bool,
+	inTok, cacheTok, outTok, totTok int64,
+	durSec float64,
+) {
 	if r.model == "" {
 		return
 	}
@@ -508,26 +611,51 @@ func (a *usageAccumulator) recordModel(r usageRow, isErr bool, inTok, cacheTok, 
 	ma.m.OutputTokens += outTok
 	ma.m.TotalTokens += totTok
 	ma.m.ActiveSeconds += durSec
+	if inTok > 0 {
+		ma.inputs = append(ma.inputs, float64(inTok))
+		if inTok > ma.m.InputMax {
+			ma.m.InputMax = inTok
+		}
+	}
+	if r.runtimeState == "unloaded" {
+		ma.m.ColdStarts++
+	}
 	if !r.stream {
 		return
 	}
+	ma.m.StreamRequests++
+	a.recordStreamTimings(ma, r, bIdx, outTok)
+}
+
+func (a *usageAccumulator) recordStreamTimings(ma *modelAccum, r usageRow, bIdx int, outTok int64) {
 	if r.ttftNs > 0 {
 		ms := float64(r.ttftNs) / float64(time.Millisecond)
 		ma.ttftMs = append(ma.ttftMs, ms)
 		a.allTTFTMs = append(a.allTTFTMs, ms)
+		a.bucketTTFTMs[bIdx] = append(a.bucketTTFTMs[bIdx], ms)
+		switch r.runtimeState {
+		case "loaded":
+			ma.warmTTFTMs = append(ma.warmTTFTMs, ms)
+			a.warmTTFTMs = append(a.warmTTFTMs, ms)
+		case "unloaded":
+			ma.coldTTFTMs = append(ma.coldTTFTMs, ms)
+			a.coldTTFTMs = append(a.coldTTFTMs, ms)
+		}
 	}
 	if r.decodeSeconds > 0 && !math.IsNaN(r.decodeSeconds) && !math.IsInf(r.decodeSeconds, 0) && outTok > 0 {
 		ma.streamOut += outTok
 		ma.streamSecs += r.decodeSeconds
 		a.totalStreamOut += outTok
 		a.totalStreamSecs += r.decodeSeconds
+		a.bucketStreamOut[bIdx] += outTok
+		a.bucketStreamSec[bIdx] += r.decodeSeconds
 	}
 }
 
 func (a *usageAccumulator) recordRow(report *UsageReport, r usageRow) {
 	ua := ensureUserAccum(a.users, r.userID, r.userName)
 	if r.denied {
-		a.recordDenied(report, ua, r.reason)
+		a.recordDenied(report, ua, r)
 		return
 	}
 
@@ -539,6 +667,12 @@ func (a *usageAccumulator) recordRow(report *UsageReport, r usageRow) {
 	totTok := inTok + outTok
 
 	report.Summary.Requests++
+	if r.stream {
+		report.Summary.StreamRequests++
+	}
+	if r.runtimeState == "unloaded" {
+		report.Summary.ColdStarts++
+	}
 	if isErr {
 		report.Summary.Errors++
 	}
@@ -548,10 +682,14 @@ func (a *usageAccumulator) recordRow(report *UsageReport, r usageRow) {
 	report.Summary.TotalTokens += totTok
 	a.totalActiveSecs += durSec
 
-	bIdx := max(0, min(int((r.atNs-a.startNs)/a.bucketNs), a.numBuckets-1))
+	bIdx := a.recordBucket(r, inTok, cacheTok, outTok, totTok)
 	report.Timeseries.BucketInputTokens[bIdx] += inTok
 	report.Timeseries.BucketCacheReadTokens[bIdx] += cacheTok
-	a.recordBucket(r, inTok, cacheTok, outTok, totTok)
+	report.Timeseries.BucketActiveSeconds[bIdx] += durSec
+	if isErr {
+		report.Timeseries.BucketErrors[bIdx]++
+		a.recordError(r)
+	}
 
 	ua.u.Requests++
 	if isErr {
@@ -571,7 +709,8 @@ func (a *usageAccumulator) recordRow(report *UsageReport, r usageRow) {
 		}
 	}
 
-	a.recordModel(r, isErr, inTok, cacheTok, outTok, totTok, durSec)
+	a.recordModel(r, bIdx, isErr, inTok, cacheTok, outTok, totTok, durSec)
+	a.recordExtraDimensions(r, isErr, inTok, cacheTok, outTok, totTok, durSec)
 
 	k := r.kind
 	if k == "" {
@@ -598,12 +737,27 @@ func (a *usageAccumulator) finalize(report *UsageReport) {
 		report.Summary.TTFTP50Ms = cleanFloat(percentile(a.allTTFTMs, 0.50))
 		report.Summary.TTFTP95Ms = cleanFloat(percentile(a.allTTFTMs, 0.95))
 	}
+	if len(a.warmTTFTMs) > 0 {
+		slices.Sort(a.warmTTFTMs)
+		report.Summary.WarmTTFTP50Ms = cleanFloat(percentile(a.warmTTFTMs, 0.50))
+	}
+	if len(a.coldTTFTMs) > 0 {
+		slices.Sort(a.coldTTFTMs)
+		report.Summary.ColdTTFTP50Ms = cleanFloat(percentile(a.coldTTFTMs, 0.50))
+	}
 
+	a.finalizeBucketPerf(&report.Timeseries)
 	report.Timeseries.Series = finalizeSeries(a.groups, a.numBuckets)
 	report.Users = finalizeUsers(a.users, a.totalActiveSecs)
 	report.Models = finalizeModels(a.models)
+	report.Clients = finalizeClients(a.clients)
+	report.Endpoints = finalizeEndpoints(a.endpoints)
+	report.Upstreams = finalizeUpstreams(a.upstreams)
 	report.Kinds = finalizeKinds(a.kinds)
 	report.Denials = finalizeDenials(a.denials, report.Summary.Denied)
+	report.Errors = finalizeErrors(a.errors, report.Summary.Errors)
+	report.Heatmap = finalizeHeatmap(a.heatmapSecs)
+	report.Records = a.finalizeRecords()
 
 	for _, u := range report.Users {
 		if u.Requests > 0 {
@@ -661,6 +815,12 @@ func groupKeyLabel(groupBy UsageGroupBy, r usageRow) (string, string) {
 		k := string(r.kind)
 		if k == "" {
 			k = string(KindChat)
+		}
+		return k, k
+	case GroupByEndpoint:
+		k := r.endpoint
+		if k == "" {
+			k = "unknown"
 		}
 		return k, k
 	case GroupByUser:
@@ -770,6 +930,19 @@ func finalizeModels(models map[string]*modelAccum) []ModelUsage {
 			slices.Sort(ma.ttftMs)
 			ma.m.TTFTP50Ms = cleanFloat(percentile(ma.ttftMs, 0.50))
 			ma.m.TTFTP95Ms = cleanFloat(percentile(ma.ttftMs, 0.95))
+		}
+		if len(ma.warmTTFTMs) > 0 {
+			slices.Sort(ma.warmTTFTMs)
+			ma.m.WarmTTFTP50Ms = cleanFloat(percentile(ma.warmTTFTMs, 0.50))
+		}
+		if len(ma.coldTTFTMs) > 0 {
+			slices.Sort(ma.coldTTFTMs)
+			ma.m.ColdTTFTP50Ms = cleanFloat(percentile(ma.coldTTFTMs, 0.50))
+		}
+		if len(ma.inputs) > 0 {
+			slices.Sort(ma.inputs)
+			ma.m.InputP50 = int64(math.Round(percentile(ma.inputs, 0.50)))
+			ma.m.InputP95 = int64(math.Round(percentile(ma.inputs, 0.95)))
 		}
 		out = append(out, ma.m)
 	}

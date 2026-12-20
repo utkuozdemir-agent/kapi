@@ -191,16 +191,19 @@ func (e ReservationKind) Valid() bool {
 
 // Defines values for UsageGroupBy.
 const (
-	UsageGroupByClient UsageGroupBy = "client"
-	UsageGroupByKind   UsageGroupBy = "kind"
-	UsageGroupByModel  UsageGroupBy = "model"
-	UsageGroupByUser   UsageGroupBy = "user"
+	UsageGroupByClient   UsageGroupBy = "client"
+	UsageGroupByEndpoint UsageGroupBy = "endpoint"
+	UsageGroupByKind     UsageGroupBy = "kind"
+	UsageGroupByModel    UsageGroupBy = "model"
+	UsageGroupByUser     UsageGroupBy = "user"
 )
 
 // Valid indicates whether the value is a known member of the UsageGroupBy enum.
 func (e UsageGroupBy) Valid() bool {
 	switch e {
 	case UsageGroupByClient:
+		return true
+	case UsageGroupByEndpoint:
 		return true
 	case UsageGroupByKind:
 		return true
@@ -217,6 +220,7 @@ func (e UsageGroupBy) Valid() bool {
 const (
 	N24h UsageRange = "24h"
 	N30d UsageRange = "30d"
+	N6h  UsageRange = "6h"
 	N7d  UsageRange = "7d"
 )
 
@@ -226,6 +230,8 @@ func (e UsageRange) Valid() bool {
 	case N24h:
 		return true
 	case N30d:
+		return true
+	case N6h:
 		return true
 	case N7d:
 		return true
@@ -338,12 +344,16 @@ type AbortRequestsResponse struct {
 
 // ActiveRequest defines model for ActiveRequest.
 type ActiveRequest struct {
-	Client    string    `json:"client"`
-	Id        int64     `json:"id"`
-	Model     string    `json:"model"`
-	StartedAt time.Time `json:"started_at"`
-	User      ID        `json:"user"`
-	UserName  string    `json:"user_name"`
+	Client       string     `json:"client"`
+	FirstTokenAt *time.Time `json:"first_token_at,omitempty"`
+	Id           int64      `json:"id"`
+	Model        string     `json:"model"`
+	StartedAt    time.Time  `json:"started_at"`
+
+	// StreamedTokens Approximate live SSE output chunk count for this request.
+	StreamedTokens *int64 `json:"streamed_tokens,omitempty"`
+	User           ID     `json:"user"`
+	UserName       string `json:"user_name"`
 }
 
 // ActivityEvent defines model for ActivityEvent.
@@ -364,13 +374,14 @@ type ActivityEvent struct {
 	Reason          *string                `json:"reason,omitempty"`
 
 	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking reservation.
-	ReasonDetail *string `json:"reason_detail,omitempty"`
-	Status       int     `json:"status"`
-	Stream       bool    `json:"stream"`
-	TtftMs       *int64  `json:"ttft_ms,omitempty"`
-	Upstream     string  `json:"upstream"`
-	User         string  `json:"user"`
-	UserName     string  `json:"user_name"`
+	ReasonDetail *string         `json:"reason_detail,omitempty"`
+	RuntimeState *ModelLoadState `json:"runtime_state,omitempty"`
+	Status       int             `json:"status"`
+	Stream       bool            `json:"stream"`
+	TtftMs       *int64          `json:"ttft_ms,omitempty"`
+	Upstream     string          `json:"upstream"`
+	User         string          `json:"user"`
+	UserName     string          `json:"user_name"`
 }
 
 // ActivityEventListener defines model for ActivityEvent.Listener.
@@ -401,12 +412,39 @@ type AutoReserveRequest struct {
 	Enabled  bool      `json:"enabled"`
 }
 
+// BudgetRelease defines model for BudgetRelease.
+type BudgetRelease struct {
+	// At UTC timestamp when this budget capacity becomes free again.
+	At time.Time `json:"at"`
+
+	// Seconds Active compute seconds freed at this timestamp.
+	Seconds float64 `json:"seconds"`
+}
+
 // Client defines model for Client.
 type Client struct {
 	// AutoReserve Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
 	AutoReserve bool            `json:"auto_reserve"`
 	Id          string          `json:"id"`
 	Key         *APIKeyMetadata `json:"key,omitempty"`
+}
+
+// ClientUsage defines model for ClientUsage.
+type ClientUsage struct {
+	ActiveSeconds   float64    `json:"active_seconds"`
+	CacheHitRate    float64    `json:"cache_hit_rate"`
+	CacheReadTokens int64      `json:"cache_read_tokens"`
+	Client          string     `json:"client"`
+	DecodeTps       float64    `json:"decode_tps"`
+	Denied          int64      `json:"denied"`
+	Errors          int64      `json:"errors"`
+	FavoriteModel   *string    `json:"favorite_model,omitempty"`
+	InputTokens     int64      `json:"input_tokens"`
+	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
+	OutputTokens    int64      `json:"output_tokens"`
+	Requests        int64      `json:"requests"`
+	TotalTokens     int64      `json:"total_tokens"`
+	TtftP50Ms       float64    `json:"ttft_p50_ms"`
 }
 
 // Concurrency defines model for Concurrency.
@@ -419,6 +457,12 @@ type Concurrency struct {
 
 	// Max The configured upstream concurrency limit, 0 when unlimited.
 	Max int `json:"max"`
+
+	// StreamedTokens Approximate aggregate output token chunks streamed across active requests.
+	StreamedTokens *int64 `json:"streamed_tokens,omitempty"`
+
+	// Streaming Number of in-flight requests currently streaming output tokens.
+	Streaming *int `json:"streaming,omitempty"`
 }
 
 // ConfigBudget defines model for ConfigBudget.
@@ -530,6 +574,15 @@ type DenialUsage struct {
 // Duration A Go duration string such as `30m` or `2h`, greater than zero.
 type Duration = string
 
+// EndpointUsage defines model for EndpointUsage.
+type EndpointUsage struct {
+	ActiveSeconds float64 `json:"active_seconds"`
+	Endpoint      string  `json:"endpoint"`
+	Errors        int64   `json:"errors"`
+	Requests      int64   `json:"requests"`
+	TotalTokens   int64   `json:"total_tokens"`
+}
+
 // Error defines model for Error.
 type Error struct {
 	Error struct {
@@ -537,6 +590,14 @@ type Error struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
 	} `json:"error"`
+}
+
+// ErrorUsage defines model for ErrorUsage.
+type ErrorUsage struct {
+	Count  int64   `json:"count"`
+	Reason string  `json:"reason"`
+	Share  float64 `json:"share"`
+	Status int     `json:"status"`
 }
 
 // ID defines model for ID.
@@ -630,18 +691,25 @@ type ModelUsage struct {
 	ActiveSeconds   float64   `json:"active_seconds"`
 	CacheHitRate    float64   `json:"cache_hit_rate"`
 	CacheReadTokens int64     `json:"cache_read_tokens"`
+	ColdStarts      *int64    `json:"cold_starts,omitempty"`
+	ColdTtftP50Ms   *float64  `json:"cold_ttft_p50_ms,omitempty"`
 	DecodeTps       float64   `json:"decode_tps"`
 	Errors          int64     `json:"errors"`
+	InputMax        *int64    `json:"input_max,omitempty"`
+	InputP50        *int64    `json:"input_p50,omitempty"`
+	InputP95        *int64    `json:"input_p95,omitempty"`
 	InputTokens     int64     `json:"input_tokens"`
 	Kind            ModelKind `json:"kind"`
 	Model           string    `json:"model"`
 	OutputTokens    int64     `json:"output_tokens"`
 	Requests        int64     `json:"requests"`
+	StreamRequests  *int64    `json:"stream_requests,omitempty"`
 	StreamSamples   int       `json:"stream_samples"`
 	TotalTokens     int64     `json:"total_tokens"`
 	TtftP50Ms       float64   `json:"ttft_p50_ms"`
 	TtftP95Ms       float64   `json:"ttft_p95_ms"`
 	Upstream        *string   `json:"upstream,omitempty"`
+	WarmTtftP50Ms   *float64  `json:"warm_ttft_p50_ms,omitempty"`
 }
 
 // Pause defines model for Pause.
@@ -746,20 +814,37 @@ type SharedRejectionEntry struct {
 	Share float64 `json:"share"`
 }
 
+// SharedSelfTimeseries defines model for SharedSelfTimeseries.
+type SharedSelfTimeseries struct {
+	Requests []int64 `json:"requests"`
+	Tokens   []int64 `json:"tokens"`
+}
+
 // SharedSelfUsage defines model for SharedSelfUsage.
 type SharedSelfUsage struct {
-	ActiveSeconds float64                `json:"active_seconds"`
-	CacheHitRate  float64                `json:"cache_hit_rate"`
-	Rejections    []SharedRejectionEntry `json:"rejections"`
-	Requests      int64                  `json:"requests"`
-	TotalTokens   int64                  `json:"total_tokens"`
-	User          string                 `json:"user"`
-	UserName      string                 `json:"user_name"`
+	ActiveSeconds   float64                `json:"active_seconds"`
+	ActiveShare     *float64               `json:"active_share,omitempty"`
+	AvgDecodeTps    *float64               `json:"avg_decode_tps,omitempty"`
+	CacheHitRate    float64                `json:"cache_hit_rate"`
+	CacheReadTokens *int64                 `json:"cache_read_tokens,omitempty"`
+	InputTokens     *int64                 `json:"input_tokens,omitempty"`
+	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
+	PeerCount       *int                   `json:"peer_count,omitempty"`
+	Rank            *int                   `json:"rank,omitempty"`
+	Rejections      []SharedRejectionEntry `json:"rejections"`
+	Requests        int64                  `json:"requests"`
+	Timeseries      *SharedSelfTimeseries  `json:"timeseries,omitempty"`
+	TotalTokens     int64                  `json:"total_tokens"`
+	TtftP50Ms       *float64               `json:"ttft_p50_ms,omitempty"`
+	TtftP95Ms       *float64               `json:"ttft_p95_ms,omitempty"`
+	User            string                 `json:"user"`
+	UserName        string                 `json:"user_name"`
 }
 
 // SharedUsageReport defines model for SharedUsageReport.
 type SharedUsageReport struct {
 	BucketSeconds int                   `json:"bucket_seconds"`
+	Heatmap       *[]int64              `json:"heatmap,omitempty"`
 	Kinds         []KindUsage           `json:"kinds"`
 	Leaderboard   []SharedUserEntry     `json:"leaderboard"`
 	Models        []SharedModelUsage    `json:"models"`
@@ -870,26 +955,59 @@ type UpstreamRuntime struct {
 	MemoryUsedBytes  *int64  `json:"memory_used_bytes,omitempty"`
 }
 
+// UpstreamUsage defines model for UpstreamUsage.
+type UpstreamUsage struct {
+	ActiveSeconds float64 `json:"active_seconds"`
+	DecodeTps     float64 `json:"decode_tps"`
+	Errors        int64   `json:"errors"`
+	Requests      int64   `json:"requests"`
+	TotalTokens   int64   `json:"total_tokens"`
+	TtftP50Ms     float64 `json:"ttft_p50_ms"`
+	Upstream      string  `json:"upstream"`
+}
+
 // UsageGroupBy defines model for UsageGroupBy.
 type UsageGroupBy string
 
 // UsageRange defines model for UsageRange.
 type UsageRange string
 
+// UsageRecords defines model for UsageRecords.
+type UsageRecords struct {
+	ActiveDays         int      `json:"active_days"`
+	BusiestHour        int      `json:"busiest_hour"`
+	BusiestWeekday     int      `json:"busiest_weekday"`
+	CurrentStreakDays  int      `json:"current_streak_days"`
+	LargestInputId     *int64   `json:"largest_input_id,omitempty"`
+	LargestInputTokens *int64   `json:"largest_input_tokens,omitempty"`
+	LongestDurationMs  *int64   `json:"longest_duration_ms,omitempty"`
+	LongestRequestId   *int64   `json:"longest_request_id,omitempty"`
+	PeakDecodeId       *int64   `json:"peak_decode_id,omitempty"`
+	PeakDecodeTps      *float64 `json:"peak_decode_tps,omitempty"`
+}
+
 // UsageReport defines model for UsageReport.
 type UsageReport struct {
-	BucketSeconds int             `json:"bucket_seconds"`
-	Denials       []DenialUsage   `json:"denials"`
-	GroupBy       UsageGroupBy    `json:"group_by"`
-	Kinds         []KindUsage     `json:"kinds"`
-	Models        []ModelUsage    `json:"models"`
-	OldestAt      *time.Time      `json:"oldest_at,omitempty"`
-	Range         UsageRange      `json:"range"`
-	Since         time.Time       `json:"since"`
-	Summary       UsageSummary    `json:"summary"`
-	Timeseries    UsageTimeseries `json:"timeseries"`
-	Until         time.Time       `json:"until"`
-	Users         []UserUsage     `json:"users"`
+	BucketSeconds int              `json:"bucket_seconds"`
+	Clients       *[]ClientUsage   `json:"clients,omitempty"`
+	Denials       []DenialUsage    `json:"denials"`
+	Endpoints     *[]EndpointUsage `json:"endpoints,omitempty"`
+	Errors        *[]ErrorUsage    `json:"errors,omitempty"`
+	GroupBy       UsageGroupBy     `json:"group_by"`
+
+	// Heatmap 168-element weekday (0=Mon..6=Sun) by local hour active-second totals.
+	Heatmap    *[]int64         `json:"heatmap,omitempty"`
+	Kinds      []KindUsage      `json:"kinds"`
+	Models     []ModelUsage     `json:"models"`
+	OldestAt   *time.Time       `json:"oldest_at,omitempty"`
+	Range      UsageRange       `json:"range"`
+	Records    *UsageRecords    `json:"records,omitempty"`
+	Since      time.Time        `json:"since"`
+	Summary    UsageSummary     `json:"summary"`
+	Timeseries UsageTimeseries  `json:"timeseries"`
+	Until      time.Time        `json:"until"`
+	Upstreams  *[]UpstreamUsage `json:"upstreams,omitempty"`
+	Users      []UserUsage      `json:"users"`
 }
 
 // UsageSeries defines model for UsageSeries.
@@ -905,31 +1023,40 @@ type UsageSeries struct {
 
 // UsageSummary defines model for UsageSummary.
 type UsageSummary struct {
-	ActiveModels      int     `json:"active_models"`
-	ActiveSeconds     float64 `json:"active_seconds"`
-	ActiveUsers       int     `json:"active_users"`
-	AvgDecodeTps      float64 `json:"avg_decode_tps"`
-	CacheHitRate      float64 `json:"cache_hit_rate"`
-	CacheReadTokens   int64   `json:"cache_read_tokens"`
-	Denied            int64   `json:"denied"`
-	Errors            int64   `json:"errors"`
-	HasPrevWindow     bool    `json:"has_prev_window"`
-	InputTokens       int64   `json:"input_tokens"`
-	OutputTokens      int64   `json:"output_tokens"`
-	PrevActiveSeconds float64 `json:"prev_active_seconds"`
-	PrevCacheHitRate  float64 `json:"prev_cache_hit_rate"`
-	PrevRequests      int64   `json:"prev_requests"`
-	PrevTotalTokens   int64   `json:"prev_total_tokens"`
-	Requests          int64   `json:"requests"`
-	TotalTokens       int64   `json:"total_tokens"`
-	TtftP50Ms         float64 `json:"ttft_p50_ms"`
-	TtftP95Ms         float64 `json:"ttft_p95_ms"`
+	ActiveModels      int      `json:"active_models"`
+	ActiveSeconds     float64  `json:"active_seconds"`
+	ActiveUsers       int      `json:"active_users"`
+	AvgDecodeTps      float64  `json:"avg_decode_tps"`
+	CacheHitRate      float64  `json:"cache_hit_rate"`
+	CacheReadTokens   int64    `json:"cache_read_tokens"`
+	ColdStarts        *int64   `json:"cold_starts,omitempty"`
+	ColdTtftP50Ms     *float64 `json:"cold_ttft_p50_ms,omitempty"`
+	Denied            int64    `json:"denied"`
+	Errors            int64    `json:"errors"`
+	HasPrevWindow     bool     `json:"has_prev_window"`
+	InputTokens       int64    `json:"input_tokens"`
+	OutputTokens      int64    `json:"output_tokens"`
+	PrevActiveSeconds float64  `json:"prev_active_seconds"`
+	PrevCacheHitRate  float64  `json:"prev_cache_hit_rate"`
+	PrevRequests      int64    `json:"prev_requests"`
+	PrevTotalTokens   int64    `json:"prev_total_tokens"`
+	Requests          int64    `json:"requests"`
+	StreamRequests    *int64   `json:"stream_requests,omitempty"`
+	TotalTokens       int64    `json:"total_tokens"`
+	TtftP50Ms         float64  `json:"ttft_p50_ms"`
+	TtftP95Ms         float64  `json:"ttft_p95_ms"`
+	WarmTtftP50Ms     *float64 `json:"warm_ttft_p50_ms,omitempty"`
 }
 
 // UsageTimeseries defines model for UsageTimeseries.
 type UsageTimeseries struct {
+	BucketActiveSeconds   *[]float64    `json:"bucket_active_seconds,omitempty"`
 	BucketCacheReadTokens []int64       `json:"bucket_cache_read_tokens"`
+	BucketDecodeTps       *[]float64    `json:"bucket_decode_tps,omitempty"`
+	BucketDenied          *[]int64      `json:"bucket_denied,omitempty"`
+	BucketErrors          *[]int64      `json:"bucket_errors,omitempty"`
 	BucketInputTokens     []int64       `json:"bucket_input_tokens"`
+	BucketTtftP50Ms       *[]float64    `json:"bucket_ttft_p50_ms,omitempty"`
 	Series                []UsageSeries `json:"series"`
 	Timestamps            []time.Time   `json:"timestamps"`
 }
@@ -988,10 +1115,11 @@ type UserBudget struct {
 	LimitSeconds float64    `json:"limit_seconds"`
 
 	// OldestExpires When the oldest active charge in this window expires.
-	OldestExpires *time.Time `json:"oldest_expires,omitempty"`
-	UsedSeconds   float64    `json:"used_seconds"`
-	Utilization   float64    `json:"utilization"`
-	WindowSeconds int64      `json:"window_seconds"`
+	OldestExpires *time.Time       `json:"oldest_expires,omitempty"`
+	Releases      *[]BudgetRelease `json:"releases,omitempty"`
+	UsedSeconds   float64          `json:"used_seconds"`
+	Utilization   float64          `json:"utilization"`
+	WindowSeconds int64            `json:"window_seconds"`
 }
 
 // UserModelAccessRequest defines model for UserModelAccessRequest.
@@ -1081,18 +1209,22 @@ type CancelReservationParams struct {
 
 // GetSharedUsageParams defines parameters for GetSharedUsage.
 type GetSharedUsageParams struct {
-	Range *UsageRange `form:"range,omitempty" json:"range,omitempty"`
-	User  *ID         `form:"user,omitempty" json:"user,omitempty"`
+	Range           *UsageRange `form:"range,omitempty" json:"range,omitempty"`
+	User            *ID         `form:"user,omitempty" json:"user,omitempty"`
+	TzOffsetMinutes *int        `form:"tz_offset_minutes,omitempty" json:"tz_offset_minutes,omitempty"`
 }
 
 // GetUsageParams defines parameters for GetUsage.
 type GetUsageParams struct {
-	Range   *UsageRange   `form:"range,omitempty" json:"range,omitempty"`
-	GroupBy *UsageGroupBy `form:"group_by,omitempty" json:"group_by,omitempty"`
-	User    *string       `form:"user,omitempty" json:"user,omitempty"`
-	Client  *string       `form:"client,omitempty" json:"client,omitempty"`
-	Model   *string       `form:"model,omitempty" json:"model,omitempty"`
-	Kind    *ModelKind    `form:"kind,omitempty" json:"kind,omitempty"`
+	Range           *UsageRange   `form:"range,omitempty" json:"range,omitempty"`
+	GroupBy         *UsageGroupBy `form:"group_by,omitempty" json:"group_by,omitempty"`
+	User            *string       `form:"user,omitempty" json:"user,omitempty"`
+	Client          *string       `form:"client,omitempty" json:"client,omitempty"`
+	Model           *string       `form:"model,omitempty" json:"model,omitempty"`
+	Kind            *ModelKind    `form:"kind,omitempty" json:"kind,omitempty"`
+	Endpoint        *string       `form:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Stream          *bool         `form:"stream,omitempty" json:"stream,omitempty"`
+	TzOffsetMinutes *int          `form:"tz_offset_minutes,omitempty" json:"tz_offset_minutes,omitempty"`
 }
 
 // EnableMaintenanceJSONRequestBody defines body for EnableMaintenance for application/json ContentType.
@@ -2922,6 +3054,18 @@ func NewGetSharedUsageRequest(server string, params *GetSharedUsageParams) (*htt
 
 		}
 
+		if params.TzOffsetMinutes != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tz_offset_minutes", *params.TzOffsetMinutes, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -3054,6 +3198,42 @@ func NewGetUsageRequest(server string, params *GetUsageParams) (*http.Request, e
 		if params.Kind != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "kind", *params.Kind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Endpoint != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "endpoint", *params.Endpoint, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Stream != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "stream", *params.Stream, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.TzOffsetMinutes != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tz_offset_minutes", *params.TzOffsetMinutes, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -6895,6 +7075,19 @@ func (siw *ServerInterfaceWrapper) GetSharedUsage(w http.ResponseWriter, r *http
 		return
 	}
 
+	// ------------- Optional query parameter "tz_offset_minutes" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "tz_offset_minutes", r.URL.Query(), &params.TzOffsetMinutes, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "tz_offset_minutes"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tz_offset_minutes", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetSharedUsage(w, r, params)
 	}))
@@ -7003,6 +7196,45 @@ func (siw *ServerInterfaceWrapper) GetUsage(w http.ResponseWriter, r *http.Reque
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "endpoint" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "endpoint", r.URL.Query(), &params.Endpoint, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "endpoint"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "endpoint", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "stream" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "stream", r.URL.Query(), &params.Stream, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "stream"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "stream", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "tz_offset_minutes" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "tz_offset_minutes", r.URL.Query(), &params.TzOffsetMinutes, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "tz_offset_minutes"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tz_offset_minutes", Err: err})
 		}
 		return
 	}

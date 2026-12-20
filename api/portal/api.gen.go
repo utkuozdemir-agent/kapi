@@ -150,15 +150,18 @@ func (e ModelLoadState) Valid() bool {
 
 // Defines values for PortalUsageGroupBy.
 const (
-	PortalUsageGroupByClient PortalUsageGroupBy = "client"
-	PortalUsageGroupByKind   PortalUsageGroupBy = "kind"
-	PortalUsageGroupByModel  PortalUsageGroupBy = "model"
+	PortalUsageGroupByClient   PortalUsageGroupBy = "client"
+	PortalUsageGroupByEndpoint PortalUsageGroupBy = "endpoint"
+	PortalUsageGroupByKind     PortalUsageGroupBy = "kind"
+	PortalUsageGroupByModel    PortalUsageGroupBy = "model"
 )
 
 // Valid indicates whether the value is a known member of the PortalUsageGroupBy enum.
 func (e PortalUsageGroupBy) Valid() bool {
 	switch e {
 	case PortalUsageGroupByClient:
+		return true
+	case PortalUsageGroupByEndpoint:
 		return true
 	case PortalUsageGroupByKind:
 		return true
@@ -171,16 +174,19 @@ func (e PortalUsageGroupBy) Valid() bool {
 
 // Defines values for UsageGroupBy.
 const (
-	UsageGroupByClient UsageGroupBy = "client"
-	UsageGroupByKind   UsageGroupBy = "kind"
-	UsageGroupByModel  UsageGroupBy = "model"
-	UsageGroupByUser   UsageGroupBy = "user"
+	UsageGroupByClient   UsageGroupBy = "client"
+	UsageGroupByEndpoint UsageGroupBy = "endpoint"
+	UsageGroupByKind     UsageGroupBy = "kind"
+	UsageGroupByModel    UsageGroupBy = "model"
+	UsageGroupByUser     UsageGroupBy = "user"
 )
 
 // Valid indicates whether the value is a known member of the UsageGroupBy enum.
 func (e UsageGroupBy) Valid() bool {
 	switch e {
 	case UsageGroupByClient:
+		return true
+	case UsageGroupByEndpoint:
 		return true
 	case UsageGroupByKind:
 		return true
@@ -197,6 +203,7 @@ func (e UsageGroupBy) Valid() bool {
 const (
 	N24h UsageRange = "24h"
 	N30d UsageRange = "30d"
+	N6h  UsageRange = "6h"
 	N7d  UsageRange = "7d"
 )
 
@@ -206,6 +213,8 @@ func (e UsageRange) Valid() bool {
 	case N24h:
 		return true
 	case N30d:
+		return true
+	case N6h:
 		return true
 	case N7d:
 		return true
@@ -268,12 +277,16 @@ type APIKeyMetadata struct {
 
 // ActiveRequest defines model for ActiveRequest.
 type ActiveRequest struct {
-	Client    string    `json:"client"`
-	Id        int64     `json:"id"`
-	Model     string    `json:"model"`
-	StartedAt time.Time `json:"started_at"`
-	User      ID        `json:"user"`
-	UserName  string    `json:"user_name"`
+	Client       string     `json:"client"`
+	FirstTokenAt *time.Time `json:"first_token_at,omitempty"`
+	Id           int64      `json:"id"`
+	Model        string     `json:"model"`
+	StartedAt    time.Time  `json:"started_at"`
+
+	// StreamedTokens Approximate live SSE output chunk count for this request.
+	StreamedTokens *int64 `json:"streamed_tokens,omitempty"`
+	User           ID     `json:"user"`
+	UserName       string `json:"user_name"`
 }
 
 // ActivityEvent defines model for ActivityEvent.
@@ -294,13 +307,14 @@ type ActivityEvent struct {
 	Reason          *string                `json:"reason,omitempty"`
 
 	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking reservation.
-	ReasonDetail *string `json:"reason_detail,omitempty"`
-	Status       int     `json:"status"`
-	Stream       bool    `json:"stream"`
-	TtftMs       *int64  `json:"ttft_ms,omitempty"`
-	Upstream     string  `json:"upstream"`
-	User         string  `json:"user"`
-	UserName     string  `json:"user_name"`
+	ReasonDetail *string         `json:"reason_detail,omitempty"`
+	RuntimeState *ModelLoadState `json:"runtime_state,omitempty"`
+	Status       int             `json:"status"`
+	Stream       bool            `json:"stream"`
+	TtftMs       *int64          `json:"ttft_ms,omitempty"`
+	Upstream     string          `json:"upstream"`
+	User         string          `json:"user"`
+	UserName     string          `json:"user_name"`
 }
 
 // ActivityEventListener defines model for ActivityEvent.Listener.
@@ -317,6 +331,15 @@ type ActivityPage struct {
 	Total      int             `json:"total"`
 }
 
+// BudgetRelease defines model for BudgetRelease.
+type BudgetRelease struct {
+	// At UTC timestamp when this budget capacity becomes free again.
+	At time.Time `json:"at"`
+
+	// Seconds Active compute seconds freed at this timestamp.
+	Seconds float64 `json:"seconds"`
+}
+
 // Client defines model for Client.
 type Client struct {
 	// AutoReserve Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
@@ -325,11 +348,33 @@ type Client struct {
 	Key         *APIKeyMetadata `json:"key,omitempty"`
 }
 
+// ClientUsage defines model for ClientUsage.
+type ClientUsage struct {
+	ActiveSeconds   float64    `json:"active_seconds"`
+	CacheHitRate    float64    `json:"cache_hit_rate"`
+	CacheReadTokens int64      `json:"cache_read_tokens"`
+	Client          string     `json:"client"`
+	DecodeTps       float64    `json:"decode_tps"`
+	Denied          int64      `json:"denied"`
+	Errors          int64      `json:"errors"`
+	FavoriteModel   *string    `json:"favorite_model,omitempty"`
+	InputTokens     int64      `json:"input_tokens"`
+	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
+	OutputTokens    int64      `json:"output_tokens"`
+	Requests        int64      `json:"requests"`
+	TotalTokens     int64      `json:"total_tokens"`
+	TtftP50Ms       float64    `json:"ttft_p50_ms"`
+}
+
 // Concurrency defines model for Concurrency.
 type Concurrency struct {
 	Counted  int `json:"counted"`
 	InFlight int `json:"in_flight"`
 	Max      int `json:"max"`
+
+	// StreamedTokens Approximate aggregate live SSE output chunk count across active requests.
+	StreamedTokens *int64 `json:"streamed_tokens,omitempty"`
+	Streaming      *int   `json:"streaming,omitempty"`
 }
 
 // CreateAPIKeyRequest defines model for CreateAPIKeyRequest.
@@ -353,12 +398,29 @@ type DenialUsage struct {
 // Duration defines model for Duration.
 type Duration = string
 
+// EndpointUsage defines model for EndpointUsage.
+type EndpointUsage struct {
+	ActiveSeconds float64 `json:"active_seconds"`
+	Endpoint      string  `json:"endpoint"`
+	Errors        int64   `json:"errors"`
+	Requests      int64   `json:"requests"`
+	TotalTokens   int64   `json:"total_tokens"`
+}
+
 // Error defines model for Error.
 type Error struct {
 	Error struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+// ErrorUsage defines model for ErrorUsage.
+type ErrorUsage struct {
+	Count  int64   `json:"count"`
+	Reason string  `json:"reason"`
+	Share  float64 `json:"share"`
+	Status int     `json:"status"`
 }
 
 // ID defines model for ID.
@@ -505,18 +567,25 @@ type ModelUsage struct {
 	ActiveSeconds   float64   `json:"active_seconds"`
 	CacheHitRate    float64   `json:"cache_hit_rate"`
 	CacheReadTokens int64     `json:"cache_read_tokens"`
+	ColdStarts      *int64    `json:"cold_starts,omitempty"`
+	ColdTtftP50Ms   *float64  `json:"cold_ttft_p50_ms,omitempty"`
 	DecodeTps       float64   `json:"decode_tps"`
 	Errors          int64     `json:"errors"`
+	InputMax        *int64    `json:"input_max,omitempty"`
+	InputP50        *int64    `json:"input_p50,omitempty"`
+	InputP95        *int64    `json:"input_p95,omitempty"`
 	InputTokens     int64     `json:"input_tokens"`
 	Kind            ModelKind `json:"kind"`
 	Model           string    `json:"model"`
 	OutputTokens    int64     `json:"output_tokens"`
 	Requests        int64     `json:"requests"`
+	StreamRequests  *int64    `json:"stream_requests,omitempty"`
 	StreamSamples   int       `json:"stream_samples"`
 	TotalTokens     int64     `json:"total_tokens"`
 	TtftP50Ms       float64   `json:"ttft_p50_ms"`
 	TtftP95Ms       float64   `json:"ttft_p95_ms"`
 	Upstream        *string   `json:"upstream,omitempty"`
+	WarmTtftP50Ms   *float64  `json:"warm_ttft_p50_ms,omitempty"`
 }
 
 // Pause defines model for Pause.
@@ -567,20 +636,37 @@ type SharedRejectionEntry struct {
 	Share float64 `json:"share"`
 }
 
+// SharedSelfTimeseries defines model for SharedSelfTimeseries.
+type SharedSelfTimeseries struct {
+	Requests []int64 `json:"requests"`
+	Tokens   []int64 `json:"tokens"`
+}
+
 // SharedSelfUsage defines model for SharedSelfUsage.
 type SharedSelfUsage struct {
-	ActiveSeconds float64                `json:"active_seconds"`
-	CacheHitRate  float64                `json:"cache_hit_rate"`
-	Rejections    []SharedRejectionEntry `json:"rejections"`
-	Requests      int64                  `json:"requests"`
-	TotalTokens   int64                  `json:"total_tokens"`
-	User          string                 `json:"user"`
-	UserName      string                 `json:"user_name"`
+	ActiveSeconds   float64                `json:"active_seconds"`
+	ActiveShare     *float64               `json:"active_share,omitempty"`
+	AvgDecodeTps    *float64               `json:"avg_decode_tps,omitempty"`
+	CacheHitRate    float64                `json:"cache_hit_rate"`
+	CacheReadTokens *int64                 `json:"cache_read_tokens,omitempty"`
+	InputTokens     *int64                 `json:"input_tokens,omitempty"`
+	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
+	PeerCount       *int                   `json:"peer_count,omitempty"`
+	Rank            *int                   `json:"rank,omitempty"`
+	Rejections      []SharedRejectionEntry `json:"rejections"`
+	Requests        int64                  `json:"requests"`
+	Timeseries      *SharedSelfTimeseries  `json:"timeseries,omitempty"`
+	TotalTokens     int64                  `json:"total_tokens"`
+	TtftP50Ms       *float64               `json:"ttft_p50_ms,omitempty"`
+	TtftP95Ms       *float64               `json:"ttft_p95_ms,omitempty"`
+	User            string                 `json:"user"`
+	UserName        string                 `json:"user_name"`
 }
 
 // SharedUsageReport defines model for SharedUsageReport.
 type SharedUsageReport struct {
 	BucketSeconds int                   `json:"bucket_seconds"`
+	Heatmap       *[]int64              `json:"heatmap,omitempty"`
 	Kinds         []KindUsage           `json:"kinds"`
 	Leaderboard   []SharedUserEntry     `json:"leaderboard"`
 	Models        []SharedModelUsage    `json:"models"`
@@ -631,26 +717,57 @@ type SharedUserEntry struct {
 	UserName      string  `json:"user_name"`
 }
 
+// UpstreamUsage defines model for UpstreamUsage.
+type UpstreamUsage struct {
+	ActiveSeconds float64 `json:"active_seconds"`
+	DecodeTps     float64 `json:"decode_tps"`
+	Errors        int64   `json:"errors"`
+	Requests      int64   `json:"requests"`
+	TotalTokens   int64   `json:"total_tokens"`
+	TtftP50Ms     float64 `json:"ttft_p50_ms"`
+	Upstream      string  `json:"upstream"`
+}
+
 // UsageGroupBy defines model for UsageGroupBy.
 type UsageGroupBy string
 
 // UsageRange defines model for UsageRange.
 type UsageRange string
 
+// UsageRecords defines model for UsageRecords.
+type UsageRecords struct {
+	ActiveDays         int      `json:"active_days"`
+	BusiestHour        int      `json:"busiest_hour"`
+	BusiestWeekday     int      `json:"busiest_weekday"`
+	CurrentStreakDays  int      `json:"current_streak_days"`
+	LargestInputId     *int64   `json:"largest_input_id,omitempty"`
+	LargestInputTokens *int64   `json:"largest_input_tokens,omitempty"`
+	LongestDurationMs  *int64   `json:"longest_duration_ms,omitempty"`
+	LongestRequestId   *int64   `json:"longest_request_id,omitempty"`
+	PeakDecodeId       *int64   `json:"peak_decode_id,omitempty"`
+	PeakDecodeTps      *float64 `json:"peak_decode_tps,omitempty"`
+}
+
 // UsageReport defines model for UsageReport.
 type UsageReport struct {
-	BucketSeconds int             `json:"bucket_seconds"`
-	Denials       []DenialUsage   `json:"denials"`
-	GroupBy       UsageGroupBy    `json:"group_by"`
-	Kinds         []KindUsage     `json:"kinds"`
-	Models        []ModelUsage    `json:"models"`
-	OldestAt      *time.Time      `json:"oldest_at,omitempty"`
-	Range         UsageRange      `json:"range"`
-	Since         time.Time       `json:"since"`
-	Summary       UsageSummary    `json:"summary"`
-	Timeseries    UsageTimeseries `json:"timeseries"`
-	Until         time.Time       `json:"until"`
-	Users         []UserUsage     `json:"users"`
+	BucketSeconds int              `json:"bucket_seconds"`
+	Clients       *[]ClientUsage   `json:"clients,omitempty"`
+	Denials       []DenialUsage    `json:"denials"`
+	Endpoints     *[]EndpointUsage `json:"endpoints,omitempty"`
+	Errors        *[]ErrorUsage    `json:"errors,omitempty"`
+	GroupBy       UsageGroupBy     `json:"group_by"`
+	Heatmap       *[]int64         `json:"heatmap,omitempty"`
+	Kinds         []KindUsage      `json:"kinds"`
+	Models        []ModelUsage     `json:"models"`
+	OldestAt      *time.Time       `json:"oldest_at,omitempty"`
+	Range         UsageRange       `json:"range"`
+	Records       *UsageRecords    `json:"records,omitempty"`
+	Since         time.Time        `json:"since"`
+	Summary       UsageSummary     `json:"summary"`
+	Timeseries    UsageTimeseries  `json:"timeseries"`
+	Until         time.Time        `json:"until"`
+	Upstreams     *[]UpstreamUsage `json:"upstreams,omitempty"`
+	Users         []UserUsage      `json:"users"`
 }
 
 // UsageSeries defines model for UsageSeries.
@@ -666,31 +783,40 @@ type UsageSeries struct {
 
 // UsageSummary defines model for UsageSummary.
 type UsageSummary struct {
-	ActiveModels      int     `json:"active_models"`
-	ActiveSeconds     float64 `json:"active_seconds"`
-	ActiveUsers       int     `json:"active_users"`
-	AvgDecodeTps      float64 `json:"avg_decode_tps"`
-	CacheHitRate      float64 `json:"cache_hit_rate"`
-	CacheReadTokens   int64   `json:"cache_read_tokens"`
-	Denied            int64   `json:"denied"`
-	Errors            int64   `json:"errors"`
-	HasPrevWindow     bool    `json:"has_prev_window"`
-	InputTokens       int64   `json:"input_tokens"`
-	OutputTokens      int64   `json:"output_tokens"`
-	PrevActiveSeconds float64 `json:"prev_active_seconds"`
-	PrevCacheHitRate  float64 `json:"prev_cache_hit_rate"`
-	PrevRequests      int64   `json:"prev_requests"`
-	PrevTotalTokens   int64   `json:"prev_total_tokens"`
-	Requests          int64   `json:"requests"`
-	TotalTokens       int64   `json:"total_tokens"`
-	TtftP50Ms         float64 `json:"ttft_p50_ms"`
-	TtftP95Ms         float64 `json:"ttft_p95_ms"`
+	ActiveModels      int      `json:"active_models"`
+	ActiveSeconds     float64  `json:"active_seconds"`
+	ActiveUsers       int      `json:"active_users"`
+	AvgDecodeTps      float64  `json:"avg_decode_tps"`
+	CacheHitRate      float64  `json:"cache_hit_rate"`
+	CacheReadTokens   int64    `json:"cache_read_tokens"`
+	ColdStarts        *int64   `json:"cold_starts,omitempty"`
+	ColdTtftP50Ms     *float64 `json:"cold_ttft_p50_ms,omitempty"`
+	Denied            int64    `json:"denied"`
+	Errors            int64    `json:"errors"`
+	HasPrevWindow     bool     `json:"has_prev_window"`
+	InputTokens       int64    `json:"input_tokens"`
+	OutputTokens      int64    `json:"output_tokens"`
+	PrevActiveSeconds float64  `json:"prev_active_seconds"`
+	PrevCacheHitRate  float64  `json:"prev_cache_hit_rate"`
+	PrevRequests      int64    `json:"prev_requests"`
+	PrevTotalTokens   int64    `json:"prev_total_tokens"`
+	Requests          int64    `json:"requests"`
+	StreamRequests    *int64   `json:"stream_requests,omitempty"`
+	TotalTokens       int64    `json:"total_tokens"`
+	TtftP50Ms         float64  `json:"ttft_p50_ms"`
+	TtftP95Ms         float64  `json:"ttft_p95_ms"`
+	WarmTtftP50Ms     *float64 `json:"warm_ttft_p50_ms,omitempty"`
 }
 
 // UsageTimeseries defines model for UsageTimeseries.
 type UsageTimeseries struct {
+	BucketActiveSeconds   *[]float64    `json:"bucket_active_seconds,omitempty"`
 	BucketCacheReadTokens []int64       `json:"bucket_cache_read_tokens"`
+	BucketDecodeTps       *[]float64    `json:"bucket_decode_tps,omitempty"`
+	BucketDenied          *[]int64      `json:"bucket_denied,omitempty"`
+	BucketErrors          *[]int64      `json:"bucket_errors,omitempty"`
 	BucketInputTokens     []int64       `json:"bucket_input_tokens"`
+	BucketTtftP50Ms       *[]float64    `json:"bucket_ttft_p50_ms,omitempty"`
 	Series                []UsageSeries `json:"series"`
 	Timestamps            []time.Time   `json:"timestamps"`
 }
@@ -704,15 +830,16 @@ type UserAutoReserve struct {
 
 // UserBudget defines model for UserBudget.
 type UserBudget struct {
-	AvailableAt   *time.Time `json:"available_at,omitempty"`
-	Exhausted     bool       `json:"exhausted"`
-	Id            ID         `json:"id"`
-	Label         string     `json:"label"`
-	LimitSeconds  float64    `json:"limit_seconds"`
-	OldestExpires *time.Time `json:"oldest_expires,omitempty"`
-	UsedSeconds   float64    `json:"used_seconds"`
-	Utilization   float64    `json:"utilization"`
-	WindowSeconds int64      `json:"window_seconds"`
+	AvailableAt   *time.Time       `json:"available_at,omitempty"`
+	Exhausted     bool             `json:"exhausted"`
+	Id            ID               `json:"id"`
+	Label         string           `json:"label"`
+	LimitSeconds  float64          `json:"limit_seconds"`
+	OldestExpires *time.Time       `json:"oldest_expires,omitempty"`
+	Releases      *[]BudgetRelease `json:"releases,omitempty"`
+	UsedSeconds   float64          `json:"used_seconds"`
+	Utilization   float64          `json:"utilization"`
+	WindowSeconds int64            `json:"window_seconds"`
 }
 
 // UserUsage defines model for UserUsage.
@@ -771,15 +898,20 @@ type ListMyActivityParamsSort string
 
 // GetMyUsageParams defines parameters for GetMyUsage.
 type GetMyUsageParams struct {
-	Range   *UsageRange         `form:"range,omitempty" json:"range,omitempty"`
-	GroupBy *PortalUsageGroupBy `form:"group_by,omitempty" json:"group_by,omitempty"`
-	Model   *string             `form:"model,omitempty" json:"model,omitempty"`
-	Kind    *ModelKind          `form:"kind,omitempty" json:"kind,omitempty"`
+	Range           *UsageRange         `form:"range,omitempty" json:"range,omitempty"`
+	GroupBy         *PortalUsageGroupBy `form:"group_by,omitempty" json:"group_by,omitempty"`
+	Model           *string             `form:"model,omitempty" json:"model,omitempty"`
+	Kind            *ModelKind          `form:"kind,omitempty" json:"kind,omitempty"`
+	Client          *string             `form:"client,omitempty" json:"client,omitempty"`
+	Endpoint        *string             `form:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Stream          *bool               `form:"stream,omitempty" json:"stream,omitempty"`
+	TzOffsetMinutes *int                `form:"tz_offset_minutes,omitempty" json:"tz_offset_minutes,omitempty"`
 }
 
 // GetPortalSharedUsageParams defines parameters for GetPortalSharedUsage.
 type GetPortalSharedUsageParams struct {
-	Range *UsageRange `form:"range,omitempty" json:"range,omitempty"`
+	Range           *UsageRange `form:"range,omitempty" json:"range,omitempty"`
+	TzOffsetMinutes *int        `form:"tz_offset_minutes,omitempty" json:"tz_offset_minutes,omitempty"`
 }
 
 // CreateMyAPIKeyJSONRequestBody defines body for CreateMyAPIKey for application/json ContentType.
@@ -802,6 +934,9 @@ type ServerInterface interface {
 	// RevokeMyAPIKey Revoke an inference API key owned by the authenticated caller.
 	// (DELETE /me/keys/{id})
 	RevokeMyAPIKey(w http.ResponseWriter, r *http.Request, id ID)
+	// CancelMyRequest Cancel one in-flight inference request owned by the authenticated caller.
+	// (DELETE /me/requests/{id})
+	CancelMyRequest(w http.ResponseWriter, r *http.Request, id int64)
 	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
 	// (DELETE /me/reservation)
 	CancelMyReservation(w http.ResponseWriter, r *http.Request)
@@ -1070,6 +1205,32 @@ func (siw *ServerInterfaceWrapper) RevokeMyAPIKey(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// CancelMyRequest operation middleware
+func (siw *ServerInterfaceWrapper) CancelMyRequest(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelMyRequest(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CancelMyReservation operation middleware
 func (siw *ServerInterfaceWrapper) CancelMyReservation(w http.ResponseWriter, r *http.Request) {
 
@@ -1173,6 +1334,58 @@ func (siw *ServerInterfaceWrapper) GetMyUsage(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// ------------- Optional query parameter "client" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "client", r.URL.Query(), &params.Client, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "client"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "client", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "endpoint" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "endpoint", r.URL.Query(), &params.Endpoint, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "endpoint"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "endpoint", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "stream" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "stream", r.URL.Query(), &params.Stream, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "stream"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "stream", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "tz_offset_minutes" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "tz_offset_minutes", r.URL.Query(), &params.TzOffsetMinutes, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "tz_offset_minutes"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tz_offset_minutes", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMyUsage(w, r, params)
 	}))
@@ -1202,6 +1415,19 @@ func (siw *ServerInterfaceWrapper) GetPortalSharedUsage(w http.ResponseWriter, r
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "range"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "range", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "tz_offset_minutes" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "tz_offset_minutes", r.URL.Query(), &params.TzOffsetMinutes, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "tz_offset_minutes"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tz_offset_minutes", Err: err})
 		}
 		return
 	}
@@ -1345,6 +1571,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/me/reservation", wrapper.SetMyReservation)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/me/keys", wrapper.CreateMyAPIKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/me/keys/{id}", wrapper.RevokeMyAPIKey)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/me/requests/{id}", wrapper.CancelMyRequest)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/shared/usage", wrapper.GetPortalSharedUsage)
 
 	return m
@@ -1599,6 +1826,64 @@ func (response RevokeMyAPIKey401JSONResponse) VisitRevokeMyAPIKeyResponse(w http
 type RevokeMyAPIKey404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response RevokeMyAPIKey404JSONResponse) VisitRevokeMyAPIKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelMyRequestRequestObject struct {
+	Id int64 `json:"id"`
+}
+
+type CancelMyRequestResponseObject interface {
+	VisitCancelMyRequestResponse(w http.ResponseWriter) error
+}
+
+type CancelMyRequest204Response struct {
+}
+
+func (response CancelMyRequest204Response) VisitCancelMyRequestResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type CancelMyRequest400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response CancelMyRequest400JSONResponse) VisitCancelMyRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelMyRequest401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CancelMyRequest401JSONResponse) VisitCancelMyRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelMyRequest404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CancelMyRequest404JSONResponse) VisitCancelMyRequestResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -1930,6 +2215,9 @@ type StrictServerInterface interface {
 	// RevokeMyAPIKey Revoke an inference API key owned by the authenticated caller.
 	// (DELETE /me/keys/{id})
 	RevokeMyAPIKey(ctx context.Context, request RevokeMyAPIKeyRequestObject) (RevokeMyAPIKeyResponseObject, error)
+	// CancelMyRequest Cancel one in-flight inference request owned by the authenticated caller.
+	// (DELETE /me/requests/{id})
+	CancelMyRequest(ctx context.Context, request CancelMyRequestRequestObject) (CancelMyRequestResponseObject, error)
 	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
 	// (DELETE /me/reservation)
 	CancelMyReservation(ctx context.Context, request CancelMyReservationRequestObject) (CancelMyReservationResponseObject, error)
@@ -2091,6 +2379,32 @@ func (sh *strictHandler) RevokeMyAPIKey(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RevokeMyAPIKeyResponseObject); ok {
 		if err := validResponse.VisitRevokeMyAPIKeyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CancelMyRequest operation middleware
+func (sh *strictHandler) CancelMyRequest(w http.ResponseWriter, r *http.Request, id int64) {
+	var request CancelMyRequestRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CancelMyRequest(ctx, request.(CancelMyRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelMyRequest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelMyRequestResponseObject); ok {
+		if err := validResponse.VisitCancelMyRequestResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

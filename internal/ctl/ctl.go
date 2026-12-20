@@ -837,7 +837,7 @@ func (r runner) cmdUsage(ctx context.Context, args []string) error {
 	}
 	if fs.NArg() != 0 {
 		return errUsage(
-			"usage: usage [--range 24h|7d|30d] [--group-by user|model|client|kind] [--user <id>] [--shared]",
+			"usage: usage [--range 6h|24h|7d|30d] [--group-by user|model|client|kind|endpoint] [--user <id>] [--shared]",
 		)
 	}
 	if *shared {
@@ -929,5 +929,5 @@ Commands:
   request abort
   activity [list] [--user ...] [--client ...] [--model ...] [--kind ...] [--endpoint ...] [--result ...] [--reason ...] [--limit N]
   activity get <id>
-  usage [--range 24h|7d|30d] [--group-by user|model|client|kind] [--user <id>] [--shared]
+  usage [--range 6h|24h|7d|30d] [--group-by user|model|client|kind|endpoint] [--user <id>] [--shared]
 `

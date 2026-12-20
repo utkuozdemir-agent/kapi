@@ -1,25 +1,55 @@
-import { useMemo, useState } from 'preact/hooks'
+import { useEffect, useMemo, useState } from 'preact/hooks'
 
 import {
+  getSharedUsage,
+  getUsage,
+  listActivity,
+  type ActivityEvent,
+  type SharedUsageReport,
+  type UsageReport,
+} from '../api'
+import { InfoTip } from '../components/InfoTip'
+import { KindPill } from '../components/KindPill'
+import { ModelDetailDrawer, type ModelPerfSummary } from '../components/ModelDetailDrawer'
+import { ModelRuntimeBadge } from '../components/ModelRuntimeBadge'
+import { OverviewPulse } from '../components/OverviewPulse'
+import { ReasonPill } from '../components/ReasonPill'
+import { exhaustedBudgetSummary, UsageLimitsCard } from '../components/UsageLimitsCard'
+import {
+  formatAge,
   formatElapsedMs,
   formatTokens,
   scoreTone,
   scoreTooltip,
   upstreamDisplayName,
 } from '../format'
-import type { MemberStatus } from '../portalApi'
-import { InfoTip } from '../components/InfoTip'
-import { KindPill } from '../components/KindPill'
-import { ModelRuntimeBadge } from '../components/ModelRuntimeBadge'
-import { OverviewPulse } from '../components/OverviewPulse'
-import { exhaustedBudgetSummary, UsageLimitsCard } from '../components/UsageLimitsCard'
+import {
+  cancelMyRequest,
+  getMyUsage,
+  getPortalSharedUsage,
+  listMyActivity,
+  type MemberModel,
+  type MemberStatus,
+  type PortalActivityEvent,
+  type PortalSharedUsageReport,
+  type PortalUsageReport,
+} from '../portalApi'
 
 interface PortalOverviewViewProps {
   status: MemberStatus
   nowMs: number
   previewMode?: boolean
+  onRefresh?: () => Promise<void>
+  onNotify?: (kind: 'ok' | 'info' | 'err', message: string) => void
   onNavigate: (to: string) => void
 }
+
+type AnyActivityEvent = ActivityEvent | PortalActivityEvent
+type AnyUsageReport = UsageReport | PortalUsageReport
+type AnySharedReport = SharedUsageReport | PortalSharedUsageReport
+
+type StatusFilter = 'all' | 'enabled' | 'loaded' | 'disabled'
+type CapFilter = '' | 'tools' | 'vision' | 'reasoning'
 
 function accessLabel(
   access: MemberStatus['me']['access'],
@@ -45,13 +75,49 @@ function accessLabel(
   }
 }
 
+function formatContextCompact(tokens?: number): string {
+  if (!tokens || tokens <= 0) {
+    return ''
+  }
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`
+  }
+  if (tokens >= 1000) {
+    return `${Math.round(tokens / 1000)}K`
+  }
+  return String(tokens)
+}
+
+function eventStatusTone(ev: AnyActivityEvent): string {
+  if (ev.denied) {
+    return 'warn'
+  }
+  if (ev.status >= 200 && ev.status < 300) {
+    return 'ok'
+  }
+  return 'fail'
+}
+
 export function PortalOverviewView({
   status,
   nowMs,
-  previewMode,
+  previewMode = false,
+  onRefresh,
+  onNotify,
   onNavigate,
 }: PortalOverviewViewProps) {
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [kindFilter, setKindFilter] = useState('')
+  const [capFilter, setCapFilter] = useState<CapFilter>('')
+  const [selectedModel, setSelectedModel] = useState<MemberModel | null>(null)
+  const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null)
+  const [cancelingId, setCancelingId] = useState<number | null>(null)
+  const [recentEvents, setRecentEvents] = useState<AnyActivityEvent[]>([])
+  const [recentTotal, setRecentTotal] = useState(0)
+  const [myUsage7d, setMyUsage7d] = useState<AnyUsageReport | null>(null)
+  const [shared7d, setShared7d] = useState<AnySharedReport | null>(null)
+
   const showUpstreamCol = (status.upstreams?.length ?? 0) > 1
   const badge = accessLabel(status.me.access, Boolean(exhaustedBudgetSummary(status.me.budgets)))
   const enabledModels = useMemo(() => status.models.filter((m) => m.enabled), [status.models])
@@ -60,20 +126,144 @@ export function PortalOverviewView({
     () => status.models.filter((m) => m.enabled && m.admin_only).length,
     [status.models],
   )
+  const loadedModels = useMemo(
+    () => enabledModels.filter((m) => m.runtime?.state === 'loaded'),
+    [enabledModels],
+  )
+  const availableKinds = useMemo(() => {
+    const set = new Set<string>()
+    for (const m of status.models) {
+      if (m.kind) {
+        set.add(m.kind)
+      }
+    }
+    return Array.from(set)
+  }, [status.models])
+
+  useEffect(() => {
+    let active = true
+    let ctrl = new AbortController()
+    const userId = status.me.id
+
+    const load = () => {
+      if (document.hidden) {
+        return
+      }
+      ctrl.abort()
+      ctrl = new AbortController()
+
+      const recentPromise: Promise<{ events: AnyActivityEvent[]; matched: number }> = previewMode
+        ? listActivity({ user: userId, limit: 8, sort: 'newest' }, ctrl.signal)
+        : listMyActivity({ limit: 8, sort: 'newest' }, ctrl.signal)
+
+      recentPromise
+        .then((page) => {
+          if (active) {
+            setRecentEvents(page.events)
+            setRecentTotal(page.matched)
+          }
+        })
+        .catch(() => {})
+
+      const sharedPromise: Promise<AnySharedReport> = previewMode
+        ? getSharedUsage('7d', userId, ctrl.signal)
+        : getPortalSharedUsage('7d', ctrl.signal)
+
+      sharedPromise
+        .then((rep) => {
+          if (active) {
+            setShared7d(rep)
+          }
+        })
+        .catch(() => {})
+    }
+
+    load()
+    const timer = window.setInterval(load, 60_000)
+
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      ctrl.abort()
+    }
+  }, [previewMode, status.me.id])
+
+  useEffect(() => {
+    if (!selectedModel) {
+      return
+    }
+    let active = true
+    const ctrl = new AbortController()
+    const userId = status.me.id
+    const usagePromise: Promise<AnyUsageReport> = previewMode
+      ? getUsage({ range: '7d', group_by: 'model', user: userId }, ctrl.signal)
+      : getMyUsage({ range: '7d', group_by: 'model' }, ctrl.signal)
+
+    usagePromise
+      .then((rep) => {
+        if (active) {
+          setMyUsage7d(rep)
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+      ctrl.abort()
+    }
+  }, [selectedModel, previewMode, status.me.id])
+
+  const myModelPerf = useMemo(() => {
+    const map = new Map<string, ModelPerfSummary>()
+    for (const m of myUsage7d?.models ?? []) {
+      map.set(m.model, m)
+    }
+    return map
+  }, [myUsage7d])
+
+  const serverModelPerf = useMemo(() => {
+    const map = new Map<string, ModelPerfSummary>()
+    for (const m of shared7d?.models ?? []) {
+      map.set(m.model, m)
+    }
+    return map
+  }, [shared7d])
 
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) {
-      return status.models
-    }
     return status.models.filter((m) => {
+      if (statusFilter === 'enabled' && !m.enabled) return false
+      if (statusFilter === 'disabled' && m.enabled) return false
+      if (statusFilter === 'loaded' && (!m.enabled || m.runtime?.state !== 'loaded')) return false
+      if (kindFilter && m.kind !== kindFilter) return false
+      if (capFilter && !m.capabilities?.[capFilter]) return false
+      if (!q) return true
       if (m.id.toLowerCase().includes(q)) return true
       if (m.kind?.toLowerCase().includes(q)) return true
       if (!m.enabled && ('disabled'.includes(q) || 'admin'.includes(q))) return true
       if (m.admin_only && 'admin'.includes(q)) return true
       return Boolean(m.tags?.some((t) => t.toLowerCase().includes(q)))
     })
-  }, [status.models, search])
+  }, [status.models, search, statusFilter, kindFilter, capFilter])
+
+  const handleCancelMyRequest = async (id: number) => {
+    if (previewMode) {
+      return
+    }
+    setCancelingId(id)
+    try {
+      await cancelMyRequest(id)
+      setConfirmCancelId(null)
+      onNotify?.('info', 'Request canceled')
+      if (onRefresh) {
+        await onRefresh()
+      }
+    } catch (err: unknown) {
+      onNotify?.('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setCancelingId(null)
+    }
+  }
 
   return (
     <div>
@@ -137,8 +327,7 @@ export function PortalOverviewView({
               const allKnown =
                 enabledModels.length > 0 && enabledModels.every((m) => Boolean(m.runtime))
               if (allKnown) {
-                const loadedCount = enabledModels.filter((m) => m.runtime?.state === 'loaded').length
-                parts.push(`${loadedCount} loaded`)
+                parts.push(`${loadedModels.length} loaded`)
               }
               if (disabledCount > 0) {
                 parts.push(`${disabledCount} disabled`)
@@ -167,12 +356,37 @@ export function PortalOverviewView({
               label="About active users"
             />
           </div>
-          <div class="kpi-value num">{status.active_users.length}</div>
+          <div class="kpi-value num">
+            {status.active_users.length}
+            {status.concurrency.in_flight > 0 && (
+              <span class="live-pulse-dot inline" aria-hidden="true" />
+            )}
+          </div>
           <div class="kpi-sub">
             {status.active_users.length > 0 ? status.active_users.join(', ') : 'Server idle'}
           </div>
         </div>
       </div>
+
+      {showUpstreamCol && status.upstreams && (
+        <div class="upstream-health-strip" aria-label="Upstream health">
+          {status.upstreams.map((u) => {
+            const label = u.name || u.id || 'default'
+            return (
+              <div key={u.id ?? label} class="upstream-health-pill">
+                <span class={`dot ${u.healthy ? 'ok' : 'fail'}`} aria-hidden="true" />
+                <span class="cell-main">{label}</span>
+                <span class="muted num">
+                  {u.model_count ?? 0} {(u.model_count ?? 0) === 1 ? 'model' : 'models'}
+                </span>
+                {u.checked_at && (
+                  <span class="muted num">{formatAge(u.checked_at, nowMs)}</span>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
 
       <UsageLimitsCard budgets={status.me.budgets} nowMs={nowMs} />
 
@@ -202,17 +416,79 @@ export function PortalOverviewView({
                 <tr>
                   <th>Model</th>
                   <th>Client</th>
+                  <th>Progress</th>
                   <th class="right">Elapsed</th>
+                  {!previewMode && <th class="right">Action</th>}
                 </tr>
               </thead>
               <tbody>
                 {status.requests.map((req) => {
                   const elapsed = Math.max(0, nowMs - Date.parse(req.started_at))
+                  const firstMs = req.first_token_at ? Date.parse(req.first_token_at) : 0
+                  const streamed = req.streamed_tokens ?? 0
+                  const isStreaming = firstMs > 0 || streamed > 0
                   return (
                     <tr key={req.id}>
                       <td class="mono">{req.model}</td>
                       <td class="mono muted">{req.client}</td>
+                      <td>
+                        <span class="live-stage num">
+                          <span
+                            class={`live-pulse-dot ${isStreaming ? 'streaming' : 'waiting'}`}
+                            aria-hidden="true"
+                          />
+                          {isStreaming ? (
+                            <>
+                              <span class="ok">Streaming</span>
+                              {streamed > 0 && (
+                                <>
+                                  <span class="muted">
+                                    · {streamed.toLocaleString()} chunks
+                                  </span>
+                                  <InfoTip
+                                    text="SSE output chunks received so far. Depending on the backend and speculative decoding, one chunk is roughly 1 to 4 tokens. Exact token counts are reported when the stream finishes."
+                                    label="About streamed chunks"
+                                  />
+                                </>
+                              )}
+                            </>
+                          ) : (
+                            <span class="warn">Waiting for first token</span>
+                          )}
+                        </span>
+                      </td>
                       <td class="right mono num">{formatElapsedMs(elapsed)}</td>
+                      {!previewMode && (
+                        <td class="right">
+                          {confirmCancelId === req.id ? (
+                            <div class="row-actions">
+                              <button
+                                type="button"
+                                class="btn sm danger"
+                                disabled={cancelingId === req.id}
+                                onClick={() => void handleCancelMyRequest(req.id)}
+                              >
+                                {cancelingId === req.id ? 'Stopping...' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                class="btn sm"
+                                onClick={() => setConfirmCancelId(null)}
+                              >
+                                Keep
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              class="btn sm danger"
+                              onClick={() => setConfirmCancelId(req.id)}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   )
                 })}
@@ -221,6 +497,45 @@ export function PortalOverviewView({
           </div>
         )}
       </section>
+
+      {loadedModels.length > 0 && (
+        <section class="panel" aria-label="Warm models ready now">
+          <div class="panel-head">
+            <h2 class="panel-title">
+              Ready Right Now
+              <span class="tab-count num">{loadedModels.length}</span>
+              <InfoTip
+                text="Enabled models currently resident in upstream memory for the fastest first token."
+                label="About ready right now"
+              />
+            </h2>
+            <span class="muted">Resident in memory</span>
+          </div>
+          <div class="warm-strip">
+            {loadedModels.map((m) => {
+              const perf = serverModelPerf.get(m.id)
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  class="warm-chip"
+                  onClick={() => setSelectedModel(m)}
+                  title="Inspect model details and performance"
+                >
+                  <span class="dot ok" aria-hidden="true" />
+                  <span class="mono">{m.id}</span>
+                  {m.scores?.overall !== undefined && (
+                    <span class={`pill ${scoreTone(m.scores.overall)} num`}>{m.scores.overall}</span>
+                  )}
+                  {perf && perf.decode_tps > 0 && (
+                    <span class="muted num">{perf.decode_tps.toFixed(0)} tok/s</span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       <section class="panel">
         <div class="panel-head">
@@ -244,6 +559,68 @@ export function PortalOverviewView({
             </button>
           </div>
         </div>
+        <div class="filter-chip-bar" role="toolbar" aria-label="Model filters">
+          <div class="seg-group">
+            <button
+              type="button"
+              class={`seg${statusFilter === 'all' ? ' active' : ''}`}
+              onClick={() => setStatusFilter('all')}
+            >
+              All ({status.models.length})
+            </button>
+            <button
+              type="button"
+              class={`seg${statusFilter === 'enabled' ? ' active' : ''}`}
+              onClick={() => setStatusFilter('enabled')}
+            >
+              Enabled ({enabledModels.length})
+            </button>
+            {loadedModels.length > 0 && (
+              <button
+                type="button"
+                class={`seg${statusFilter === 'loaded' ? ' active' : ''}`}
+                onClick={() => setStatusFilter('loaded')}
+              >
+                Loaded ({loadedModels.length})
+              </button>
+            )}
+            {disabledCount > 0 && (
+              <button
+                type="button"
+                class={`seg${statusFilter === 'disabled' ? ' active' : ''}`}
+                onClick={() => setStatusFilter('disabled')}
+              >
+                Disabled ({disabledCount})
+              </button>
+            )}
+          </div>
+          {availableKinds.length > 1 && (
+            <div class="pill-list">
+              {availableKinds.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  class={`chip-btn${kindFilter === k ? ' active' : ''}`}
+                  onClick={() => setKindFilter((prev) => (prev === k ? '' : k))}
+                >
+                  {k}
+                </button>
+              ))}
+            </div>
+          )}
+          <div class="pill-list">
+            {(['tools', 'vision', 'reasoning'] as const).map((cap) => (
+              <button
+                key={cap}
+                type="button"
+                class={`chip-btn${capFilter === cap ? ' active' : ''}`}
+                onClick={() => setCapFilter((prev) => (prev === cap ? '' : cap))}
+              >
+                {cap}
+              </button>
+            ))}
+          </div>
+        </div>
         {filteredModels.length === 0 ? (
           <div class="empty-state">No models match your filter.</div>
         ) : (
@@ -254,91 +631,176 @@ export function PortalOverviewView({
                   <th>Model</th>
                   <th>Kind</th>
                   {showUpstreamCol && <th>Upstream</th>}
-                  <th>Tags</th>
+                  <th>Specs &amp; Tags</th>
                   <th class="right">Scores</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredModels.map((m) => (
-                  <tr key={m.id} class={m.enabled ? undefined : 'row-disabled'}>
-                    <td>
-                      <div class="model-cell">
-                        {m.url ? (
-                          <a
-                            href={m.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            class={m.enabled ? 'mono' : 'mono muted'}
-                          >
-                            {m.id}
-                          </a>
+                {filteredModels.map((m) => {
+                  const ctxLabel = formatContextCompact(m.context_window)
+                  const caps: string[] = []
+                  if (m.capabilities?.tools) caps.push('tools')
+                  if (m.capabilities?.vision) caps.push('vision')
+                  if (m.capabilities?.reasoning) caps.push('reasoning')
+                  return (
+                    <tr
+                      key={m.id}
+                      class={`clickable${m.enabled ? '' : ' row-disabled'}`}
+                      onClick={() => setSelectedModel(m)}
+                    >
+                      <td>
+                        <div class="model-cell">
+                          {m.url ? (
+                            <a
+                              href={m.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class={m.enabled ? 'mono' : 'mono muted'}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {m.id}
+                            </a>
+                          ) : (
+                            <span class={m.enabled ? 'mono' : 'mono muted'}>{m.id}</span>
+                          )}
+                          {!m.enabled && (
+                            <>
+                              <span class="pill">Disabled by admin</span>
+                              <InfoTip
+                                text="This model is turned off for your account by the administrator."
+                                label="Model disabled by admin"
+                              />
+                            </>
+                          )}
+                          {m.enabled && m.admin_only && (
+                            <>
+                              <span class="pill purple">Admin only</span>
+                              <InfoTip
+                                text="Turned off for members. Available to your account because you are an admin."
+                                label="Admin only model"
+                              />
+                            </>
+                          )}
+                          <ModelRuntimeBadge runtime={m.runtime} />
+                        </div>
+                      </td>
+                      <td>
+                        <KindPill kind={m.kind} />
+                      </td>
+                      {showUpstreamCol && (
+                        <td class="mono muted" title={m.upstream || undefined}>
+                          {upstreamDisplayName(m.upstream, status.upstreams)}
+                        </td>
+                      )}
+                      <td>
+                        {ctxLabel || caps.length > 0 || (m.tags && m.tags.length > 0) ? (
+                          <div class="pill-list">
+                            {ctxLabel && <span class="pill num">{ctxLabel} ctx</span>}
+                            {caps.map((c) => (
+                              <span key={c} class="pill info">
+                                {c}
+                              </span>
+                            ))}
+                            {(m.tags ?? [])
+                              .filter((tag) => !caps.includes(tag.toLowerCase()))
+                              .map((tag) => (
+                                <span key={tag} class="pill">
+                                  {tag}
+                                </span>
+                              ))}
+                          </div>
                         ) : (
-                          <span class={m.enabled ? 'mono' : 'mono muted'}>{m.id}</span>
+                          <span class="muted">-</span>
                         )}
-                        {!m.enabled && (
-                          <>
-                            <span class="pill">Disabled by admin</span>
-                            <InfoTip
-                              text="This model is turned off for your account by the administrator."
-                              label="Model disabled by admin"
-                            />
-                          </>
+                      </td>
+                      <td class="right" title={m.scores ? scoreTooltip(m.scores) : undefined}>
+                        {m.scores ? (
+                          <div class="pill-list right scores">
+                            {m.scores.overall !== undefined && (
+                              <span class={`pill ${scoreTone(m.scores.overall)} num`}>
+                                {m.scores.overall}
+                              </span>
+                            )}
+                            {m.scores.coding !== undefined && (
+                              <span class={`pill ${scoreTone(m.scores.coding)} num`}>
+                                C {m.scores.coding}
+                              </span>
+                            )}
+                            {m.scores.general !== undefined && (
+                              <span class={`pill ${scoreTone(m.scores.general)} num`}>
+                                G {m.scores.general}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span class="muted">-</span>
                         )}
-                        {m.enabled && m.admin_only && (
-                          <>
-                            <span class="pill purple">Admin only</span>
-                            <InfoTip
-                              text="Turned off for members. Available to your account because you are an admin."
-                              label="Admin only model"
-                            />
-                          </>
-                        )}
-                        <ModelRuntimeBadge runtime={m.runtime} />
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section class="panel" aria-label="My recent activity">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            My Recent Activity
+            <span class="tab-count num">{recentTotal}</span>
+          </h2>
+          <a
+            href="/activity"
+            class="btn sm"
+            onClick={(e) => {
+              e.preventDefault()
+              onNavigate('/activity')
+            }}
+          >
+            View all activity
+          </a>
+        </div>
+        {recentEvents.length === 0 ? (
+          <div class="empty-state">No retained requests yet.</div>
+        ) : (
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Model</th>
+                  <th>Client</th>
+                  <th>Result</th>
+                  <th class="right">Duration</th>
+                  <th class="right">Tokens</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentEvents.map((ev) => (
+                  <tr
+                    key={ev.id}
+                    class="clickable"
+                    onClick={() => onNavigate(`/activity?id=${ev.id}`)}
+                  >
+                    <td class="muted num">{formatAge(ev.at, nowMs)}</td>
+                    <td class="mono">{ev.model || '-'}</td>
+                    <td class="mono muted">{ev.client || '-'}</td>
+                    <td>
+                      <div class="pill-list">
+                        <span class={`badge ${eventStatusTone(ev)} num`}>{ev.status}</span>
+                        {ev.reason && <ReasonPill reason={ev.reason} detail={ev.reason_detail} />}
+                        {ev.runtime_state === 'unloaded' && <span class="pill warn">Cold</span>}
                       </div>
                     </td>
-                    <td>
-                      <KindPill kind={m.kind} />
+                    <td class="right mono num">
+                      {ev.duration_ms ? formatElapsedMs(ev.duration_ms) : '-'}
                     </td>
-                    {showUpstreamCol && (
-                      <td class="mono muted" title={m.upstream || undefined}>
-                        {upstreamDisplayName(m.upstream, status.upstreams)}
-                      </td>
-                    )}
-                    <td>
-                      {m.tags && m.tags.length > 0 ? (
-                        <div class="pill-list">
-                          {m.tags.map((tag) => (
-                            <span key={tag} class="pill">
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span class="muted">-</span>
-                      )}
-                    </td>
-                    <td class="right" title={m.scores ? scoreTooltip(m.scores) : undefined}>
-                      {m.scores ? (
-                        <div class="pill-list right scores">
-                          {m.scores.overall !== undefined && (
-                            <span class={`pill ${scoreTone(m.scores.overall)} num`}>
-                              {m.scores.overall}
-                            </span>
-                          )}
-                          {m.scores.coding !== undefined && (
-                            <span class={`pill ${scoreTone(m.scores.coding)} num`}>
-                              C {m.scores.coding}
-                            </span>
-                          )}
-                          {m.scores.general !== undefined && (
-                            <span class={`pill ${scoreTone(m.scores.general)} num`}>
-                              G {m.scores.general}
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <span class="muted">-</span>
-                      )}
+                    <td class="right mono num">
+                      {ev.input_tokens !== undefined || ev.output_tokens !== undefined
+                        ? `${formatTokens(ev.input_tokens ?? 0)} / ${formatTokens(ev.output_tokens ?? 0)}`
+                        : '-'}
                     </td>
                   </tr>
                 ))}
@@ -347,6 +809,15 @@ export function PortalOverviewView({
           </div>
         )}
       </section>
+
+      <ModelDetailDrawer
+        model={selectedModel}
+        status={status}
+        myStats={selectedModel ? myModelPerf.get(selectedModel.id) : undefined}
+        serverStats={selectedModel ? serverModelPerf.get(selectedModel.id) : undefined}
+        onClose={() => setSelectedModel(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   )
 }

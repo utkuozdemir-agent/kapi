@@ -220,7 +220,23 @@ export function OverviewPulse({ mode, previewUserId, compact, onNavigate }: Over
                     const x = i * barWidth + barWidth * 0.14
                     const w = Math.max(0.6, barWidth * 0.72)
                     const y = 27 - h
-                    const title = `${formatHourTick(b.ts)}: ${b.reqs} req, ${formatTokens(b.input)} in (${formatTokens(b.cache)} cached)`
+                    const title = `${formatHourTick(b.ts)}: ${b.reqs} req, ${formatTokens(b.input)} in (${formatTokens(b.cache)} cached)${b.reqs > 0 ? ' (click to inspect)' : ''}`
+                    const openBucket = () => {
+                      if (b.reqs <= 0) {
+                        return
+                      }
+                      const startMs = Date.parse(b.ts)
+                      if (Number.isNaN(startMs)) {
+                        return
+                      }
+                      const bucketMs = (report?.bucket_seconds ?? 3600) * 1000
+                      const untilIso = new Date(startMs + bucketMs - 1).toISOString()
+                      const qs = new URLSearchParams({ since: b.ts, until: untilIso })
+                      if (mode === 'preview' && previewUserId) {
+                        qs.set('user', previewUserId)
+                      }
+                      onNavigate(`/activity?${qs.toString()}`)
+                    }
                     return (
                       <rect
                         key={b.ts}
@@ -229,7 +245,8 @@ export function OverviewPulse({ mode, previewUserId, compact, onNavigate }: Over
                         width={w}
                         height={h}
                         rx="0.4"
-                        class={b.reqs > 0 ? 'pulse-bar' : 'pulse-bar-empty'}
+                        class={b.reqs > 0 ? 'pulse-bar clickable' : 'pulse-bar-empty'}
+                        onClick={openBucket}
                       >
                         <title>{title}</title>
                       </rect>
