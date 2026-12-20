@@ -35,11 +35,20 @@ const (
 )
 
 type clientEntry struct {
-	id       string
-	userID   string
-	userName string
-	role     config.Role
-	key      []byte
+	id              string
+	metricsClientID string
+	userID          string
+	userName        string
+	role            config.Role
+	key             []byte
+}
+
+func (c clientEntry) metricsClient() string {
+	if c.metricsClientID != "" {
+		return c.metricsClientID
+	}
+
+	return c.id
 }
 
 type upstreamTarget struct {
@@ -440,6 +449,18 @@ func (s *Server) authenticate(r *http.Request) (clientEntry, bool) {
 		}
 	}
 
+	if s.engine != nil {
+		if id, ok := s.engine.AuthenticateRuntimeKey(rawKey); ok {
+			return clientEntry{
+				id:              id.ClientID,
+				metricsClientID: policy.PortalMetricsClientLabel,
+				userID:          id.UserID,
+				userName:        id.UserName,
+				role:            id.Role,
+			}, true
+		}
+	}
+
 	return clientEntry{}, false
 }
 
@@ -828,7 +849,7 @@ func (s *Server) defaultUpstreamID() string {
 	return "default"
 }
 
-func (s *Server) recordRequest(rec activity.Record) {
+func (s *Server) recordRequest(cl clientEntry, rec activity.Record) {
 	if rec.Upstream == "" {
 		rec.Upstream = s.defaultUpstreamID()
 	}
@@ -846,7 +867,9 @@ func (s *Server) recordRequest(rec activity.Record) {
 	}
 
 	if s.metrics != nil {
-		s.metrics.Record(rec)
+		mrec := rec
+		mrec.ClientID = cl.metricsClient()
+		s.metrics.Record(mrec)
 	}
 }
 
@@ -1050,7 +1073,7 @@ func (s *Server) runInferenceAttempt(
 		policy.AdmitOptions{ExemptConcurrency: spec.ExemptConcurrency},
 	)
 	if !dec.Allowed {
-		s.recordRequest(activity.Record{
+		s.recordRequest(cl, activity.Record{
 			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
@@ -1147,11 +1170,11 @@ func (s *Server) handleUpstreamError(
 	} else if errors.Is(upErr, context.Canceled) {
 		status = http.StatusServiceUnavailable
 		code = "request_aborted"
-		msg = "request aborted by admin"
+		msg = "request aborted"
 	}
 
 	dur := time.Since(startedAt)
-	s.recordRequest(activity.Record{
+	s.recordRequest(cl, activity.Record{
 		Upstream: target.id,
 		Listener: listener,
 		UserID:   cl.userID,
@@ -1188,7 +1211,7 @@ func (s *Server) waitForDrainRetry(
 		}
 
 		dur := time.Since(startedAt)
-		s.recordRequest(activity.Record{
+		s.recordRequest(cl, activity.Record{
 			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
@@ -1217,7 +1240,7 @@ func (s *Server) waitForDrainRetry(
 	select {
 	case <-r.Context().Done():
 		dur := time.Since(startedAt)
-		s.recordRequest(activity.Record{
+		s.recordRequest(cl, activity.Record{
 			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
@@ -1328,7 +1351,7 @@ func (s *Server) relayResponse(
 			"error", readErr,
 		)
 		dur := time.Since(startedAt)
-		s.recordRequest(activity.Record{
+		s.recordRequest(cl, activity.Record{
 			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
@@ -1355,7 +1378,7 @@ func (s *Server) relayResponse(
 			"limit", s.cfg.Upstream.MaxBodyBytes,
 		)
 		dur := time.Since(startedAt)
-		s.recordRequest(activity.Record{
+		s.recordRequest(cl, activity.Record{
 			Upstream: target.id,
 			Listener: listener,
 			UserID:   cl.userID,
@@ -1382,7 +1405,7 @@ func (s *Server) relayResponse(
 	sum := usage.ParseJSONUsage(endpoint, respBody)
 	dur := time.Since(startedAt)
 	durSec := dur.Seconds()
-	s.recordRequest(activity.Record{
+	s.recordRequest(cl, activity.Record{
 		Upstream:        target.id,
 		Listener:        listener,
 		UserID:          cl.userID,
@@ -1555,7 +1578,7 @@ func (s *Server) relayPassthrough(
 	}
 
 	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, false)
-	s.recordRequest(activity.Record{
+	s.recordRequest(cl, activity.Record{
 		Upstream: target.id,
 		Listener: listener,
 		UserID:   cl.userID,
@@ -1632,7 +1655,7 @@ func (s *Server) relaySSE(
 	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, sum.StreamError)
 	dur := time.Since(startedAt)
 	durSec := dur.Seconds()
-	s.recordRequest(activity.Record{
+	s.recordRequest(cl, activity.Record{
 		Upstream:        target.id,
 		Listener:        listener,
 		UserID:          cl.userID,

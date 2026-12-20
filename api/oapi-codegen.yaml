@@ -4,3 +4,7 @@ generate:
   models: true
   std-http-server: true
   strict-server: true
+  client: true
+output-options:
+  client-type-name: ControlClient
+  response-type-suffix: HTTPResponse

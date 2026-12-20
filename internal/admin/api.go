@@ -205,7 +205,9 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 	switch {
 	case errors.As(err, &ae):
 		writeAPIError(w, ae.status, ae.code, ae.msg)
-	case errors.Is(err, policy.ErrUnknownUser), errors.Is(err, policy.ErrUnknownModel):
+	case errors.Is(err, policy.ErrUnknownUser),
+		errors.Is(err, policy.ErrUnknownModel),
+		errors.Is(err, policy.ErrUnknownAPIKey):
 		writeAPIError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, policy.ErrNoReservation),
 		errors.Is(err, policy.ErrIndefiniteReservation),
@@ -625,6 +627,16 @@ func (c controlAPI) ResetUserBudgets(
 	return api.ResetUserBudgets204Response{}, nil
 }
 
+func (c controlAPI) RevokeClientKey(
+	_ context.Context, req api.RevokeClientKeyRequestObject,
+) (api.RevokeClientKeyResponseObject, error) {
+	if err := c.s.engine.RevokeAPIKey(req.Id, ""); err != nil {
+		return nil, err
+	}
+
+	return api.RevokeClientKey204Response{}, nil
+}
+
 func (c controlAPI) SetUserSelfReserve(
 	_ context.Context, req api.SetUserSelfReserveRequestObject,
 ) (api.SetUserSelfReserveResponseObject, error) {
@@ -1029,7 +1041,15 @@ func apiUser(u policy.UserSnapshot) api.User {
 	}
 
 	for _, cl := range u.Clients {
-		out.Clients = append(out.Clients, api.Client{Id: cl.ID, AutoReserve: cl.AutoReserve})
+		entry := api.Client{Id: cl.ID, AutoReserve: cl.AutoReserve}
+		if cl.Key != nil {
+			entry.Key = &api.APIKeyMetadata{
+				Name:      cl.Key.Name,
+				Prefix:    cl.Key.Prefix,
+				CreatedAt: cl.Key.CreatedAt,
+			}
+		}
+		out.Clients = append(out.Clients, entry)
 	}
 
 	if len(u.Budgets) > 0 {

@@ -90,6 +90,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a new inference API key owned by the authenticated caller.
+         * @description Returns the plaintext secret once. Keys authenticate only on the API-key proxy listener.
+         */
+        post: operations["createMyAPIKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke an inference API key owned by the authenticated caller. */
+        delete: operations["revokeMyAPIKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/shared/usage": {
         parameters: {
             query?: never;
@@ -142,6 +179,10 @@ export interface components {
             concurrency: components["schemas"]["Concurrency"];
             reservation?: components["schemas"]["MemberReservation"];
             self_reservation: components["schemas"]["SelfReservationConfig"];
+            /** @description Maximum number of self-service API keys a user may hold. Zero disables creating new keys. */
+            max_api_keys: number;
+            /** @description Public API-key inference proxy URL (from ui.proxy_url) when configured. */
+            proxy_url?: string;
             models: components["schemas"]["MemberModel"][];
             requests: components["schemas"]["ActiveRequest"][];
             active_users: string[];
@@ -249,10 +290,25 @@ export interface components {
             /** @description Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`. */
             cooldown?: components["schemas"]["Duration"];
         };
+        APIKeyMetadata: {
+            name: string;
+            prefix: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        CreateAPIKeyRequest: {
+            name: string;
+        };
+        CreateAPIKeyResponse: {
+            client: components["schemas"]["Client"];
+            secret: string;
+        };
         Client: {
             id: string;
             /** @description Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled. */
             auto_reserve: boolean;
+            /** @description Present on runtime-created API key clients. Omitted on static clients from config. */
+            key?: components["schemas"]["APIKeyMetadata"];
         };
         /** @enum {string} */
         ModelKind: "chat" | "embedding" | "image" | "audio" | "rerank" | "decision";
@@ -787,6 +843,57 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createMyAPIKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAPIKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description API key created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateAPIKeyResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    revokeMyAPIKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description API key revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };

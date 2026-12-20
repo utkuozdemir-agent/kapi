@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -252,6 +253,67 @@ func (c portalControlAPI) GetPortalSharedUsage(
 	return portalapi.GetPortalSharedUsage200JSONResponse(out), nil
 }
 
+func (c portalControlAPI) CreateMyAPIKey(
+	ctx context.Context, req portalapi.CreateMyAPIKeyRequestObject,
+) (portalapi.CreateMyAPIKeyResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.Body == nil {
+		return nil, badRequest("request body is required")
+	}
+
+	cl, secret, err := c.s.engine.CreateUserAPIKey(caller.UserID, req.Body.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	return portalapi.CreateMyAPIKey201JSONResponse{
+		Client: portalapi.Client{
+			Id:          cl.ID,
+			AutoReserve: cl.AutoReserve,
+			Key: &portalapi.APIKeyMetadata{
+				Name:      cl.Key.Name,
+				Prefix:    cl.Key.Prefix,
+				CreatedAt: cl.Key.CreatedAt,
+			},
+		},
+		Secret: secret,
+	}, nil
+}
+
+func (c portalControlAPI) RevokeMyAPIKey(
+	ctx context.Context, req portalapi.RevokeMyAPIKeyRequestObject,
+) (portalapi.RevokeMyAPIKeyResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := c.s.engine.RevokeAPIKey(req.Id, caller.UserID); err != nil {
+		return nil, err
+	}
+
+	return portalapi.RevokeMyAPIKey204Response{}, nil
+}
+
+func sanitizePublicProxyURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+
+	return trimmed
+}
+
 func remarshal(src, dst any) error {
 	raw, err := json.Marshal(src)
 	if err != nil {
@@ -360,6 +422,12 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	topUpstream, upstreams := s.buildMemberUpstreams(snap, allowedModels)
 	models := s.buildMemberModels(snap, allowedModels)
 
+	maxAPIKeys := s.engine.MaxUserAPIKeys()
+	var proxyURL *string
+	if maxAPIKeys > 0 || slices.ContainsFunc(me.Clients, func(c portalapi.Client) bool { return c.Key != nil }) {
+		proxyURL = optional(sanitizePublicProxyURL(s.meta.ProxyURL))
+	}
+
 	return portalapi.MemberStatus{
 		Version:             ver,
 		Now:                 snap.Now,
@@ -378,6 +446,8 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		},
 		Reservation:     portalMemberReservation(snap, caller.UserID),
 		SelfReservation: selfRes,
+		MaxApiKeys:      maxAPIKeys,
+		ProxyUrl:        proxyURL,
 		Models:          models,
 		Requests:        myReqs,
 		ActiveUsers:     activeUsers,
@@ -415,10 +485,18 @@ func buildMemberCaller(
 
 	clients := make([]portalapi.Client, 0, len(meSnap.Clients))
 	for _, cl := range meSnap.Clients {
-		clients = append(clients, portalapi.Client{
+		entry := portalapi.Client{
 			Id:          cl.ID,
 			AutoReserve: cl.AutoReserve,
-		})
+		}
+		if cl.Key != nil {
+			entry.Key = &portalapi.APIKeyMetadata{
+				Name:      cl.Key.Name,
+				Prefix:    cl.Key.Prefix,
+				CreatedAt: cl.Key.CreatedAt,
+			}
+		}
+		clients = append(clients, entry)
 	}
 
 	var pause *portalapi.Pause

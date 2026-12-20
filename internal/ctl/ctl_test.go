@@ -1,0 +1,227 @@
+package ctl_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/utkuozdemir/kapi/internal/activity"
+	"github.com/utkuozdemir/kapi/internal/admin"
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/ctl"
+	"github.com/utkuozdemir/kapi/internal/policy"
+)
+
+type fakeRefresher struct {
+	engine *policy.Engine
+}
+
+func (f fakeRefresher) RefreshModels(_ context.Context) ([]string, error) {
+	models := []string{"org/model-a", "model-b"}
+	f.engine.UpdateDiscoveredModels(models)
+
+	return models, nil
+}
+
+func newTestAdminServer(t *testing.T) (*httptest.Server, *policy.Engine) {
+	t.Helper()
+
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Policy.MaxUserAPIKeys = 5
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{
+		"admin": {Name: "Admin", Role: config.RoleAdmin},
+		"alice": {Name: "Alice", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"admin_cli": {User: "admin", Key: "k-admin", AutoReserve: true},
+		"alice_cli": {User: "alice", Key: "k-alice"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"org/model-a", "model-b"})
+
+	store, err := activity.Open(activity.Options{Path: ":memory:", Capacity: 100})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	store.Record(activity.Record{
+		UserID:   "alice",
+		UserName: "Alice",
+		ClientID: "alice_cli",
+		Model:    "org/model-a",
+		Endpoint: "/v1/chat/completions",
+		Status:   200,
+	})
+
+	srv, err := admin.New(eng, fakeRefresher{engine: eng}, nil, store, nil)
+	require.NoError(t, err)
+	srv.SetMeta(admin.Meta{Version: "test", Config: &cfg})
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	return ts, eng
+}
+
+func runCTL(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := ctl.Run(context.Background(), args, &stdout, &stderr)
+
+	return code, stdout.String(), stderr.String()
+}
+
+func TestCTLCommandsAndExitCodes(t *testing.T) {
+	ts, eng := newTestAdminServer(t)
+	t.Setenv("KAPI_ADMIN_URL", ts.URL)
+
+	// Table status and JSON status.
+	code, out, errOut := runCTL(t, "status")
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, out, "kapi test")
+	require.Contains(t, out, "org/model-a")
+
+	code, out, errOut = runCTL(t, "--json", "status")
+	require.Equal(t, 0, code, errOut)
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+
+	// Config read.
+	code, out, errOut = runCTL(t, "config")
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, out, "admin_cli")
+
+	// Reservation lifecycle.
+	code, out, errOut = runCTL(t, "reservation", "set", "alice", "--duration", "30m", "--reason", "testing")
+	require.Equal(t, 0, code, errOut)
+	require.Empty(t, out)
+	code, _, errOut = runCTL(t, "reservation", "extend", "15m")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "reservation", "note", "updated")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "reservation", "cancel", "--user", "alice")
+	require.Equal(t, 0, code, errOut)
+
+	// Maintenance.
+	code, _, errOut = runCTL(t, "maintenance", "on", "--reason", "upgrade")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "maintenance", "off")
+	require.Equal(t, 0, code, errOut)
+
+	// User controls.
+	code, _, errOut = runCTL(t, "user", "pause", "alice", "--duration", "1h")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "user", "resume", "alice")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "user", "auto-reserve", "admin", "on", "--cooldown", "10m")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "user", "self-reserve", "alice", "on")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "user", "reset-budgets", "alice")
+	require.Equal(t, 0, code, errOut)
+
+	// Policy self-reservation.
+	code, _, errOut = runCTL(t, "policy", "self-reservation", "--max-duration", "2h")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "policy", "self-reservation", "--disable")
+	require.Equal(t, 0, code, errOut)
+
+	// Model ID containing slash works cleanly.
+	code, _, errOut = runCTL(t, "model", "deny", "org/model-a", "--clear-overrides")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "model", "allow", "org/model-a")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "model", "access", "alice", "org/model-a", "deny")
+	require.Equal(t, 0, code, errOut)
+	code, out, errOut = runCTL(t, "model", "refresh")
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, out, "Discovered 2 models")
+
+	// Request abort.
+	code, out, errOut = runCTL(t, "request", "abort")
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, out, "Aborted 0 requests")
+
+	// Activity & usage.
+	code, out, errOut = runCTL(t, "activity", "--limit", "5")
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, out, "org/model-a")
+
+	code, out, errOut = runCTL(t, "activity", "get", "1")
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, out, "alice_cli")
+
+	code, out, errOut = runCTL(t, "usage", "--range", "24h", "--group-by", "client")
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, out, "alice_cli")
+
+	code, out, errOut = runCTL(t, "usage", "--shared")
+	require.Equal(t, 0, code, errOut)
+	require.NotEmpty(t, out)
+
+	// Revoke runtime client key.
+	cl, _, err := eng.CreateUserAPIKey("alice", "laptop")
+	require.NoError(t, err)
+	code, _, errOut = runCTL(t, "client", "revoke", cl.ID)
+	require.Equal(t, 0, code, errOut)
+
+	// API error returns exit 1 and JSON error body with --json.
+	code, _, errOut = runCTL(t, "--json", "client", "revoke", cl.ID)
+	require.Equal(t, 1, code)
+	require.True(t, strings.HasPrefix(strings.TrimSpace(errOut), "{"))
+
+	// Usage error returns exit 2 (including empty --user and --start-at preconditions).
+	code, _, _ = runCTL(t, "reservation", "set", "alice")
+	require.Equal(t, 2, code)
+	code, _, _ = runCTL(t, "reservation", "cancel", "--user", "")
+	require.Equal(t, 2, code)
+	code, _, _ = runCTL(t, "reservation", "note", "hi", "--start-at", "")
+	require.Equal(t, 2, code)
+	code, _, _ = runCTL(t, "usage", "--shared", "--group-by", "user")
+	require.Equal(t, 2, code)
+	code, _, _ = runCTL(t, "unknown-cmd")
+	require.Equal(t, 2, code)
+}
+
+func TestCTLRefusesRedirects(t *testing.T) {
+	targetHit := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHit = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	code, _, _ := runCTL(t, "--admin-url", redirector.URL, "--header", "X-Proxy-Auth: secret", "maintenance", "off")
+	require.Equal(t, 1, code)
+	require.False(t, targetHit)
+}
+
+func TestCTLCustomHeaderAndReverseProxyPrefix(t *testing.T) {
+	var seenAuth, seenPath string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("X-Proxy-Auth")
+		seenPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"1"}`))
+	}))
+	defer ts.Close()
+
+	code, _, errOut := runCTL(t, "--admin-url", ts.URL+"/kapi", "--header", "X-Proxy-Auth: tok", "--json", "status")
+	require.Equal(t, 0, code, errOut)
+	require.Equal(t, "tok", seenAuth)
+	require.Equal(t, "/kapi/api/v1/status", seenPath)
+}

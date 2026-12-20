@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -82,17 +83,18 @@ type UserModelAccessRule struct {
 
 // PersistedState is atomically written to state.yaml.
 type PersistedState struct {
-	Maintenance                  bool                  `yaml:"maintenance,omitempty"`
-	MaintenanceReason            string                `yaml:"maintenance_reason,omitempty"`
-	Reservation                  *Reservation          `yaml:"reservation,omitempty"`
-	UserPauses                   map[string]*UserPause `yaml:"user_pauses,omitempty"`
-	ModelMemberEnabled           map[string]bool       `yaml:"model_member_enabled,omitempty"`
-	UserModelAccess              []UserModelAccessRule `yaml:"user_model_access,omitempty"`
-	UserAutoReserveEnabled       map[string]bool       `yaml:"user_auto_reserve_enabled,omitempty"`
-	UserAutoReserveCooldown      map[string]string     `yaml:"user_auto_reserve_cooldown,omitempty"`
-	MemberReservationMaxDuration string                `yaml:"member_reservation_max_duration,omitempty"`
-	UserSelfReserveEnabled       map[string]bool       `yaml:"user_self_reserve_enabled,omitempty"`
-	BudgetResetAt                map[string]time.Time  `yaml:"budget_reset_at,omitempty"`
+	Maintenance                  bool                     `yaml:"maintenance,omitempty"`
+	MaintenanceReason            string                   `yaml:"maintenance_reason,omitempty"`
+	Reservation                  *Reservation             `yaml:"reservation,omitempty"`
+	UserPauses                   map[string]*UserPause    `yaml:"user_pauses,omitempty"`
+	ModelMemberEnabled           map[string]bool          `yaml:"model_member_enabled,omitempty"`
+	UserModelAccess              []UserModelAccessRule    `yaml:"user_model_access,omitempty"`
+	UserAutoReserveEnabled       map[string]bool          `yaml:"user_auto_reserve_enabled,omitempty"`
+	UserAutoReserveCooldown      map[string]string        `yaml:"user_auto_reserve_cooldown,omitempty"`
+	MemberReservationMaxDuration string                   `yaml:"member_reservation_max_duration,omitempty"`
+	UserSelfReserveEnabled       map[string]bool          `yaml:"user_self_reserve_enabled,omitempty"`
+	BudgetResetAt                map[string]time.Time     `yaml:"budget_reset_at,omitempty"`
+	RuntimeClients               map[string]RuntimeClient `yaml:"runtime_clients,omitempty"`
 }
 
 type autoReserveState struct {
@@ -108,6 +110,7 @@ type activeReq struct {
 	id                uint64
 	userID            string
 	clientID          string
+	metricsClientID   string
 	model             string
 	autoReserve       *autoReserveState
 	startedAt         time.Time
@@ -188,10 +191,11 @@ type ActiveRequestSnapshot struct {
 	StartedAt time.Time
 }
 
-// ClientSummary describes one configured client belonging to a User.
+// ClientSummary describes one configured or runtime-created client belonging to a User.
 type ClientSummary struct {
 	ID          string
 	AutoReserve bool
+	Key         *ClientKeySummary
 }
 
 // UpstreamHealth summarizes the latest upstream /v1/models check.
@@ -336,6 +340,8 @@ type Engine struct {
 	upstreamRuntime map[string]UpstreamRuntime
 	budgetDefs      []budgetDef
 	budgetBuckets   map[string][]budgetBucket
+	startupWarnings []string
+	runtimeKeyIndex atomic.Pointer[map[[32]byte]RuntimeKeyIdentity]
 }
 
 // New creates a policy Engine from cfg, loading existing stateFile if present.
@@ -378,6 +384,7 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 	}
 
 	e.ensureDefaults()
+	e.startupWarnings = e.reconcileRuntimeClients()
 
 	return e, nil
 }
@@ -545,7 +552,7 @@ func (e *Engine) StartupWarnings() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	var warnings []string
+	warnings := slices.Clone(e.startupWarnings)
 	for _, uid := range e.cfg.SortedUserIDs() {
 		raw := strings.TrimSpace(e.state.UserAutoReserveCooldown[uid])
 		if raw == "" || strings.EqualFold(raw, "off") {
@@ -796,8 +803,8 @@ func (e *Engine) AdmitWithOptions(
 		return Decision{HTTPStatus: http.StatusUnauthorized, Reason: "unknown_user", Message: "unknown user"}, nil
 	}
 
-	client, ok := e.cfg.Clients[clientID]
-	if !ok || client.User != userID {
+	clientOwner, clientAutoReserve, metricsClientID, ok := e.clientLocked(clientID)
+	if !ok || clientOwner != userID {
 		return Decision{HTTPStatus: http.StatusUnauthorized, Reason: "unknown_client", Message: "unknown client"}, nil
 	}
 
@@ -902,7 +909,7 @@ func (e *Engine) AdmitWithOptions(
 		holdsManual,
 		userID,
 		user.Role,
-		e.cfg.Clients[clientID].AutoReserve,
+		clientAutoReserve,
 		now,
 	)
 
@@ -912,6 +919,7 @@ func (e *Engine) AdmitWithOptions(
 		id:                reqID,
 		userID:            userID,
 		clientID:          clientID,
+		metricsClientID:   metricsClientID,
 		model:             e.normalizeModelLocked(model),
 		autoReserve:       acquiredAuto,
 		startedAt:         now,
@@ -984,7 +992,7 @@ func (e *Engine) release(reqID uint64) {
 	if elapsed > 0 {
 		key := ActiveKey{
 			User:   e.cfg.Users[req.userID].Name,
-			Client: req.clientID,
+			Client: req.metricsClientID,
 			Model:  req.model,
 		}
 		e.completedSeconds[key] += elapsed
@@ -2271,7 +2279,7 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 
 	for _, req := range e.active {
 		uName := e.cfg.Users[req.userID].Name
-		key := ActiveKey{User: uName, Client: req.clientID, Model: req.model}
+		key := ActiveKey{User: uName, Client: req.metricsClientID, Model: req.model}
 		snap.ActiveRequests[key]++
 
 		if elapsed := now.Sub(req.startedAt).Seconds(); elapsed > 0 {
@@ -2360,6 +2368,17 @@ func (e *Engine) populateUsersLocked(
 		clientsByUser[cl.User] = append(clientsByUser[cl.User], ClientSummary{
 			ID:          cid,
 			AutoReserve: cl.AutoReserve,
+		})
+	}
+	for cid, rc := range e.state.RuntimeClients {
+		clientsByUser[rc.User] = append(clientsByUser[rc.User], ClientSummary{
+			ID:          cid,
+			AutoReserve: false,
+			Key: &ClientKeySummary{
+				Name:      rc.Name,
+				Prefix:    rc.Prefix,
+				CreatedAt: rc.CreatedAt,
+			},
 		})
 	}
 

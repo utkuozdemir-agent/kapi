@@ -2092,3 +2092,63 @@ table.users-table tbody td {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.api-keys-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.api-key-create-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.api-key-name-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.api-key-reveal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--info);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.api-key-reveal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.api-key-reveal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.api-key-secret {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.api-key-reveal-note {
+  font-size: 12px;
+}

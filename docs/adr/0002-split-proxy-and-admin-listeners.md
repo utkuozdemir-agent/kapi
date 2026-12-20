@@ -10,3 +10,7 @@
 ## Addendum (Member self-service portal)
 
 The member self-service portal and its API (`api/portal/openapi.yaml`, mounted under `/api/v1/me/*` and `/api/v1/shared/usage`) are served exclusively on `--trusted-proxy-listen`. Admin endpoints, `/metrics`, and admin SPA routes remain strictly unreachable from proxy listeners, even when the authenticated caller has role `admin`, and `/api/v1/me/*` routes are never mounted on `--admin-listen` or `--proxy-listen`. The admin UI's read-only "View as user" portal preview renders from existing admin endpoints on `--admin-listen` without mounting `/api/v1/me/*`.
+
+## Addendum (Optional MCP endpoint)
+
+When `mcp.mode` is `read_only` or `read_write`, `--admin-listen` mounts a stateless Streamable HTTP MCP endpoint at `/mcp`. It is never mounted on `--proxy-listen` or `--trusted-proxy-listen`, and rejects any request carrying an `Origin` header with `403 Forbidden`. Setting `mcp.mode` to `read_only` limits the exposed MCP tools to read operations, but it does not restrict direct access to the loginless `/api/v1` endpoints on `--admin-listen`. Operators exposing read-only MCP to a remote caller should route only `/mcp` through their reverse proxy and keep direct admin listener access isolated. When proxying `/mcp` to a loopback listener, send a loopback upstream `Host` header so the SDK DNS-rebinding protection allows the request.

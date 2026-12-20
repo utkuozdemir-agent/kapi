@@ -18,6 +18,10 @@ upstream:
 
 policy:
   member_reservation_max_duration: 2h # optional cap for portal self-reservations (0 disables)
+  # max_user_api_keys: 0 # optional per-user cap for portal-minted API keys on --proxy-listen (0 disables)
+
+# mcp:
+#   mode: disabled # disabled, read_only, or read_write (serves /mcp on --admin-listen only)
 
 users:
   alice:

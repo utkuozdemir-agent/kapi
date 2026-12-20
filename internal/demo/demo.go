@@ -227,6 +227,8 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 	}
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
 	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
+	cfg.Policy.MaxUserAPIKeys = 5
+	cfg.MCP.Mode = config.MCPModeReadWrite
 	cfg.Policy.Budgets = map[string]config.BudgetConfig{
 		"session": {
 			Window:        5 * time.Hour,

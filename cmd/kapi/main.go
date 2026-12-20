@@ -20,6 +20,7 @@ import (
 	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
 	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/ctl"
 	"github.com/utkuozdemir/kapi/internal/demo"
 	"github.com/utkuozdemir/kapi/internal/metrics"
 	"github.com/utkuozdemir/kapi/internal/policy"
@@ -42,6 +43,9 @@ func main() {
 		fmt.Println(buildVersion()) //nolint:forbidigo // version subcommand prints to stdout.
 
 		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "ctl" {
+		os.Exit(ctl.Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
 	}
 
 	if err := run(); err != nil {
@@ -193,6 +197,9 @@ func run() error {
 		Models:           cfg.Models,
 		Config:           &cfg,
 	})
+	if err = adminSrv.SetMCPMode(cfg.MCP.Mode); err != nil {
+		return err
+	}
 	proxySrv.SetPortalHandler(func(w http.ResponseWriter, r *http.Request, id proxy.TrustedIdentity) {
 		adminSrv.ServePortal(w, r, admin.PortalCaller{
 			UserID:   id.UserID,

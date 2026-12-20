@@ -124,7 +124,7 @@ function PortalApp() {
         <LazyUsageView portalStatus={status} search={route.search} onNavigate={navigate} />
       )}
       {route.path === '/connect' && (
-        <ConnectView status={status} onNotify={notify} />
+        <ConnectView status={status} onRefresh={refresh} onNotify={notify} />
       )}
 
       <footer class="footer">kapi {status.version}</footer>

@@ -89,6 +89,10 @@ export function getConfig(signal?: AbortSignal): Promise<ConfigSummary> {
   return apiRequest<ConfigSummary>('GET', '/config', undefined, signal)
 }
 
+export function revokeClientKey(id: string): Promise<void> {
+  return apiRequest<void>('DELETE', `/clients/${encodeURIComponent(id)}`)
+}
+
 export interface ActivityQuery {
   user?: string
   client?: string

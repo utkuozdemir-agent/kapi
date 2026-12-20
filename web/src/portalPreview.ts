@@ -182,6 +182,8 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
     concurrency: status.concurrency,
     reservation,
     self_reservation: buildSelfReservation(status, userId, user.access, user.self_reserve),
+    max_api_keys: 0,
+    proxy_url: status.ui?.proxy_url,
     models,
     requests,
     active_users: activeUsers,

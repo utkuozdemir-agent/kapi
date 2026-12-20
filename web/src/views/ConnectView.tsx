@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 
 import type { Status } from '../api'
+import { APIKeysPanel } from '../components/APIKeysPanel'
 import { KindPill } from '../components/KindPill'
 import {
   buildClaudeCodeSettings,
@@ -25,6 +26,7 @@ interface ConnectViewProps {
   status?: MemberStatus
   adminStatus?: Status
   previewMode?: boolean
+  onRefresh?: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
 }
 
@@ -170,16 +172,24 @@ function capabilityLabels(m: ConnectModel): string[] {
   return labels
 }
 
-export function ConnectView({ status, adminStatus, previewMode, onNotify }: ConnectViewProps) {
+export function ConnectView({ status, adminStatus, previewMode, onRefresh, onNotify }: ConnectViewProps) {
   const [client, setClient] = useState<ClientTab>('opencode')
   const [openCodeMode, setOpenCodeMode] = useState<'merge' | 'full'>('merge')
   const [claudeMode, setClaudeMode] = useState<'shell' | 'settings'>('shell')
+  const [portalAuthTab, setPortalAuthTab] = useState<'trusted' | 'api_key'>('trusted')
   const [selectedOpenCodeIds, setSelectedOpenCodeIds] = useState<string[] | null>(null)
   const [selectedChatModel, setSelectedChatModel] = useState<string>('')
   const [selectedAnyModel, setSelectedAnyModel] = useState<string>('')
 
   const isAdminAPIKeyMode = Boolean(adminStatus) && !previewMode
   const adminProxyURL = adminStatus?.ui?.proxy_url?.trim().replace(/\/+$/, '') || ''
+  const portalProxyURL = status?.proxy_url?.trim().replace(/\/+$/, '') || ''
+  const hasPortalKeys =
+    Boolean(status) &&
+    !isAdminAPIKeyMode &&
+    (status!.max_api_keys > 0 || status!.me.clients.some((c) => Boolean(c.key)))
+  const showPortalAuthToggle = hasPortalKeys && Boolean(portalProxyURL)
+  const useAPIKeySnippets = isAdminAPIKeyMode || (showPortalAuthToggle && portalAuthTab === 'api_key')
   const missingAdminProxyURL = isAdminAPIKeyMode && !adminProxyURL
   const actionsDisabled = Boolean(previewMode) || missingAdminProxyURL
   const disabledTitle = previewMode
@@ -190,9 +200,12 @@ export function ConnectView({ status, adminStatus, previewMode, onNotify }: Conn
     if (isAdminAPIKeyMode) {
       return makeConnectTarget(adminProxyURL || 'https://<your-proxy-host>/v1', 'api_key')
     }
+    if (showPortalAuthToggle && portalAuthTab === 'api_key') {
+      return makeConnectTarget(portalProxyURL, 'api_key')
+    }
     const origin = portalOrigin(previewMode) ?? PREVIEW_PORTAL_ORIGIN
     return makeConnectTarget(`${origin}/v1`, 'trusted')
-  }, [isAdminAPIKeyMode, adminProxyURL, previewMode])
+  }, [isAdminAPIKeyMode, adminProxyURL, showPortalAuthToggle, portalAuthTab, portalProxyURL, previewMode])
 
   const allModels: ConnectModel[] = useMemo(
     () => (adminStatus ? adminStatus.models : status?.models ?? []),
@@ -295,12 +308,40 @@ export function ConnectView({ status, adminStatus, previewMode, onNotify }: Conn
         </div>
       )}
 
+      {status && !isAdminAPIKeyMode && (
+        <APIKeysPanel
+          status={status}
+          previewMode={previewMode}
+          onRefresh={onRefresh}
+          onNotify={onNotify}
+        />
+      )}
+
       <section class="panel">
         <div class="panel-head">
           <h2 class="panel-title">Connect a client</h2>
-          <span class="muted">
-            {isAdminAPIKeyMode ? 'API-key listener' : 'Authenticated through the proxy'}
-          </span>
+          {showPortalAuthToggle ? (
+            <div class="seg" role="group" aria-label="Authentication mode">
+              <button
+                type="button"
+                aria-pressed={portalAuthTab === 'trusted'}
+                onClick={() => setPortalAuthTab('trusted')}
+              >
+                Trusted access
+              </button>
+              <button
+                type="button"
+                aria-pressed={portalAuthTab === 'api_key'}
+                onClick={() => setPortalAuthTab('api_key')}
+              >
+                API key
+              </button>
+            </div>
+          ) : (
+            <span class="muted">
+              {useAPIKeySnippets ? 'API-key listener' : 'Authenticated through the proxy'}
+            </span>
+          )}
         </div>
         <div class="connect-body">
           {isAdminAPIKeyMode ? (
@@ -308,6 +349,11 @@ export function ConnectView({ status, adminStatus, previewMode, onNotify }: Conn
               These configs target your API-key listener (<span class="mono">{target.baseURL}</span>
               ). Replace <span class="mono">YOUR_API_KEY</span> with a client key from{' '}
               <span class="mono">config.yaml</span>.
+            </p>
+          ) : useAPIKeySnippets ? (
+            <p class="connect-lead">
+              These configs target the API-key listener (<span class="mono">{target.baseURL}</span>
+              ). Replace <span class="mono">YOUR_API_KEY</span> with a personal key created above.
             </p>
           ) : (
             <>

@@ -8,6 +8,10 @@
 - **Mixing API-key and identity-header precedence on the trusted listener:** Rejected because placeholder API keys sent by OpenAI SDKs, cross-user key mismatches, and partial revocations create complex precedence rules. Keeping the trusted listener strictly header-only eliminates precedence logic while letting existing clients continue sending whatever key header their SDK requires.
 - **Embedding `tsnet` directly in `kapi`:** Rejected because it ties `kapi` to Tailscale, enlarges the binary and state surface, and prevents sharing a single Tailscale gateway node across multiple services.
 
+## Addendum (Self-service API keys)
+
+Authenticated portal **Users** may create personal inference API keys via `POST /api/v1/me/keys` when `policy.max_user_api_keys > 0` (default `0`, disabled), and may revoke their own keys via `DELETE /api/v1/me/keys/{id}` at any time. Portal-minted keys authenticate strictly on `--proxy-listen` and are ignored on `--trusted-proxy-listen`. Setting `policy.max_user_api_keys` back to `0` blocks new key creation while keeping existing keys visible, usable, and revocable until explicitly revoked. To bound Prometheus cardinality across key rotations, all portal-created runtime Clients report under the single Prometheus `client` label `_portal`, while SQLite activity records retain the real client ID.
+
 ## Consequences
 
 - Callers that need keyless reverse-proxy auth connect to the trusted listener, isolated by a `NetworkPolicy` in Kubernetes or `127.0.0.1` binding on a single host.

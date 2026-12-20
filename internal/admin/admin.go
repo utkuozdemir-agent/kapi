@@ -21,6 +21,7 @@ import (
 
 	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/mcpserver"
 	"github.com/utkuozdemir/kapi/internal/policy"
 	"github.com/utkuozdemir/kapi/web"
 )
@@ -57,6 +58,7 @@ type Server struct {
 	logger      *slog.Logger
 	uiFS        fs.FS
 	api         http.Handler
+	mcp         http.Handler
 	portalAPI   http.Handler
 	portalMux   http.Handler
 	meta        Meta
@@ -67,6 +69,17 @@ type Server struct {
 // SetMeta configures optional display metadata (version, links) for the Control API.
 func (s *Server) SetMeta(m Meta) {
 	s.meta = m
+}
+
+// SetMCPMode configures the optional stateless Streamable HTTP /mcp endpoint on --admin-listen.
+func (s *Server) SetMCPMode(mode string) error {
+	h, err := mcpserver.NewHandler(s.api, s.meta.Version, mode)
+	if err != nil {
+		return err
+	}
+	s.mcp = h
+
+	return nil
 }
 
 // SetUIFS overrides the embedded UI filesystem. Intended for tests.
@@ -146,6 +159,9 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	mux.Handle(apiPrefix+"/", s.api)
+	if s.mcp != nil {
+		mux.Handle("/mcp", s.mcp)
+	}
 	mux.Handle("GET /static/", http.FileServerFS(assets))
 	mux.HandleFunc("GET /apple-touch-icon.png", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "static/apple-touch-icon.png")

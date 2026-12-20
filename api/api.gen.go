@@ -12,7 +12,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/oapi-codegen/runtime"
 )
@@ -278,6 +282,13 @@ func (e ListActivityParamsSort) Valid() bool {
 	}
 }
 
+// APIKeyMetadata defines model for APIKeyMetadata.
+type APIKeyMetadata struct {
+	CreatedAt time.Time `json:"created_at"`
+	Name      string    `json:"name"`
+	Prefix    string    `json:"prefix"`
+}
+
 // AbortRequestsResponse defines model for AbortRequestsResponse.
 type AbortRequestsResponse struct {
 	Aborted int `json:"aborted"`
@@ -348,8 +359,9 @@ type AutoReserveRequest struct {
 // Client defines model for Client.
 type Client struct {
 	// AutoReserve Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
-	AutoReserve bool   `json:"auto_reserve"`
-	Id          string `json:"id"`
+	AutoReserve bool            `json:"auto_reserve"`
+	Id          string          `json:"id"`
+	Key         *APIKeyMetadata `json:"key,omitempty"`
 }
 
 // Concurrency defines model for Concurrency.
@@ -1039,6 +1051,4986 @@ type PauseUserJSONRequestBody = PauseRequest
 // SetUserSelfReserveJSONRequestBody defines body for SetUserSelfReserve for application/json ContentType.
 type SetUserSelfReserveJSONRequestBody = UserSelfReserveRequest
 
+// RequestEditorFn is the function signature for the RequestEditor callback function
+type RequestEditorFn func(ctx context.Context, req *http.Request) error
+
+// Doer performs HTTP requests.
+//
+// The standard http.Client implements this interface.
+type HttpRequestDoer interface {
+	Do(req *http.Request) (*http.Response, error)
+}
+
+// ControlClient which conforms to the OpenAPI3 specification for this service.
+type ControlClient struct {
+	// The endpoint of the server conforming to this interface, with scheme,
+	// https://api.deepmap.com for example. This can contain a path relative
+	// to the server, such as https://api.deepmap.com/dev-test, and all the
+	// paths in the swagger spec will be appended to the server.
+	Server string
+
+	// Doer for performing requests, typically a *http.Client with any
+	// customized settings, such as certificate chains.
+	Client HttpRequestDoer
+
+	// A list of callbacks for modifying requests which are generated before sending over
+	// the network.
+	RequestEditors []RequestEditorFn
+}
+
+// ClientOption allows setting custom parameters during construction
+type ClientOption func(*ControlClient) error
+
+// Creates a new ControlClient, with reasonable defaults
+func NewClient(server string, opts ...ClientOption) (*ControlClient, error) {
+	// create a client with sane default values
+	client := ControlClient{
+		Server: server,
+	}
+	// mutate client and add all optional params
+	for _, o := range opts {
+		if err := o(&client); err != nil {
+			return nil, err
+		}
+	}
+	// ensure the server URL always has a trailing slash
+	if !strings.HasSuffix(client.Server, "/") {
+		client.Server += "/"
+	}
+	// create httpClient, if not already present
+	if client.Client == nil {
+		client.Client = &http.Client{}
+	}
+	return &client, nil
+}
+
+// WithHTTPClient allows overriding the default Doer, which is
+// automatically created using http.Client. This is useful for tests.
+func WithHTTPClient(doer HttpRequestDoer) ClientOption {
+	return func(c *ControlClient) error {
+		c.Client = doer
+		return nil
+	}
+}
+
+// WithRequestEditorFn allows setting up a callback function, which will be
+// called right before sending the request. This can be used to mutate the request.
+func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
+	return func(c *ControlClient) error {
+		c.RequestEditors = append(c.RequestEditors, fn)
+		return nil
+	}
+}
+
+// The interface specification for the client above.
+type ClientInterface interface {
+
+	// ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
+	//
+	// Corresponds with GET /activity (the `ListActivity` operationId).
+	ListActivity(ctx context.Context, params *ListActivityParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetActivity Return one retained request record by ID.
+	//
+	// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
+	GetActivity(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
+	//
+	// Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
+	RevokeClientKey(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetConfig Return the effective configuration with secrets redacted.
+	//
+	// Corresponds with GET /config (the `GetConfig` operationId).
+	GetConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DisableMaintenance End maintenance drain mode.
+	//
+	// Corresponds with DELETE /maintenance (the `DisableMaintenance` operationId).
+	DisableMaintenance(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// EnableMaintenanceWithBody Enable maintenance drain mode.
+	//
+	// New inference requests are rejected with 503 while in-flight requests finish.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /maintenance (the `EnableMaintenance` operationId).
+	EnableMaintenanceWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// EnableMaintenance Enable maintenance drain mode.
+	//
+	// New inference requests are rejected with 503 while in-flight requests finish.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /maintenance (the `EnableMaintenance` operationId).
+	EnableMaintenance(ctx context.Context, body EnableMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PruneModel Remove a stale model from the stored state.
+	//
+	// Only stale models (stored, but no longer returned by the upstream) can be pruned.
+	//
+	// Corresponds with DELETE /models (the `PruneModel` operationId).
+	PruneModel(ctx context.Context, params *PruneModelParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetModelAccessWithBody Set member access for one model or for every discovered model.
+	//
+	// Exactly one of `model` or `all` must be set.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /models (the `SetModelAccess` operationId).
+	SetModelAccessWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetModelAccess Set member access for one model or for every discovered model.
+	//
+	// Exactly one of `model` or `all` must be set.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /models (the `SetModelAccess` operationId).
+	SetModelAccess(ctx context.Context, body SetModelAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserModelAccessWithBody Set per-user per-model access overrides (inherit, allow, or deny).
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /models/access (the `SetUserModelAccess` operationId).
+	SetUserModelAccessWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserModelAccess Set per-user per-model access overrides (inherit, allow, or deny).
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /models/access (the `SetUserModelAccess` operationId).
+	SetUserModelAccess(ctx context.Context, body SetUserModelAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RefreshModels Query the upstream for its current model list.
+	//
+	// Corresponds with POST /models/refresh (the `RefreshModels` operationId).
+	RefreshModels(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetOpenAPISpec This OpenAPI document.
+	//
+	// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
+	GetOpenAPISpec(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetSelfReservationPolicyWithBody Set or disable the global maximum duration for portal self-reservations.
+	//
+	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+	// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+	// every user without canceling an already-active reservation.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
+	SetSelfReservationPolicyWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
+	//
+	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+	// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+	// every user without canceling an already-active reservation.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
+	SetSelfReservationPolicy(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AbortRequests Cancel in-flight requests.
+	//
+	// During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
+	// if any, keep running.
+	//
+	// Corresponds with DELETE /requests (the `AbortRequests` operationId).
+	AbortRequests(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CancelRequest Cancel one in-flight request.
+	//
+	// Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
+	CancelRequest(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CancelReservation Cancel the active manual reservation or Auto-Reserve.
+	//
+	// Corresponds with DELETE /reservation (the `CancelReservation` operationId).
+	CancelReservation(ctx context.Context, params *CancelReservationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateReservationWithBody Extend the active manual reservation or change its note.
+	//
+	// Exactly one of `extend_by` or `reason` must be set.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
+	UpdateReservationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateReservation Extend the active manual reservation or change its note.
+	//
+	// Exactly one of `extend_by` or `reason` must be set.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
+	UpdateReservation(ctx context.Context, body UpdateReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetReservationWithBody Reserve the upstream exclusively for one user.
+	//
+	// Replaces any active manual reservation or Auto-Reserve.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /reservation (the `SetReservation` operationId).
+	SetReservationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetReservation Reserve the upstream exclusively for one user.
+	//
+	// Replaces any active manual reservation or Auto-Reserve.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /reservation (the `SetReservation` operationId).
+	SetReservation(ctx context.Context, body SetReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
+	//
+	// Omits client names, per-request timestamps, pause states and reasons, other users' denials,
+	// and reference costs. When `user` is supplied and matches a configured user, `self` carries
+	// that user's own cache hit rate and denial breakdown, and aggregate totals, leaderboard,
+	// models, kinds, and timeseries are scoped to models accessible to that user.
+	//
+	// Corresponds with GET /shared/usage (the `GetSharedUsage` operationId).
+	GetSharedUsage(ctx context.Context, params *GetSharedUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetStatus The current operational state, taken from one consistent snapshot.
+	//
+	// Corresponds with GET /status (the `GetStatus` operationId).
+	GetStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetUsage Return aggregated usage, speed, latency, and denial analytics for a time window.
+	//
+	// Corresponds with GET /usage (the `GetUsage` operationId).
+	GetUsage(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserAutoReserveWithBody Turn a user's Auto-Reserve on or off, or set its cooldown.
+	//
+	// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+	// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+	// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+	// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
+	SetUserAutoReserveWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
+	//
+	// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+	// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+	// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+	// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
+	SetUserAutoReserve(ctx context.Context, user UserID, body SetUserAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ResetUserBudgets Reset all rolling usage budgets for one user.
+	//
+	// Stores a reset watermark for the user in state.yaml and clears their in-memory rolling budget
+	// buckets immediately without modifying retained request history.
+	//
+	// Corresponds with POST /users/{user}/budgets/reset (the `ResetUserBudgets` operationId).
+	ResetUserBudgets(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ResumeUser End a user's pause.
+	//
+	// Corresponds with DELETE /users/{user}/pause (the `ResumeUser` operationId).
+	ResumeUser(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PauseUserWithBody Pause a user's inference.
+	//
+	// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
+	PauseUserWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PauseUser Pause a user's inference.
+	//
+	// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
+	PauseUser(ctx context.Context, user UserID, body PauseUserJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserSelfReserveWithBody Allow or disallow portal self-reservations for one user.
+	//
+	// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+	// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+	// self-reservations without canceling an already-active reservation.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
+	SetUserSelfReserveWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
+	//
+	// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+	// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+	// self-reservations without canceling an already-active reservation.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
+	SetUserSelfReserve(ctx context.Context, user UserID, body SetUserSelfReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+}
+
+// ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
+//
+// Corresponds with GET /activity (the `ListActivity` operationId).
+func (c *ControlClient) ListActivity(ctx context.Context, params *ListActivityParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListActivityRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetActivity Return one retained request record by ID.
+//
+// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
+func (c *ControlClient) GetActivity(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetActivityRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
+//
+// Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
+func (c *ControlClient) RevokeClientKey(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeClientKeyRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetConfig Return the effective configuration with secrets redacted.
+//
+// Corresponds with GET /config (the `GetConfig` operationId).
+func (c *ControlClient) GetConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetConfigRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DisableMaintenance End maintenance drain mode.
+//
+// Corresponds with DELETE /maintenance (the `DisableMaintenance` operationId).
+func (c *ControlClient) DisableMaintenance(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDisableMaintenanceRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// EnableMaintenanceWithBody Enable maintenance drain mode.
+//
+// New inference requests are rejected with 503 while in-flight requests finish.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /maintenance (the `EnableMaintenance` operationId).
+func (c *ControlClient) EnableMaintenanceWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewEnableMaintenanceRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// EnableMaintenance Enable maintenance drain mode.
+//
+// New inference requests are rejected with 503 while in-flight requests finish.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /maintenance (the `EnableMaintenance` operationId).
+func (c *ControlClient) EnableMaintenance(ctx context.Context, body EnableMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewEnableMaintenanceRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PruneModel Remove a stale model from the stored state.
+//
+// Only stale models (stored, but no longer returned by the upstream) can be pruned.
+//
+// Corresponds with DELETE /models (the `PruneModel` operationId).
+func (c *ControlClient) PruneModel(ctx context.Context, params *PruneModelParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPruneModelRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetModelAccessWithBody Set member access for one model or for every discovered model.
+//
+// Exactly one of `model` or `all` must be set.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /models (the `SetModelAccess` operationId).
+func (c *ControlClient) SetModelAccessWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetModelAccessRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetModelAccess Set member access for one model or for every discovered model.
+//
+// Exactly one of `model` or `all` must be set.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /models (the `SetModelAccess` operationId).
+func (c *ControlClient) SetModelAccess(ctx context.Context, body SetModelAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetModelAccessRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserModelAccessWithBody Set per-user per-model access overrides (inherit, allow, or deny).
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /models/access (the `SetUserModelAccess` operationId).
+func (c *ControlClient) SetUserModelAccessWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserModelAccessRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserModelAccess Set per-user per-model access overrides (inherit, allow, or deny).
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /models/access (the `SetUserModelAccess` operationId).
+func (c *ControlClient) SetUserModelAccess(ctx context.Context, body SetUserModelAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserModelAccessRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RefreshModels Query the upstream for its current model list.
+//
+// Corresponds with POST /models/refresh (the `RefreshModels` operationId).
+func (c *ControlClient) RefreshModels(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRefreshModelsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetOpenAPISpec This OpenAPI document.
+//
+// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
+func (c *ControlClient) GetOpenAPISpec(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetOpenAPISpecRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetSelfReservationPolicyWithBody Set or disable the global maximum duration for portal self-reservations.
+//
+// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+// every user without canceling an already-active reservation.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
+func (c *ControlClient) SetSelfReservationPolicyWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetSelfReservationPolicyRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
+//
+// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+// every user without canceling an already-active reservation.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
+func (c *ControlClient) SetSelfReservationPolicy(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetSelfReservationPolicyRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AbortRequests Cancel in-flight requests.
+//
+// During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
+// if any, keep running.
+//
+// Corresponds with DELETE /requests (the `AbortRequests` operationId).
+func (c *ControlClient) AbortRequests(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAbortRequestsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CancelRequest Cancel one in-flight request.
+//
+// Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
+func (c *ControlClient) CancelRequest(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelRequestRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CancelReservation Cancel the active manual reservation or Auto-Reserve.
+//
+// Corresponds with DELETE /reservation (the `CancelReservation` operationId).
+func (c *ControlClient) CancelReservation(ctx context.Context, params *CancelReservationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelReservationRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateReservationWithBody Extend the active manual reservation or change its note.
+//
+// Exactly one of `extend_by` or `reason` must be set.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
+func (c *ControlClient) UpdateReservationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateReservationRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateReservation Extend the active manual reservation or change its note.
+//
+// Exactly one of `extend_by` or `reason` must be set.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
+func (c *ControlClient) UpdateReservation(ctx context.Context, body UpdateReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateReservationRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetReservationWithBody Reserve the upstream exclusively for one user.
+//
+// Replaces any active manual reservation or Auto-Reserve.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /reservation (the `SetReservation` operationId).
+func (c *ControlClient) SetReservationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetReservationRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetReservation Reserve the upstream exclusively for one user.
+//
+// Replaces any active manual reservation or Auto-Reserve.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /reservation (the `SetReservation` operationId).
+func (c *ControlClient) SetReservation(ctx context.Context, body SetReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetReservationRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
+//
+// Omits client names, per-request timestamps, pause states and reasons, other users' denials,
+// and reference costs. When `user` is supplied and matches a configured user, `self` carries
+// that user's own cache hit rate and denial breakdown, and aggregate totals, leaderboard,
+// models, kinds, and timeseries are scoped to models accessible to that user.
+//
+// Corresponds with GET /shared/usage (the `GetSharedUsage` operationId).
+func (c *ControlClient) GetSharedUsage(ctx context.Context, params *GetSharedUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSharedUsageRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetStatus The current operational state, taken from one consistent snapshot.
+//
+// Corresponds with GET /status (the `GetStatus` operationId).
+func (c *ControlClient) GetStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetStatusRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetUsage Return aggregated usage, speed, latency, and denial analytics for a time window.
+//
+// Corresponds with GET /usage (the `GetUsage` operationId).
+func (c *ControlClient) GetUsage(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetUsageRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserAutoReserveWithBody Turn a user's Auto-Reserve on or off, or set its cooldown.
+//
+// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
+func (c *ControlClient) SetUserAutoReserveWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserAutoReserveRequestWithBody(c.Server, user, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
+//
+// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
+func (c *ControlClient) SetUserAutoReserve(ctx context.Context, user UserID, body SetUserAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserAutoReserveRequest(c.Server, user, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ResetUserBudgets Reset all rolling usage budgets for one user.
+//
+// Stores a reset watermark for the user in state.yaml and clears their in-memory rolling budget
+// buckets immediately without modifying retained request history.
+//
+// Corresponds with POST /users/{user}/budgets/reset (the `ResetUserBudgets` operationId).
+func (c *ControlClient) ResetUserBudgets(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResetUserBudgetsRequest(c.Server, user)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ResumeUser End a user's pause.
+//
+// Corresponds with DELETE /users/{user}/pause (the `ResumeUser` operationId).
+func (c *ControlClient) ResumeUser(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResumeUserRequest(c.Server, user)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PauseUserWithBody Pause a user's inference.
+//
+// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
+func (c *ControlClient) PauseUserWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPauseUserRequestWithBody(c.Server, user, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PauseUser Pause a user's inference.
+//
+// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
+func (c *ControlClient) PauseUser(ctx context.Context, user UserID, body PauseUserJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPauseUserRequest(c.Server, user, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserSelfReserveWithBody Allow or disallow portal self-reservations for one user.
+//
+// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+// self-reservations without canceling an already-active reservation.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
+func (c *ControlClient) SetUserSelfReserveWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserSelfReserveRequestWithBody(c.Server, user, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
+//
+// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+// self-reservations without canceling an already-active reservation.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
+func (c *ControlClient) SetUserSelfReserve(ctx context.Context, user UserID, body SetUserSelfReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserSelfReserveRequest(c.Server, user, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// NewListActivityRequest constructs an http.Request for the ListActivity method
+func NewListActivityRequest(server string, params *ListActivityParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/activity"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.User != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user", *params.User, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Client != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "client", *params.Client, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Model != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "model", *params.Model, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Kind != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "kind", *params.Kind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Endpoint != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "endpoint", *params.Endpoint, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Result != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "result", *params.Result, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Reason != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "reason", *params.Reason, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Since != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "since", *params.Since, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Until != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "until", *params.Until, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Sort != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "sort", *params.Sort, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Before != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "before", *params.Before, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.After != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "after", *params.After, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetActivityRequest constructs an http.Request for the GetActivity method
+func NewGetActivityRequest(server string, id int64) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/activity/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRevokeClientKeyRequest constructs an http.Request for the RevokeClientKey method
+func NewRevokeClientKeyRequest(server string, id ID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/clients/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetConfigRequest constructs an http.Request for the GetConfig method
+func NewGetConfigRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/config"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewDisableMaintenanceRequest constructs an http.Request for the DisableMaintenance method
+func NewDisableMaintenanceRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/maintenance"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewEnableMaintenanceRequest calls the generic EnableMaintenance builder with application/json body
+func NewEnableMaintenanceRequest(server string, body EnableMaintenanceJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewEnableMaintenanceRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewEnableMaintenanceRequestWithBody constructs an http.Request for the EnableMaintenance method, with any body, and a specified content type
+func NewEnableMaintenanceRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/maintenance"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewPruneModelRequest constructs an http.Request for the PruneModel method
+func NewPruneModelRequest(server string, params *PruneModelParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/models"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "model", params.Model, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetModelAccessRequest calls the generic SetModelAccess builder with application/json body
+func NewSetModelAccessRequest(server string, body SetModelAccessJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetModelAccessRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewSetModelAccessRequestWithBody constructs an http.Request for the SetModelAccess method, with any body, and a specified content type
+func NewSetModelAccessRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/models"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewSetUserModelAccessRequest calls the generic SetUserModelAccess builder with application/json body
+func NewSetUserModelAccessRequest(server string, body SetUserModelAccessJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetUserModelAccessRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewSetUserModelAccessRequestWithBody constructs an http.Request for the SetUserModelAccess method, with any body, and a specified content type
+func NewSetUserModelAccessRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/models/access"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewRefreshModelsRequest constructs an http.Request for the RefreshModels method
+func NewRefreshModelsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/models/refresh"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetOpenAPISpecRequest constructs an http.Request for the GetOpenAPISpec method
+func NewGetOpenAPISpecRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/openapi.yaml"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetSelfReservationPolicyRequest calls the generic SetSelfReservationPolicy builder with application/json body
+func NewSetSelfReservationPolicyRequest(server string, body SetSelfReservationPolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetSelfReservationPolicyRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewSetSelfReservationPolicyRequestWithBody constructs an http.Request for the SetSelfReservationPolicy method, with any body, and a specified content type
+func NewSetSelfReservationPolicyRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/policy/self-reservation"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAbortRequestsRequest constructs an http.Request for the AbortRequests method
+func NewAbortRequestsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/requests"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCancelRequestRequest constructs an http.Request for the CancelRequest method
+func NewCancelRequestRequest(server string, id int64) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/requests/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCancelReservationRequest constructs an http.Request for the CancelReservation method
+func NewCancelReservationRequest(server string, params *CancelReservationParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/reservation"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.User != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user", *params.User, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateReservationRequest calls the generic UpdateReservation builder with application/json body
+func NewUpdateReservationRequest(server string, body UpdateReservationJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateReservationRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewUpdateReservationRequestWithBody constructs an http.Request for the UpdateReservation method, with any body, and a specified content type
+func NewUpdateReservationRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/reservation"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewSetReservationRequest calls the generic SetReservation builder with application/json body
+func NewSetReservationRequest(server string, body SetReservationJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetReservationRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewSetReservationRequestWithBody constructs an http.Request for the SetReservation method, with any body, and a specified content type
+func NewSetReservationRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/reservation"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetSharedUsageRequest constructs an http.Request for the GetSharedUsage method
+func NewGetSharedUsageRequest(server string, params *GetSharedUsageParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/shared/usage"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Range != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "range", *params.Range, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.User != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user", *params.User, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetStatusRequest constructs an http.Request for the GetStatus method
+func NewGetStatusRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/status"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetUsageRequest constructs an http.Request for the GetUsage method
+func NewGetUsageRequest(server string, params *GetUsageParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/usage"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Range != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "range", *params.Range, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.GroupBy != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "group_by", *params.GroupBy, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.User != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user", *params.User, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Client != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "client", *params.Client, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Model != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "model", *params.Model, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Kind != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "kind", *params.Kind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetUserAutoReserveRequest calls the generic SetUserAutoReserve builder with application/json body
+func NewSetUserAutoReserveRequest(server string, user UserID, body SetUserAutoReserveJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetUserAutoReserveRequestWithBody(server, user, "application/json", bodyReader)
+}
+
+// NewSetUserAutoReserveRequestWithBody constructs an http.Request for the SetUserAutoReserve method, with any body, and a specified content type
+func NewSetUserAutoReserveRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/auto-reserve"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewResetUserBudgetsRequest constructs an http.Request for the ResetUserBudgets method
+func NewResetUserBudgetsRequest(server string, user UserID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/budgets/reset"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewResumeUserRequest constructs an http.Request for the ResumeUser method
+func NewResumeUserRequest(server string, user UserID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/pause"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPauseUserRequest calls the generic PauseUser builder with application/json body
+func NewPauseUserRequest(server string, user UserID, body PauseUserJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPauseUserRequestWithBody(server, user, "application/json", bodyReader)
+}
+
+// NewPauseUserRequestWithBody constructs an http.Request for the PauseUser method, with any body, and a specified content type
+func NewPauseUserRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/pause"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewSetUserSelfReserveRequest calls the generic SetUserSelfReserve builder with application/json body
+func NewSetUserSelfReserveRequest(server string, user UserID, body SetUserSelfReserveJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetUserSelfReserveRequestWithBody(server, user, "application/json", bodyReader)
+}
+
+// NewSetUserSelfReserveRequestWithBody constructs an http.Request for the SetUserSelfReserve method, with any body, and a specified content type
+func NewSetUserSelfReserveRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/self-reserve"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+func (c *ControlClient) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
+	for _, r := range c.RequestEditors {
+		if err := r(ctx, req); err != nil {
+			return err
+		}
+	}
+	for _, r := range additionalEditors {
+		if err := r(ctx, req); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ClientWithResponses builds on ClientInterface to offer response payloads
+type ClientWithResponses struct {
+	ClientInterface
+}
+
+// NewClientWithResponses creates a new ClientWithResponses, which wraps
+// Client with return type handling
+func NewClientWithResponses(server string, opts ...ClientOption) (*ClientWithResponses, error) {
+	client, err := NewClient(server, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &ClientWithResponses{client}, nil
+}
+
+// WithBaseURL overrides the baseURL.
+func WithBaseURL(baseURL string) ClientOption {
+	return func(c *ControlClient) error {
+		newBaseURL, err := url.Parse(baseURL)
+		if err != nil {
+			return err
+		}
+		c.Server = newBaseURL.String()
+		return nil
+	}
+}
+
+// ClientWithResponsesInterface is the interface specification for the client with responses above.
+type ClientWithResponsesInterface interface {
+
+	// ListActivityWithResponse Query retained inference request records with filters, sorting, and cursor pagination.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /activity (the `ListActivity` operationId).
+	ListActivityWithResponse(ctx context.Context, params *ListActivityParams, reqEditors ...RequestEditorFn) (*ListActivityHTTPResponse, error)
+
+	// GetActivityWithResponse Return one retained request record by ID.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
+	GetActivityWithResponse(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*GetActivityHTTPResponse, error)
+
+	// RevokeClientKeyWithResponse Revoke a runtime-created API key client belonging to any user.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
+	RevokeClientKeyWithResponse(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*RevokeClientKeyHTTPResponse, error)
+
+	// GetConfigWithResponse Return the effective configuration with secrets redacted.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /config (the `GetConfig` operationId).
+	GetConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetConfigHTTPResponse, error)
+
+	// DisableMaintenanceWithResponse End maintenance drain mode.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /maintenance (the `DisableMaintenance` operationId).
+	DisableMaintenanceWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*DisableMaintenanceHTTPResponse, error)
+
+	// EnableMaintenanceWithBodyWithResponse Enable maintenance drain mode.
+	//
+	// New inference requests are rejected with 503 while in-flight requests finish.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /maintenance (the `EnableMaintenance` operationId).
+	EnableMaintenanceWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*EnableMaintenanceHTTPResponse, error)
+
+	// EnableMaintenanceWithResponse Enable maintenance drain mode.
+	//
+	// New inference requests are rejected with 503 while in-flight requests finish.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /maintenance (the `EnableMaintenance` operationId).
+	EnableMaintenanceWithResponse(ctx context.Context, body EnableMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*EnableMaintenanceHTTPResponse, error)
+
+	// PruneModelWithResponse Remove a stale model from the stored state.
+	//
+	// Only stale models (stored, but no longer returned by the upstream) can be pruned.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /models (the `PruneModel` operationId).
+	PruneModelWithResponse(ctx context.Context, params *PruneModelParams, reqEditors ...RequestEditorFn) (*PruneModelHTTPResponse, error)
+
+	// SetModelAccessWithBodyWithResponse Set member access for one model or for every discovered model.
+	//
+	// Exactly one of `model` or `all` must be set.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /models (the `SetModelAccess` operationId).
+	SetModelAccessWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetModelAccessHTTPResponse, error)
+
+	// SetModelAccessWithResponse Set member access for one model or for every discovered model.
+	//
+	// Exactly one of `model` or `all` must be set.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /models (the `SetModelAccess` operationId).
+	SetModelAccessWithResponse(ctx context.Context, body SetModelAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*SetModelAccessHTTPResponse, error)
+
+	// SetUserModelAccessWithBodyWithResponse Set per-user per-model access overrides (inherit, allow, or deny).
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /models/access (the `SetUserModelAccess` operationId).
+	SetUserModelAccessWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserModelAccessHTTPResponse, error)
+
+	// SetUserModelAccessWithResponse Set per-user per-model access overrides (inherit, allow, or deny).
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /models/access (the `SetUserModelAccess` operationId).
+	SetUserModelAccessWithResponse(ctx context.Context, body SetUserModelAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserModelAccessHTTPResponse, error)
+
+	// RefreshModelsWithResponse Query the upstream for its current model list.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /models/refresh (the `RefreshModels` operationId).
+	RefreshModelsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*RefreshModelsHTTPResponse, error)
+
+	// GetOpenAPISpecWithResponse This OpenAPI document.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
+	GetOpenAPISpecWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOpenAPISpecHTTPResponse, error)
+
+	// SetSelfReservationPolicyWithBodyWithResponse Set or disable the global maximum duration for portal self-reservations.
+	//
+	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+	// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+	// every user without canceling an already-active reservation.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
+	SetSelfReservationPolicyWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error)
+
+	// SetSelfReservationPolicyWithResponse Set or disable the global maximum duration for portal self-reservations.
+	//
+	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+	// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+	// every user without canceling an already-active reservation.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
+	SetSelfReservationPolicyWithResponse(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error)
+
+	// AbortRequestsWithResponse Cancel in-flight requests.
+	//
+	// During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
+	// if any, keep running.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /requests (the `AbortRequests` operationId).
+	AbortRequestsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AbortRequestsHTTPResponse, error)
+
+	// CancelRequestWithResponse Cancel one in-flight request.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
+	CancelRequestWithResponse(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*CancelRequestHTTPResponse, error)
+
+	// CancelReservationWithResponse Cancel the active manual reservation or Auto-Reserve.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /reservation (the `CancelReservation` operationId).
+	CancelReservationWithResponse(ctx context.Context, params *CancelReservationParams, reqEditors ...RequestEditorFn) (*CancelReservationHTTPResponse, error)
+
+	// UpdateReservationWithBodyWithResponse Extend the active manual reservation or change its note.
+	//
+	// Exactly one of `extend_by` or `reason` must be set.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
+	UpdateReservationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateReservationHTTPResponse, error)
+
+	// UpdateReservationWithResponse Extend the active manual reservation or change its note.
+	//
+	// Exactly one of `extend_by` or `reason` must be set.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
+	UpdateReservationWithResponse(ctx context.Context, body UpdateReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateReservationHTTPResponse, error)
+
+	// SetReservationWithBodyWithResponse Reserve the upstream exclusively for one user.
+	//
+	// Replaces any active manual reservation or Auto-Reserve.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /reservation (the `SetReservation` operationId).
+	SetReservationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetReservationHTTPResponse, error)
+
+	// SetReservationWithResponse Reserve the upstream exclusively for one user.
+	//
+	// Replaces any active manual reservation or Auto-Reserve.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /reservation (the `SetReservation` operationId).
+	SetReservationWithResponse(ctx context.Context, body SetReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*SetReservationHTTPResponse, error)
+
+	// GetSharedUsageWithResponse Return server-redacted usage analytics suitable for peer comparisons.
+	//
+	// Omits client names, per-request timestamps, pause states and reasons, other users' denials,
+	// and reference costs. When `user` is supplied and matches a configured user, `self` carries
+	// that user's own cache hit rate and denial breakdown, and aggregate totals, leaderboard,
+	// models, kinds, and timeseries are scoped to models accessible to that user.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /shared/usage (the `GetSharedUsage` operationId).
+	GetSharedUsageWithResponse(ctx context.Context, params *GetSharedUsageParams, reqEditors ...RequestEditorFn) (*GetSharedUsageHTTPResponse, error)
+
+	// GetStatusWithResponse The current operational state, taken from one consistent snapshot.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /status (the `GetStatus` operationId).
+	GetStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetStatusHTTPResponse, error)
+
+	// GetUsageWithResponse Return aggregated usage, speed, latency, and denial analytics for a time window.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /usage (the `GetUsage` operationId).
+	GetUsageWithResponse(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*GetUsageHTTPResponse, error)
+
+	// SetUserAutoReserveWithBodyWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
+	//
+	// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+	// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+	// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+	// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
+	SetUserAutoReserveWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserAutoReserveHTTPResponse, error)
+
+	// SetUserAutoReserveWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
+	//
+	// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+	// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+	// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+	// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
+	SetUserAutoReserveWithResponse(ctx context.Context, user UserID, body SetUserAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserAutoReserveHTTPResponse, error)
+
+	// ResetUserBudgetsWithResponse Reset all rolling usage budgets for one user.
+	//
+	// Stores a reset watermark for the user in state.yaml and clears their in-memory rolling budget
+	// buckets immediately without modifying retained request history.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /users/{user}/budgets/reset (the `ResetUserBudgets` operationId).
+	ResetUserBudgetsWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserBudgetsHTTPResponse, error)
+
+	// ResumeUserWithResponse End a user's pause.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /users/{user}/pause (the `ResumeUser` operationId).
+	ResumeUserWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResumeUserHTTPResponse, error)
+
+	// PauseUserWithBodyWithResponse Pause a user's inference.
+	//
+	// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
+	PauseUserWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PauseUserHTTPResponse, error)
+
+	// PauseUserWithResponse Pause a user's inference.
+	//
+	// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
+	PauseUserWithResponse(ctx context.Context, user UserID, body PauseUserJSONRequestBody, reqEditors ...RequestEditorFn) (*PauseUserHTTPResponse, error)
+
+	// SetUserSelfReserveWithBodyWithResponse Allow or disallow portal self-reservations for one user.
+	//
+	// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+	// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+	// self-reservations without canceling an already-active reservation.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
+	SetUserSelfReserveWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserSelfReserveHTTPResponse, error)
+
+	// SetUserSelfReserveWithResponse Allow or disallow portal self-reservations for one user.
+	//
+	// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+	// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+	// self-reservations without canceling an already-active reservation.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
+	SetUserSelfReserveWithResponse(ctx context.Context, user UserID, body SetUserSelfReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserSelfReserveHTTPResponse, error)
+}
+
+type ListActivityHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ActivityPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListActivityHTTPResponse) GetJSON200() *ActivityPage {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListActivityHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetBody returns the raw response body bytes
+func (r ListActivityHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListActivityHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListActivityHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListActivityHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetActivityHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ActivityEvent
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetActivityHTTPResponse) GetJSON200() *ActivityEvent {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r GetActivityHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetActivityHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r GetActivityHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetActivityHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetActivityHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetActivityHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RevokeClientKeyHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r RevokeClientKeyHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RevokeClientKeyHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r RevokeClientKeyHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RevokeClientKeyHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevokeClientKeyHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RevokeClientKeyHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetConfigHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ConfigSummary
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetConfigHTTPResponse) GetJSON200() *ConfigSummary {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r GetConfigHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetConfigHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetConfigHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetConfigHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DisableMaintenanceHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// GetBody returns the raw response body bytes
+func (r DisableMaintenanceHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DisableMaintenanceHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DisableMaintenanceHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DisableMaintenanceHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type EnableMaintenanceHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r EnableMaintenanceHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetBody returns the raw response body bytes
+func (r EnableMaintenanceHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r EnableMaintenanceHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r EnableMaintenanceHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r EnableMaintenanceHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PruneModelHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r PruneModelHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r PruneModelHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r PruneModelHTTPResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r PruneModelHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PruneModelHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PruneModelHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PruneModelHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetModelAccessHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetModelAccessHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetModelAccessHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetModelAccessHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetModelAccessHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetModelAccessHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetModelAccessHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetUserModelAccessHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetUserModelAccessHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetUserModelAccessHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetUserModelAccessHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetUserModelAccessHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetUserModelAccessHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetUserModelAccessHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RefreshModelsHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RefreshModelsResponse
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *BadGateway
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RefreshModelsHTTPResponse) GetJSON200() *RefreshModelsResponse {
+	return r.JSON200
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r RefreshModelsHTTPResponse) GetJSON502() *BadGateway {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r RefreshModelsHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RefreshModelsHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RefreshModelsHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RefreshModelsHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetOpenAPISpecHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// YAML200 the response for an HTTP 200 `application/yaml` response
+	YAML200 *string
+}
+
+// GetYAML200 returns the response for an HTTP 200 `application/yaml` response
+func (r GetOpenAPISpecHTTPResponse) GetYAML200() *string {
+	return r.YAML200
+}
+
+// GetBody returns the raw response body bytes
+func (r GetOpenAPISpecHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetOpenAPISpecHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetOpenAPISpecHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetOpenAPISpecHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetSelfReservationPolicyHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetSelfReservationPolicyHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetBody returns the raw response body bytes
+func (r SetSelfReservationPolicyHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetSelfReservationPolicyHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetSelfReservationPolicyHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetSelfReservationPolicyHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AbortRequestsHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AbortRequestsResponse
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AbortRequestsHTTPResponse) GetJSON200() *AbortRequestsResponse {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AbortRequestsHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetBody returns the raw response body bytes
+func (r AbortRequestsHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AbortRequestsHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AbortRequestsHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AbortRequestsHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CancelRequestHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r CancelRequestHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r CancelRequestHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r CancelRequestHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CancelRequestHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CancelRequestHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CancelRequestHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CancelReservationHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r CancelReservationHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetBody returns the raw response body bytes
+func (r CancelReservationHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CancelReservationHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CancelReservationHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CancelReservationHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UpdateReservationHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r UpdateReservationHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r UpdateReservationHTTPResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateReservationHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateReservationHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateReservationHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateReservationHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetReservationHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetReservationHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetReservationHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetReservationHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetReservationHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetReservationHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetReservationHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetSharedUsageHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SharedUsageReport
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetSharedUsageHTTPResponse) GetJSON200() *SharedUsageReport {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r GetSharedUsageHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetBody returns the raw response body bytes
+func (r GetSharedUsageHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSharedUsageHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSharedUsageHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetSharedUsageHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetStatusHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Status
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetStatusHTTPResponse) GetJSON200() *Status {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r GetStatusHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetBody returns the raw response body bytes
+func (r GetStatusHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetStatusHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetStatusHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetStatusHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetUsageHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UsageReport
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetUsageHTTPResponse) GetJSON200() *UsageReport {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r GetUsageHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetBody returns the raw response body bytes
+func (r GetUsageHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetUsageHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetUsageHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetUsageHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetUserAutoReserveHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetUserAutoReserveHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetUserAutoReserveHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r SetUserAutoReserveHTTPResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r SetUserAutoReserveHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetUserAutoReserveHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetUserAutoReserveHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetUserAutoReserveHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ResetUserBudgetsHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ResetUserBudgetsHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r ResetUserBudgetsHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ResetUserBudgetsHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ResetUserBudgetsHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ResetUserBudgetsHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ResumeUserHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ResumeUserHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ResumeUserHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r ResumeUserHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ResumeUserHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ResumeUserHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ResumeUserHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PauseUserHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r PauseUserHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r PauseUserHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r PauseUserHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PauseUserHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PauseUserHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PauseUserHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetUserSelfReserveHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetUserSelfReserveHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetUserSelfReserveHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetUserSelfReserveHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetUserSelfReserveHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetUserSelfReserveHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetUserSelfReserveHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListActivityWithResponse Query retained inference request records with filters, sorting, and cursor pagination.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /activity (the `ListActivity` operationId).
+func (c *ClientWithResponses) ListActivityWithResponse(ctx context.Context, params *ListActivityParams, reqEditors ...RequestEditorFn) (*ListActivityHTTPResponse, error) {
+	rsp, err := c.ListActivity(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListActivityHTTPResponse(rsp)
+}
+
+// GetActivityWithResponse Return one retained request record by ID.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
+func (c *ClientWithResponses) GetActivityWithResponse(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*GetActivityHTTPResponse, error) {
+	rsp, err := c.GetActivity(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetActivityHTTPResponse(rsp)
+}
+
+// RevokeClientKeyWithResponse Revoke a runtime-created API key client belonging to any user.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
+func (c *ClientWithResponses) RevokeClientKeyWithResponse(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*RevokeClientKeyHTTPResponse, error) {
+	rsp, err := c.RevokeClientKey(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokeClientKeyHTTPResponse(rsp)
+}
+
+// GetConfigWithResponse Return the effective configuration with secrets redacted.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /config (the `GetConfig` operationId).
+func (c *ClientWithResponses) GetConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetConfigHTTPResponse, error) {
+	rsp, err := c.GetConfig(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetConfigHTTPResponse(rsp)
+}
+
+// DisableMaintenanceWithResponse End maintenance drain mode.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /maintenance (the `DisableMaintenance` operationId).
+func (c *ClientWithResponses) DisableMaintenanceWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*DisableMaintenanceHTTPResponse, error) {
+	rsp, err := c.DisableMaintenance(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDisableMaintenanceHTTPResponse(rsp)
+}
+
+// EnableMaintenanceWithBodyWithResponse Enable maintenance drain mode.
+//
+// New inference requests are rejected with 503 while in-flight requests finish.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /maintenance (the `EnableMaintenance` operationId).
+func (c *ClientWithResponses) EnableMaintenanceWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*EnableMaintenanceHTTPResponse, error) {
+	rsp, err := c.EnableMaintenanceWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseEnableMaintenanceHTTPResponse(rsp)
+}
+
+// EnableMaintenanceWithResponse Enable maintenance drain mode.
+//
+// New inference requests are rejected with 503 while in-flight requests finish.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /maintenance (the `EnableMaintenance` operationId).
+func (c *ClientWithResponses) EnableMaintenanceWithResponse(ctx context.Context, body EnableMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*EnableMaintenanceHTTPResponse, error) {
+	rsp, err := c.EnableMaintenance(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseEnableMaintenanceHTTPResponse(rsp)
+}
+
+// PruneModelWithResponse Remove a stale model from the stored state.
+//
+// Only stale models (stored, but no longer returned by the upstream) can be pruned.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /models (the `PruneModel` operationId).
+func (c *ClientWithResponses) PruneModelWithResponse(ctx context.Context, params *PruneModelParams, reqEditors ...RequestEditorFn) (*PruneModelHTTPResponse, error) {
+	rsp, err := c.PruneModel(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePruneModelHTTPResponse(rsp)
+}
+
+// SetModelAccessWithBodyWithResponse Set member access for one model or for every discovered model.
+//
+// Exactly one of `model` or `all` must be set.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /models (the `SetModelAccess` operationId).
+func (c *ClientWithResponses) SetModelAccessWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetModelAccessHTTPResponse, error) {
+	rsp, err := c.SetModelAccessWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetModelAccessHTTPResponse(rsp)
+}
+
+// SetModelAccessWithResponse Set member access for one model or for every discovered model.
+//
+// Exactly one of `model` or `all` must be set.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /models (the `SetModelAccess` operationId).
+func (c *ClientWithResponses) SetModelAccessWithResponse(ctx context.Context, body SetModelAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*SetModelAccessHTTPResponse, error) {
+	rsp, err := c.SetModelAccess(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetModelAccessHTTPResponse(rsp)
+}
+
+// SetUserModelAccessWithBodyWithResponse Set per-user per-model access overrides (inherit, allow, or deny).
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /models/access (the `SetUserModelAccess` operationId).
+func (c *ClientWithResponses) SetUserModelAccessWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserModelAccessHTTPResponse, error) {
+	rsp, err := c.SetUserModelAccessWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetUserModelAccessHTTPResponse(rsp)
+}
+
+// SetUserModelAccessWithResponse Set per-user per-model access overrides (inherit, allow, or deny).
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /models/access (the `SetUserModelAccess` operationId).
+func (c *ClientWithResponses) SetUserModelAccessWithResponse(ctx context.Context, body SetUserModelAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserModelAccessHTTPResponse, error) {
+	rsp, err := c.SetUserModelAccess(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetUserModelAccessHTTPResponse(rsp)
+}
+
+// RefreshModelsWithResponse Query the upstream for its current model list.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /models/refresh (the `RefreshModels` operationId).
+func (c *ClientWithResponses) RefreshModelsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*RefreshModelsHTTPResponse, error) {
+	rsp, err := c.RefreshModels(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRefreshModelsHTTPResponse(rsp)
+}
+
+// GetOpenAPISpecWithResponse This OpenAPI document.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
+func (c *ClientWithResponses) GetOpenAPISpecWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOpenAPISpecHTTPResponse, error) {
+	rsp, err := c.GetOpenAPISpec(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetOpenAPISpecHTTPResponse(rsp)
+}
+
+// SetSelfReservationPolicyWithBodyWithResponse Set or disable the global maximum duration for portal self-reservations.
+//
+// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+// every user without canceling an already-active reservation.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
+func (c *ClientWithResponses) SetSelfReservationPolicyWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error) {
+	rsp, err := c.SetSelfReservationPolicyWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetSelfReservationPolicyHTTPResponse(rsp)
+}
+
+// SetSelfReservationPolicyWithResponse Set or disable the global maximum duration for portal self-reservations.
+//
+// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+// every user without canceling an already-active reservation.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
+func (c *ClientWithResponses) SetSelfReservationPolicyWithResponse(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error) {
+	rsp, err := c.SetSelfReservationPolicy(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetSelfReservationPolicyHTTPResponse(rsp)
+}
+
+// AbortRequestsWithResponse Cancel in-flight requests.
+//
+// During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
+// if any, keep running.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /requests (the `AbortRequests` operationId).
+func (c *ClientWithResponses) AbortRequestsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AbortRequestsHTTPResponse, error) {
+	rsp, err := c.AbortRequests(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAbortRequestsHTTPResponse(rsp)
+}
+
+// CancelRequestWithResponse Cancel one in-flight request.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
+func (c *ClientWithResponses) CancelRequestWithResponse(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*CancelRequestHTTPResponse, error) {
+	rsp, err := c.CancelRequest(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelRequestHTTPResponse(rsp)
+}
+
+// CancelReservationWithResponse Cancel the active manual reservation or Auto-Reserve.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /reservation (the `CancelReservation` operationId).
+func (c *ClientWithResponses) CancelReservationWithResponse(ctx context.Context, params *CancelReservationParams, reqEditors ...RequestEditorFn) (*CancelReservationHTTPResponse, error) {
+	rsp, err := c.CancelReservation(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelReservationHTTPResponse(rsp)
+}
+
+// UpdateReservationWithBodyWithResponse Extend the active manual reservation or change its note.
+//
+// Exactly one of `extend_by` or `reason` must be set.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
+func (c *ClientWithResponses) UpdateReservationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateReservationHTTPResponse, error) {
+	rsp, err := c.UpdateReservationWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateReservationHTTPResponse(rsp)
+}
+
+// UpdateReservationWithResponse Extend the active manual reservation or change its note.
+//
+// Exactly one of `extend_by` or `reason` must be set.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
+func (c *ClientWithResponses) UpdateReservationWithResponse(ctx context.Context, body UpdateReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateReservationHTTPResponse, error) {
+	rsp, err := c.UpdateReservation(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateReservationHTTPResponse(rsp)
+}
+
+// SetReservationWithBodyWithResponse Reserve the upstream exclusively for one user.
+//
+// Replaces any active manual reservation or Auto-Reserve.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /reservation (the `SetReservation` operationId).
+func (c *ClientWithResponses) SetReservationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetReservationHTTPResponse, error) {
+	rsp, err := c.SetReservationWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetReservationHTTPResponse(rsp)
+}
+
+// SetReservationWithResponse Reserve the upstream exclusively for one user.
+//
+// Replaces any active manual reservation or Auto-Reserve.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /reservation (the `SetReservation` operationId).
+func (c *ClientWithResponses) SetReservationWithResponse(ctx context.Context, body SetReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*SetReservationHTTPResponse, error) {
+	rsp, err := c.SetReservation(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetReservationHTTPResponse(rsp)
+}
+
+// GetSharedUsageWithResponse Return server-redacted usage analytics suitable for peer comparisons.
+//
+// Omits client names, per-request timestamps, pause states and reasons, other users' denials,
+// and reference costs. When `user` is supplied and matches a configured user, `self` carries
+// that user's own cache hit rate and denial breakdown, and aggregate totals, leaderboard,
+// models, kinds, and timeseries are scoped to models accessible to that user.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /shared/usage (the `GetSharedUsage` operationId).
+func (c *ClientWithResponses) GetSharedUsageWithResponse(ctx context.Context, params *GetSharedUsageParams, reqEditors ...RequestEditorFn) (*GetSharedUsageHTTPResponse, error) {
+	rsp, err := c.GetSharedUsage(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSharedUsageHTTPResponse(rsp)
+}
+
+// GetStatusWithResponse The current operational state, taken from one consistent snapshot.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /status (the `GetStatus` operationId).
+func (c *ClientWithResponses) GetStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetStatusHTTPResponse, error) {
+	rsp, err := c.GetStatus(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetStatusHTTPResponse(rsp)
+}
+
+// GetUsageWithResponse Return aggregated usage, speed, latency, and denial analytics for a time window.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /usage (the `GetUsage` operationId).
+func (c *ClientWithResponses) GetUsageWithResponse(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*GetUsageHTTPResponse, error) {
+	rsp, err := c.GetUsage(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetUsageHTTPResponse(rsp)
+}
+
+// SetUserAutoReserveWithBodyWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
+//
+// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
+func (c *ClientWithResponses) SetUserAutoReserveWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserAutoReserveHTTPResponse, error) {
+	rsp, err := c.SetUserAutoReserveWithBody(ctx, user, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetUserAutoReserveHTTPResponse(rsp)
+}
+
+// SetUserAutoReserveWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
+//
+// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
+func (c *ClientWithResponses) SetUserAutoReserveWithResponse(ctx context.Context, user UserID, body SetUserAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserAutoReserveHTTPResponse, error) {
+	rsp, err := c.SetUserAutoReserve(ctx, user, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetUserAutoReserveHTTPResponse(rsp)
+}
+
+// ResetUserBudgetsWithResponse Reset all rolling usage budgets for one user.
+//
+// Stores a reset watermark for the user in state.yaml and clears their in-memory rolling budget
+// buckets immediately without modifying retained request history.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /users/{user}/budgets/reset (the `ResetUserBudgets` operationId).
+func (c *ClientWithResponses) ResetUserBudgetsWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserBudgetsHTTPResponse, error) {
+	rsp, err := c.ResetUserBudgets(ctx, user, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseResetUserBudgetsHTTPResponse(rsp)
+}
+
+// ResumeUserWithResponse End a user's pause.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /users/{user}/pause (the `ResumeUser` operationId).
+func (c *ClientWithResponses) ResumeUserWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResumeUserHTTPResponse, error) {
+	rsp, err := c.ResumeUser(ctx, user, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseResumeUserHTTPResponse(rsp)
+}
+
+// PauseUserWithBodyWithResponse Pause a user's inference.
+//
+// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
+func (c *ClientWithResponses) PauseUserWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PauseUserHTTPResponse, error) {
+	rsp, err := c.PauseUserWithBody(ctx, user, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePauseUserHTTPResponse(rsp)
+}
+
+// PauseUserWithResponse Pause a user's inference.
+//
+// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
+func (c *ClientWithResponses) PauseUserWithResponse(ctx context.Context, user UserID, body PauseUserJSONRequestBody, reqEditors ...RequestEditorFn) (*PauseUserHTTPResponse, error) {
+	rsp, err := c.PauseUser(ctx, user, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePauseUserHTTPResponse(rsp)
+}
+
+// SetUserSelfReserveWithBodyWithResponse Allow or disallow portal self-reservations for one user.
+//
+// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+// self-reservations without canceling an already-active reservation.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
+func (c *ClientWithResponses) SetUserSelfReserveWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserSelfReserveHTTPResponse, error) {
+	rsp, err := c.SetUserSelfReserveWithBody(ctx, user, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetUserSelfReserveHTTPResponse(rsp)
+}
+
+// SetUserSelfReserveWithResponse Allow or disallow portal self-reservations for one user.
+//
+// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+// self-reservations without canceling an already-active reservation.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
+func (c *ClientWithResponses) SetUserSelfReserveWithResponse(ctx context.Context, user UserID, body SetUserSelfReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserSelfReserveHTTPResponse, error) {
+	rsp, err := c.SetUserSelfReserve(ctx, user, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetUserSelfReserveHTTPResponse(rsp)
+}
+
+// ParseListActivityHTTPResponse parses an HTTP response from a ListActivityWithResponse call
+func ParseListActivityHTTPResponse(rsp *http.Response) (*ListActivityHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListActivityHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ActivityPage
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetActivityHTTPResponse parses an HTTP response from a GetActivityWithResponse call
+func ParseGetActivityHTTPResponse(rsp *http.Response) (*GetActivityHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetActivityHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ActivityEvent
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRevokeClientKeyHTTPResponse parses an HTTP response from a RevokeClientKeyWithResponse call
+func ParseRevokeClientKeyHTTPResponse(rsp *http.Response) (*RevokeClientKeyHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevokeClientKeyHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetConfigHTTPResponse parses an HTTP response from a GetConfigWithResponse call
+func ParseGetConfigHTTPResponse(rsp *http.Response) (*GetConfigHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetConfigHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ConfigSummary
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDisableMaintenanceHTTPResponse parses an HTTP response from a DisableMaintenanceWithResponse call
+func ParseDisableMaintenanceHTTPResponse(rsp *http.Response) (*DisableMaintenanceHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DisableMaintenanceHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseEnableMaintenanceHTTPResponse parses an HTTP response from a EnableMaintenanceWithResponse call
+func ParseEnableMaintenanceHTTPResponse(rsp *http.Response) (*EnableMaintenanceHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &EnableMaintenanceHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePruneModelHTTPResponse parses an HTTP response from a PruneModelWithResponse call
+func ParsePruneModelHTTPResponse(rsp *http.Response) (*PruneModelHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PruneModelHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetModelAccessHTTPResponse parses an HTTP response from a SetModelAccessWithResponse call
+func ParseSetModelAccessHTTPResponse(rsp *http.Response) (*SetModelAccessHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetModelAccessHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetUserModelAccessHTTPResponse parses an HTTP response from a SetUserModelAccessWithResponse call
+func ParseSetUserModelAccessHTTPResponse(rsp *http.Response) (*SetUserModelAccessHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetUserModelAccessHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRefreshModelsHTTPResponse parses an HTTP response from a RefreshModelsWithResponse call
+func ParseRefreshModelsHTTPResponse(rsp *http.Response) (*RefreshModelsHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RefreshModelsHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RefreshModelsResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetOpenAPISpecHTTPResponse parses an HTTP response from a GetOpenAPISpecWithResponse call
+func ParseGetOpenAPISpecHTTPResponse(rsp *http.Response) (*GetOpenAPISpecHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetOpenAPISpecHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "yaml") && rsp.StatusCode == 200:
+		var dest string
+		if err := yaml.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.YAML200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetSelfReservationPolicyHTTPResponse parses an HTTP response from a SetSelfReservationPolicyWithResponse call
+func ParseSetSelfReservationPolicyHTTPResponse(rsp *http.Response) (*SetSelfReservationPolicyHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetSelfReservationPolicyHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAbortRequestsHTTPResponse parses an HTTP response from a AbortRequestsWithResponse call
+func ParseAbortRequestsHTTPResponse(rsp *http.Response) (*AbortRequestsHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AbortRequestsHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AbortRequestsResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCancelRequestHTTPResponse parses an HTTP response from a CancelRequestWithResponse call
+func ParseCancelRequestHTTPResponse(rsp *http.Response) (*CancelRequestHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CancelRequestHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCancelReservationHTTPResponse parses an HTTP response from a CancelReservationWithResponse call
+func ParseCancelReservationHTTPResponse(rsp *http.Response) (*CancelReservationHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CancelReservationHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateReservationHTTPResponse parses an HTTP response from a UpdateReservationWithResponse call
+func ParseUpdateReservationHTTPResponse(rsp *http.Response) (*UpdateReservationHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateReservationHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetReservationHTTPResponse parses an HTTP response from a SetReservationWithResponse call
+func ParseSetReservationHTTPResponse(rsp *http.Response) (*SetReservationHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetReservationHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetSharedUsageHTTPResponse parses an HTTP response from a GetSharedUsageWithResponse call
+func ParseGetSharedUsageHTTPResponse(rsp *http.Response) (*GetSharedUsageHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSharedUsageHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SharedUsageReport
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetStatusHTTPResponse parses an HTTP response from a GetStatusWithResponse call
+func ParseGetStatusHTTPResponse(rsp *http.Response) (*GetStatusHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetStatusHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Status
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetUsageHTTPResponse parses an HTTP response from a GetUsageWithResponse call
+func ParseGetUsageHTTPResponse(rsp *http.Response) (*GetUsageHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetUsageHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UsageReport
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetUserAutoReserveHTTPResponse parses an HTTP response from a SetUserAutoReserveWithResponse call
+func ParseSetUserAutoReserveHTTPResponse(rsp *http.Response) (*SetUserAutoReserveHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetUserAutoReserveHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseResetUserBudgetsHTTPResponse parses an HTTP response from a ResetUserBudgetsWithResponse call
+func ParseResetUserBudgetsHTTPResponse(rsp *http.Response) (*ResetUserBudgetsHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ResetUserBudgetsHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseResumeUserHTTPResponse parses an HTTP response from a ResumeUserWithResponse call
+func ParseResumeUserHTTPResponse(rsp *http.Response) (*ResumeUserHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ResumeUserHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePauseUserHTTPResponse parses an HTTP response from a PauseUserWithResponse call
+func ParsePauseUserHTTPResponse(rsp *http.Response) (*PauseUserHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PauseUserHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetUserSelfReserveHTTPResponse parses an HTTP response from a SetUserSelfReserveWithResponse call
+func ParseSetUserSelfReserveHTTPResponse(rsp *http.Response) (*SetUserSelfReserveHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetUserSelfReserveHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
@@ -1047,6 +6039,9 @@ type ServerInterface interface {
 	// GetActivity Return one retained request record by ID.
 	// (GET /activity/{id})
 	GetActivity(w http.ResponseWriter, r *http.Request, id int64)
+	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
+	// (DELETE /clients/{id})
+	RevokeClientKey(w http.ResponseWriter, r *http.Request, id ID)
 	// GetConfig Return the effective configuration with secrets redacted.
 	// (GET /config)
 	GetConfig(w http.ResponseWriter, r *http.Request)
@@ -1330,6 +6325,32 @@ func (siw *ServerInterfaceWrapper) GetActivity(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetActivity(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeClientKey operation middleware
+func (siw *ServerInterfaceWrapper) RevokeClientKey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeClientKey(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2011,6 +7032,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve", wrapper.SetUserAutoReserve)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users/{user}/budgets/reset", wrapper.ResetUserBudgets)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/self-reserve", wrapper.SetUserSelfReserve)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clients/{id}", wrapper.RevokeClientKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/models", wrapper.PruneModel)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models", wrapper.SetModelAccess)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models/access", wrapper.SetUserModelAccess)
@@ -2104,6 +7126,50 @@ func (response GetActivity400JSONResponse) VisitGetActivityResponse(w http.Respo
 type GetActivity404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response GetActivity404JSONResponse) VisitGetActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeClientKeyRequestObject struct {
+	Id ID `json:"id"`
+}
+
+type RevokeClientKeyResponseObject interface {
+	VisitRevokeClientKeyResponse(w http.ResponseWriter) error
+}
+
+type RevokeClientKey204Response struct {
+}
+
+func (response RevokeClientKey204Response) VisitRevokeClientKeyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RevokeClientKey400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response RevokeClientKey400JSONResponse) VisitRevokeClientKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeClientKey404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RevokeClientKey404JSONResponse) VisitRevokeClientKeyResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -2954,6 +8020,9 @@ type StrictServerInterface interface {
 	// GetActivity Return one retained request record by ID.
 	// (GET /activity/{id})
 	GetActivity(ctx context.Context, request GetActivityRequestObject) (GetActivityResponseObject, error)
+	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
+	// (DELETE /clients/{id})
+	RevokeClientKey(ctx context.Context, request RevokeClientKeyRequestObject) (RevokeClientKeyResponseObject, error)
 	// GetConfig Return the effective configuration with secrets redacted.
 	// (GET /config)
 	GetConfig(ctx context.Context, request GetConfigRequestObject) (GetConfigResponseObject, error)
@@ -3109,6 +8178,32 @@ func (sh *strictHandler) GetActivity(w http.ResponseWriter, r *http.Request, id 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetActivityResponseObject); ok {
 		if err := validResponse.VisitGetActivityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeClientKey operation middleware
+func (sh *strictHandler) RevokeClientKey(w http.ResponseWriter, r *http.Request, id ID) {
+	var request RevokeClientKeyRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RevokeClientKey(ctx, request.(RevokeClientKeyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeClientKey")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokeClientKeyResponseObject); ok {
+		if err := validResponse.VisitRevokeClientKeyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

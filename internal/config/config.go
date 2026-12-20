@@ -63,6 +63,7 @@ type Config struct {
 	AdminListen         string                         `koanf:"admin_listen"`
 	StateFile           string                         `koanf:"state_file"`
 	Storage             StorageConfig                  `koanf:"storage"`
+	MCP                 MCPConfig                      `koanf:"mcp"`
 	Upstream            UpstreamConfig                 `koanf:"upstream"`
 	Upstreams           map[string]NamedUpstreamConfig `koanf:"upstreams"`
 	Policy              PolicyConfig                   `koanf:"policy"`
@@ -259,6 +260,18 @@ type BudgetConfig struct {
 	MaxActiveTime time.Duration `koanf:"max_active_time"`
 }
 
+// MCPConfig controls the optional Streamable HTTP MCP endpoint on --admin-listen.
+type MCPConfig struct {
+	Mode string `koanf:"mode"`
+}
+
+// MCP mode constants.
+const (
+	MCPModeDisabled  = "disabled"
+	MCPModeReadOnly  = "read_only"
+	MCPModeReadWrite = "read_write"
+)
+
 // PolicyConfig holds default policy timings, member model access behavior, and rolling budgets.
 type PolicyConfig struct {
 	DefaultMemberAccess                MemberAccess            `koanf:"default_member_access"`
@@ -267,6 +280,7 @@ type PolicyConfig struct {
 	MemberAutoReserveMaxDuration       time.Duration           `koanf:"member_auto_reserve_max_duration"`
 	MemberAutoReserveReacquireCooldown time.Duration           `koanf:"member_auto_reserve_reacquire_cooldown"`
 	MemberReservationMaxDuration       time.Duration           `koanf:"member_reservation_max_duration"`
+	MaxUserAPIKeys                     int                     `koanf:"max_user_api_keys"`
 	ActivityBufferSize                 int                     `koanf:"activity_buffer_size"`
 	Budgets                            map[string]BudgetConfig `koanf:"budgets"`
 }
@@ -308,6 +322,9 @@ func Default() Config {
 		Storage: StorageConfig{
 			Retention: defaultStorageRetention,
 		},
+		MCP: MCPConfig{
+			Mode: MCPModeDisabled,
+		},
 		Upstream: UpstreamConfig{
 			InjectStreamUsage:  true,
 			RetryOnStatus:      []int{507},
@@ -344,7 +361,7 @@ func Load(configFiles []string, flags *pflag.FlagSet) (Config, error) {
 	if err := k.Load(env.Provider(".", env.Opt{
 		Prefix: "KAPI_",
 		TransformFunc: func(k, v string) (string, any) {
-			if isKubeServiceLinkEnv(k) {
+			if isKubeServiceLinkEnv(k) || k == "KAPI_ADMIN_URL" {
 				return "", nil
 			}
 
@@ -414,6 +431,10 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 	cfg.TrustedHeader = strings.TrimSpace(cfg.TrustedHeader)
 	cfg.AdminListen = strings.TrimSpace(cfg.AdminListen)
 	cfg.Storage.Path = strings.TrimSpace(cfg.Storage.Path)
+	cfg.MCP.Mode = strings.ToLower(strings.TrimSpace(cfg.MCP.Mode))
+	if cfg.MCP.Mode == "" {
+		cfg.MCP.Mode = MCPModeDisabled
+	}
 	cfg.Upstream.Name = strings.TrimSpace(cfg.Upstream.Name)
 	cfg.Upstream.Type = strings.ToLower(strings.TrimSpace(cfg.Upstream.Type))
 	if norm := NormalizeModelKind(cfg.Upstream.DefaultModelKind); norm != "" {
@@ -986,6 +1007,22 @@ func (c Config) validatePolicy() error {
 
 	if c.Policy.MemberReservationMaxDuration < 0 {
 		return errors.New("policy.member_reservation_max_duration must not be negative")
+	}
+
+	if c.Policy.MaxUserAPIKeys < 0 {
+		return errors.New("policy.max_user_api_keys must not be negative")
+	}
+
+	switch strings.ToLower(strings.TrimSpace(c.MCP.Mode)) {
+	case "", MCPModeDisabled, MCPModeReadOnly, MCPModeReadWrite:
+	default:
+		return fmt.Errorf(
+			"mcp.mode must be %q, %q, or %q (got %q)",
+			MCPModeDisabled,
+			MCPModeReadOnly,
+			MCPModeReadWrite,
+			c.MCP.Mode,
+		)
 	}
 
 	if c.Policy.ActivityBufferSize < 0 || c.Policy.ActivityBufferSize > maxActivityBufferSize {

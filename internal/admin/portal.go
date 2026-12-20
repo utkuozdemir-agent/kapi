@@ -163,17 +163,21 @@ func (s *Server) writePortalAPIErrorFor(w http.ResponseWriter, r *http.Request, 
 	case errors.As(err, &ae):
 		writeAPIError(w, ae.status, ae.code, ae.msg)
 	case errors.Is(err, policy.ErrSelfReservationDisabled),
-		errors.Is(err, policy.ErrCallerPaused):
+		errors.Is(err, policy.ErrCallerPaused),
+		errors.Is(err, policy.ErrAPIKeysDisabled):
 		writeAPIError(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, policy.ErrBudgetExhausted):
 		writeAPIError(w, http.StatusTooManyRequests, "budget_exceeded", err.Error())
-	case errors.Is(err, policy.ErrSelfReservationDuration):
+	case errors.Is(err, policy.ErrSelfReservationDuration),
+		errors.Is(err, policy.ErrInvalidAPIKeyName):
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, policy.ErrMaintenanceActive),
-		errors.Is(err, policy.ErrReservationConflict):
+		errors.Is(err, policy.ErrReservationConflict),
+		errors.Is(err, policy.ErrAPIKeyLimitReached):
 		writeAPIError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, policy.ErrNoReservation),
-		errors.Is(err, policy.ErrUnknownUser):
+		errors.Is(err, policy.ErrUnknownUser),
+		errors.Is(err, policy.ErrUnknownAPIKey):
 		writeAPIError(w, http.StatusNotFound, "not_found", err.Error())
 	default:
 		s.logger.Error("portal API request failed", "method", r.Method, "path", r.URL.Path, "error", err)

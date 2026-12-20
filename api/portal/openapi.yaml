@@ -213,6 +213,53 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /me/keys:
+    post:
+      operationId: createMyAPIKey
+      summary: Create a new inference API key owned by the authenticated caller.
+      description: Returns the plaintext secret once. Keys authenticate only on the API-key proxy listener.
+      tags: [keys]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAPIKeyRequest"
+      responses:
+        "201":
+          description: API key created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateAPIKeyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /me/keys/{id}:
+    delete:
+      operationId: revokeMyAPIKey
+      summary: Revoke an inference API key owned by the authenticated caller.
+      tags: [keys]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "204":
+          description: API key revoked.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /shared/usage:
     get:
       operationId: getPortalSharedUsage
@@ -320,6 +367,7 @@ components:
         - upstream
         - concurrency
         - self_reservation
+        - max_api_keys
         - models
         - requests
         - active_users
@@ -347,6 +395,13 @@ components:
           $ref: "#/components/schemas/MemberReservation"
         self_reservation:
           $ref: "#/components/schemas/SelfReservationConfig"
+        max_api_keys:
+          type: integer
+          minimum: 0
+          description: Maximum number of self-service API keys a user may hold. Zero disables creating new keys.
+        proxy_url:
+          type: string
+          description: Public API-key inference proxy URL (from ui.proxy_url) when configured.
         models:
           type: array
           items:
@@ -553,6 +608,34 @@ components:
           allOf:
             - $ref: "#/components/schemas/Duration"
           description: Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`.
+    APIKeyMetadata:
+      type: object
+      required: [name, prefix, created_at]
+      properties:
+        name:
+          type: string
+        prefix:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    CreateAPIKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+    CreateAPIKeyResponse:
+      type: object
+      required: [client, secret]
+      properties:
+        client:
+          $ref: "#/components/schemas/Client"
+        secret:
+          type: string
     Client:
       type: object
       required: [id, auto_reserve]
@@ -562,6 +645,9 @@ components:
         auto_reserve:
           type: boolean
           description: Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
+        key:
+          $ref: "#/components/schemas/APIKeyMetadata"
+          description: Present on runtime-created API key clients. Omitted on static clients from config.
     ModelKind:
       type: string
       enum: [chat, embedding, image, audio, rerank, decision]

@@ -292,6 +292,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/clients/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a runtime-created API key client belonging to any user. */
+        delete: operations["revokeClientKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models": {
         parameters: {
             query?: never;
@@ -630,10 +647,18 @@ export interface components {
             /** @description Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`. */
             cooldown?: components["schemas"]["Duration"];
         };
+        APIKeyMetadata: {
+            name: string;
+            prefix: string;
+            /** Format: date-time */
+            created_at: string;
+        };
         Client: {
             id: string;
             /** @description Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled. */
             auto_reserve: boolean;
+            /** @description Present on runtime-created API key clients. Omitted on static clients from config. */
+            key?: components["schemas"]["APIKeyMetadata"];
         };
         /** @enum {string} */
         ModelKind: "chat" | "embedding" | "image" | "audio" | "rerank" | "decision";
@@ -1499,6 +1524,28 @@ export interface operations {
         };
         responses: {
             /** @description The setting is stored. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    revokeClientKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The API key client is revoked. */
             204: {
                 headers: {
                     [name: string]: unknown;

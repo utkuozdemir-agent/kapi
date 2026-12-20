@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks'
 import {
   apiRequest,
   listActivity,
+  revokeClientKey,
   type ActivityEvent,
   type ModelAccess,
   type Status,
@@ -106,6 +107,16 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
       .catch(() => setUserEvents([]))
     return () => controller.abort()
   }, [selectedUserId])
+
+  const revokeKey = async (clientId: string, label: string) => {
+    try {
+      await revokeClientKey(clientId)
+      onNotify('ok', `Revoked API key "${label}"`)
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
 
   const resetBudgets = async (u: User) => {
     setBusyUser(u.id)
@@ -817,7 +828,9 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                 <thead>
                   <tr>
                     <th>Client ID</th>
+                    <th>Details</th>
                     <th>Auto-Reserve</th>
+                    <th class="right"></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -825,10 +838,30 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                     <tr key={c.id}>
                       <td class="mono">{c.id}</td>
                       <td>
+                        {c.key ? (
+                          <span class="muted">
+                            {c.key.name} · <span class="mono">{c.key.prefix}...</span>
+                          </span>
+                        ) : (
+                          <span class="muted">config</span>
+                        )}
+                      </td>
+                      <td>
                         {c.auto_reserve ? (
                           <span class="pill info">triggers</span>
                         ) : (
                           <span class="muted">does not trigger</span>
+                        )}
+                      </td>
+                      <td class="right">
+                        {c.key && (
+                          <button
+                            type="button"
+                            class="btn sm danger"
+                            onClick={() => void revokeKey(c.id, c.key!.name)}
+                          >
+                            Revoke
+                          </button>
                         )}
                       </td>
                     </tr>

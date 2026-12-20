@@ -9,7 +9,7 @@ A person who accesses the **Upstream**, assigned the role `admin` or `member`.
 _Avoid_: owner, guest, customer, person
 
 **Client**:
-An authenticated caller entry belonging to a **User**, representing a specific tool or device, authenticated by an API key, a trusted proxy identity header, or both.
+An authenticated caller entry belonging to a **User**, representing a specific tool or device, authenticated by an API key, a trusted proxy identity header, or both. Static **Clients** live in `config.yaml`, and optional self-service API key **Clients** created from the **Member Portal** persist in `state.yaml`.
 _Avoid_: virtual key, token, account
 
 **Upstream**:
@@ -37,4 +37,4 @@ An optional rolling active-time allowance configured under `policy.budgets.<id>`
 _Avoid_: quota, credit, token cap
 
 **Member Portal**:
-The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, and may create or cancel a bounded self-reservation when `policy.member_reservation_max_duration` is greater than `0` and `users.<id>.self_reserve` is enabled.
+The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, may create or cancel a bounded self-reservation when `policy.member_reservation_max_duration` is greater than `0` and `users.<id>.self_reserve` is enabled, may create personal API keys for `--proxy-listen` when `policy.max_user_api_keys` is greater than `0`, and may revoke existing ones at any time.

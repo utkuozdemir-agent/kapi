@@ -108,8 +108,17 @@ Optional map of additional upstreams sharing the same hardware, reservations, pa
 | `member_auto_reserve_max_duration` | `1h` | Longest a `member` can hold the server through Auto-Reserve in one stretch, `0` for no limit. Admins are exempt. |
 | `member_auto_reserve_reacquire_cooldown` | `15m` | After a `member`'s Auto-Reserve hits `member_auto_reserve_max_duration`, how long before that member can start a new one, `0` for no wait. |
 | `member_reservation_max_duration` | `0` | Longest immediate self-reservation a portal caller can create on `--trusted-proxy-listen`. `0` disables self-reservations. The control UI and Control API can override it at runtime. |
+| `max_user_api_keys` | `0` | Maximum number of self-service API keys each user may create from the member portal. `0` disables creating new keys (existing keys remain usable and revocable). Keys authenticate only on `--proxy-listen`, so offboarding a user from your trusted auth proxy also requires revoking their keys or removing the user from config. |
 | `activity_buffer_size` | `1000` | Maximum recent requests kept when `storage.path` is empty (in-memory mode), up to `10000`. `0` means the default. Disk-backed deployments use `storage.retention` instead. |
 | `budgets` | `{}` | Optional map of rolling active-time budgets applied to every `member` user across all models (`admin` users are exempt). Each entry takes `window` (whole minutes, at least `1m`, supports `d` such as `7d`) and `max_active_time` (positive duration). Active time sums elapsed request duration per request, approximately matching the Usage tab's `Active Compute` metric. When `storage.path` is on disk and `storage.retention` is positive, retention must be at least the longest budget window. With `:memory:` storage, budgets reset on restart. |
+
+## `mcp`
+
+Controls the optional stateless Streamable HTTP MCP endpoint (`/mcp`) mounted on `--admin-listen`. It is never mounted on `--proxy-listen` or `--trusted-proxy-listen`, and rejects any request carrying an `Origin` header with `403`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `disabled` | `disabled`, `read_only`, or `read_write`. `read_only` exposes only read tools on `/mcp`, while `read_write` also exposes mutation tools routed through the Control API. Note that `read_only` limits MCP tools only, not direct access to the loginless `/api/v1` endpoints on `--admin-listen`. |
 
 ## `users`
 

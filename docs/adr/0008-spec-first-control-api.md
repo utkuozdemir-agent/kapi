@@ -17,3 +17,7 @@ Every admin action is a JSON endpoint under `/api/v1` on `--admin-listen`, descr
 - Changing the API means editing `api/openapi.yaml` first and running `task generate`. CI fails when the generated code is stale.
 - Model IDs never appear in a path, because they contain `/` and some reverse proxies reject `%2F`.
 - The API has no login, like the rest of the admin listener (ADR 0002). Every successful change is logged once with `slog.Info`.
+
+## Addendum (`kapi ctl` and `/mcp` as clients of the same contract)
+
+`api/oapi-codegen.yaml` enables `client: true` (with `client-type-name: ControlClient` and `response-type-suffix: HTTPResponse` to avoid colliding with existing schema names). Both the `kapi ctl` CLI subcommand (`internal/ctl/`) and the optional stateless Streamable HTTP `/mcp` endpoint (`internal/mcpserver/`, backed by `github.com/modelcontextprotocol/go-sdk`) invoke the Control API through this generated client. In-process MCP calls route through `s.api` so OpenAPI request validation, unknown-query rejection, and `logAPIWrite` audit logging apply identically to the UI, CLI, and AI agents.

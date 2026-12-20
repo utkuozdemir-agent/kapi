@@ -259,6 +259,13 @@ func (e ListMyActivityParamsSort) Valid() bool {
 	}
 }
 
+// APIKeyMetadata defines model for APIKeyMetadata.
+type APIKeyMetadata struct {
+	CreatedAt time.Time `json:"created_at"`
+	Name      string    `json:"name"`
+	Prefix    string    `json:"prefix"`
+}
+
 // ActiveRequest defines model for ActiveRequest.
 type ActiveRequest struct {
 	Client    string    `json:"client"`
@@ -310,8 +317,9 @@ type ActivityPage struct {
 // Client defines model for Client.
 type Client struct {
 	// AutoReserve Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
-	AutoReserve bool   `json:"auto_reserve"`
-	Id          string `json:"id"`
+	AutoReserve bool            `json:"auto_reserve"`
+	Id          string          `json:"id"`
+	Key         *APIKeyMetadata `json:"key,omitempty"`
 }
 
 // Concurrency defines model for Concurrency.
@@ -319,6 +327,17 @@ type Concurrency struct {
 	Counted  int `json:"counted"`
 	InFlight int `json:"in_flight"`
 	Max      int `json:"max"`
+}
+
+// CreateAPIKeyRequest defines model for CreateAPIKeyRequest.
+type CreateAPIKeyRequest struct {
+	Name string `json:"name"`
+}
+
+// CreateAPIKeyResponse defines model for CreateAPIKeyResponse.
+type CreateAPIKeyResponse struct {
+	Client Client `json:"client"`
+	Secret string `json:"secret"`
 }
 
 // DenialUsage defines model for DenialUsage.
@@ -419,19 +438,25 @@ type MemberReservationKind string
 
 // MemberStatus defines model for MemberStatus.
 type MemberStatus struct {
-	ActiveUsers         []string              `json:"active_users"`
-	AutoReserveCooldown *Duration             `json:"auto_reserve_cooldown,omitempty"`
-	Concurrency         Concurrency           `json:"concurrency"`
-	Maintenance         Maintenance           `json:"maintenance"`
-	Me                  MemberCaller          `json:"me"`
-	Models              []MemberModel         `json:"models"`
-	Now                 time.Time             `json:"now"`
-	Requests            []ActiveRequest       `json:"requests"`
-	Reservation         *MemberReservation    `json:"reservation,omitempty"`
-	SelfReservation     SelfReservationConfig `json:"self_reservation"`
-	Upstream            MemberUpstream        `json:"upstream"`
-	Upstreams           *[]MemberUpstream     `json:"upstreams,omitempty"`
-	Version             string                `json:"version"`
+	ActiveUsers         []string    `json:"active_users"`
+	AutoReserveCooldown *Duration   `json:"auto_reserve_cooldown,omitempty"`
+	Concurrency         Concurrency `json:"concurrency"`
+	Maintenance         Maintenance `json:"maintenance"`
+
+	// MaxApiKeys Maximum number of self-service API keys a user may hold. Zero disables creating new keys.
+	MaxApiKeys int           `json:"max_api_keys"`
+	Me         MemberCaller  `json:"me"`
+	Models     []MemberModel `json:"models"`
+	Now        time.Time     `json:"now"`
+
+	// ProxyUrl Public API-key inference proxy URL (from ui.proxy_url) when configured.
+	ProxyUrl        *string               `json:"proxy_url,omitempty"`
+	Requests        []ActiveRequest       `json:"requests"`
+	Reservation     *MemberReservation    `json:"reservation,omitempty"`
+	SelfReservation SelfReservationConfig `json:"self_reservation"`
+	Upstream        MemberUpstream        `json:"upstream"`
+	Upstreams       *[]MemberUpstream     `json:"upstreams,omitempty"`
+	Version         string                `json:"version"`
 }
 
 // MemberUpstream defines model for MemberUpstream.
@@ -749,6 +774,9 @@ type GetPortalSharedUsageParams struct {
 	Range *UsageRange `form:"range,omitempty" json:"range,omitempty"`
 }
 
+// CreateMyAPIKeyJSONRequestBody defines body for CreateMyAPIKey for application/json ContentType.
+type CreateMyAPIKeyJSONRequestBody = CreateAPIKeyRequest
+
 // SetMyReservationJSONRequestBody defines body for SetMyReservation for application/json ContentType.
 type SetMyReservationJSONRequestBody = SelfReservationRequest
 
@@ -760,6 +788,12 @@ type ServerInterface interface {
 	// GetMyActivity Fetch one retained request event owned by the authenticated caller.
 	// (GET /me/activity/{id})
 	GetMyActivity(w http.ResponseWriter, r *http.Request, id int64)
+	// CreateMyAPIKey Create a new inference API key owned by the authenticated caller.
+	// (POST /me/keys)
+	CreateMyAPIKey(w http.ResponseWriter, r *http.Request)
+	// RevokeMyAPIKey Revoke an inference API key owned by the authenticated caller.
+	// (DELETE /me/keys/{id})
+	RevokeMyAPIKey(w http.ResponseWriter, r *http.Request, id ID)
 	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
 	// (DELETE /me/reservation)
 	CancelMyReservation(w http.ResponseWriter, r *http.Request)
@@ -979,6 +1013,46 @@ func (siw *ServerInterfaceWrapper) GetMyActivity(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMyActivity(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateMyAPIKey operation middleware
+func (siw *ServerInterfaceWrapper) CreateMyAPIKey(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateMyAPIKey(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeMyAPIKey operation middleware
+func (siw *ServerInterfaceWrapper) RevokeMyAPIKey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeMyAPIKey(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1261,6 +1335,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/me/usage", wrapper.GetMyUsage)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/me/reservation", wrapper.CancelMyReservation)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/me/reservation", wrapper.SetMyReservation)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/me/keys", wrapper.CreateMyAPIKey)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/me/keys/{id}", wrapper.RevokeMyAPIKey)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/shared/usage", wrapper.GetPortalSharedUsage)
 
 	return m
@@ -1379,6 +1455,142 @@ func (response GetMyActivity401JSONResponse) VisitGetMyActivityResponse(w http.R
 type GetMyActivity404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response GetMyActivity404JSONResponse) VisitGetMyActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyAPIKeyRequestObject struct {
+	Body *CreateMyAPIKeyJSONRequestBody
+}
+
+type CreateMyAPIKeyResponseObject interface {
+	VisitCreateMyAPIKeyResponse(w http.ResponseWriter) error
+}
+
+type CreateMyAPIKey201JSONResponse CreateAPIKeyResponse
+
+func (response CreateMyAPIKey201JSONResponse) VisitCreateMyAPIKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyAPIKey400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response CreateMyAPIKey400JSONResponse) VisitCreateMyAPIKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyAPIKey401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CreateMyAPIKey401JSONResponse) VisitCreateMyAPIKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyAPIKey403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response CreateMyAPIKey403JSONResponse) VisitCreateMyAPIKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyAPIKey409JSONResponse struct{ ConflictJSONResponse }
+
+func (response CreateMyAPIKey409JSONResponse) VisitCreateMyAPIKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeMyAPIKeyRequestObject struct {
+	Id ID `json:"id"`
+}
+
+type RevokeMyAPIKeyResponseObject interface {
+	VisitRevokeMyAPIKeyResponse(w http.ResponseWriter) error
+}
+
+type RevokeMyAPIKey204Response struct {
+}
+
+func (response RevokeMyAPIKey204Response) VisitRevokeMyAPIKeyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RevokeMyAPIKey400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response RevokeMyAPIKey400JSONResponse) VisitRevokeMyAPIKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeMyAPIKey401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response RevokeMyAPIKey401JSONResponse) VisitRevokeMyAPIKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeMyAPIKey404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RevokeMyAPIKey404JSONResponse) VisitRevokeMyAPIKeyResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -1704,6 +1916,12 @@ type StrictServerInterface interface {
 	// GetMyActivity Fetch one retained request event owned by the authenticated caller.
 	// (GET /me/activity/{id})
 	GetMyActivity(ctx context.Context, request GetMyActivityRequestObject) (GetMyActivityResponseObject, error)
+	// CreateMyAPIKey Create a new inference API key owned by the authenticated caller.
+	// (POST /me/keys)
+	CreateMyAPIKey(ctx context.Context, request CreateMyAPIKeyRequestObject) (CreateMyAPIKeyResponseObject, error)
+	// RevokeMyAPIKey Revoke an inference API key owned by the authenticated caller.
+	// (DELETE /me/keys/{id})
+	RevokeMyAPIKey(ctx context.Context, request RevokeMyAPIKeyRequestObject) (RevokeMyAPIKeyResponseObject, error)
 	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
 	// (DELETE /me/reservation)
 	CancelMyReservation(ctx context.Context, request CancelMyReservationRequestObject) (CancelMyReservationResponseObject, error)
@@ -1808,6 +2026,63 @@ func (sh *strictHandler) GetMyActivity(w http.ResponseWriter, r *http.Request, i
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMyActivityResponseObject); ok {
 		if err := validResponse.VisitGetMyActivityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateMyAPIKey operation middleware
+func (sh *strictHandler) CreateMyAPIKey(w http.ResponseWriter, r *http.Request) {
+	var request CreateMyAPIKeyRequestObject
+
+	var body CreateMyAPIKeyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateMyAPIKey(ctx, request.(CreateMyAPIKeyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateMyAPIKey")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateMyAPIKeyResponseObject); ok {
+		if err := validResponse.VisitCreateMyAPIKeyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeMyAPIKey operation middleware
+func (sh *strictHandler) RevokeMyAPIKey(w http.ResponseWriter, r *http.Request, id ID) {
+	var request RevokeMyAPIKeyRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RevokeMyAPIKey(ctx, request.(RevokeMyAPIKeyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeMyAPIKey")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokeMyAPIKeyResponseObject); ok {
+		if err := validResponse.VisitRevokeMyAPIKeyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

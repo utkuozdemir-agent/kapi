@@ -13,6 +13,7 @@ export type PortalSharedUsageReport = components['schemas']['SharedUsageReport']
 export type PortalUsageGroupBy = components['schemas']['PortalUsageGroupBy']
 export type PortalUsageRange = components['schemas']['UsageRange']
 export type PortalUserBudget = components['schemas']['UserBudget']
+export type CreateAPIKeyResponse = components['schemas']['CreateAPIKeyResponse']
 
 export function getMyStatus(signal?: AbortSignal): Promise<MemberStatus> {
   return apiRequest<MemberStatus>('GET', '/me/status', undefined, signal)
@@ -97,4 +98,12 @@ export function setMyReservation(duration: string, reason?: string): Promise<voi
 
 export function cancelMyReservation(): Promise<void> {
   return apiRequest<void>('DELETE', '/me/reservation')
+}
+
+export function createMyAPIKey(name: string): Promise<CreateAPIKeyResponse> {
+  return apiRequest<CreateAPIKeyResponse>('POST', '/me/keys', { name })
+}
+
+export function revokeMyAPIKey(id: string): Promise<void> {
+  return apiRequest<void>('DELETE', `/me/keys/${encodeURIComponent(id)}`)
 }
