@@ -922,3 +922,45 @@ func boolToInt(b bool) int {
 
 	return 0
 }
+
+// ActiveTimeBucket holds summed non-denied request duration for one user and UTC minute.
+type ActiveTimeBucket struct {
+	UserID     string
+	Minute     int64
+	DurationNs int64
+}
+
+// LoadActiveTimeBuckets returns aggregated active request time per user and UTC minute
+// for all non-denied events at or after since. Call once at startup to warm policy budgets.
+func (s *Store) LoadActiveTimeBuckets(ctx context.Context, since time.Time) ([]ActiveTimeBucket, error) {
+	s.Flush()
+
+	const minuteNs = int64(time.Minute)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_id, at_unix_ns / ? AS minute, SUM(duration_ns)
+		FROM request_events
+		WHERE denied = 0 AND duration_ns > 0 AND at_unix_ns >= ?
+		GROUP BY user_id, minute
+		ORDER BY user_id ASC, minute ASC
+	`, minuteNs, since.UTC().UnixNano())
+	if err != nil {
+		return nil, fmt.Errorf("load active time buckets: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []ActiveTimeBucket
+	for rows.Next() {
+		var b ActiveTimeBucket
+		if err := rows.Scan(&b.UserID, &b.Minute, &b.DurationNs); err != nil {
+			return nil, fmt.Errorf("scan active time bucket: %w", err)
+		}
+
+		out = append(out, b)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active time buckets: %w", err)
+	}
+
+	return out, nil
+}

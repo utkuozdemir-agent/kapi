@@ -1236,3 +1236,60 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	}
 	require.True(t, foundImgUpstream)
 }
+
+func TestProxyBudgetExceeded429(t *testing.T) {
+	t.Parallel()
+
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"m1","model_type":"llm"}]}`))
+
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[{"message":{"content":"hi"}}]}`))
+	}))
+	t.Cleanup(upSrv.Close)
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cfg := config.Default()
+	cfg.Upstream.URL = upSrv.URL
+	cfg.Policy.Budgets = map[string]config.BudgetConfig{
+		"session": {Window: 10 * time.Minute, MaxActiveTime: 30 * time.Second},
+	}
+	cfg.Users = map[string]config.UserConfig{
+		"bob": {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"bob_cli": {User: "bob", Key: "sk-bob"},
+	}
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+	eng.RecordBudgetUsage("bob", now.Add(-2*time.Minute), 40*time.Second)
+
+	actStore := activity.NewStore(100, func() time.Time { return now })
+	t.Cleanup(func() { _ = actStore.Close() })
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, err := proxy.New(cfg, eng, col, actStore, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1","messages":[{"role":"user","content":"hi"}]}`),
+	)
+	req.Header.Set("Authorization", "Bearer sk-bob")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
+	require.Empty(t, rec.Header().Get("Retry-After"))
+	require.Contains(t, rec.Body.String(), `"type":"rate_limit_error"`)
+	require.Contains(t, rec.Body.String(), `"code":"budget_exceeded"`)
+}

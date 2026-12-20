@@ -318,3 +318,39 @@ func TestStoreQueryScopeSummaryToUser(t *testing.T) {
 	require.Len(t, page.Events, 1)
 	require.Equal(t, "bob", page.Events[0].UserID)
 }
+
+func TestLoadActiveTimeBuckets(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 30, 0, time.UTC)
+	s := activity.NewStore(100, func() time.Time { return now })
+	t.Cleanup(func() { _ = s.Close() })
+
+	s.Record(activity.Record{At: now.Add(-6 * time.Hour), UserID: "bob", Status: 200, Duration: 10 * time.Second})
+	s.Record(activity.Record{At: now.Add(-2 * time.Minute), UserID: "bob", Status: 200, Duration: 12 * time.Second})
+	s.Record(
+		activity.Record{
+			At:       now.Add(-2*time.Minute + 15*time.Second),
+			UserID:   "bob",
+			Status:   200,
+			Duration: 8 * time.Second,
+		},
+	)
+	s.Record(
+		activity.Record{
+			At:       now.Add(-1 * time.Minute),
+			UserID:   "bob",
+			Status:   429,
+			Denied:   true,
+			Duration: 30 * time.Second,
+		},
+	)
+	s.Record(activity.Record{At: now.Add(-1 * time.Minute), UserID: "alice", Status: 200, Duration: 0})
+	s.Record(activity.Record{At: now.Add(-1 * time.Minute), UserID: "alice", Status: 200, Duration: 5 * time.Second})
+
+	buckets, err := s.LoadActiveTimeBuckets(t.Context(), now.Add(-5*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, buckets, 2)
+	require.Equal(t, "alice", buckets[0].UserID)
+	require.Equal(t, int64(5*time.Second), buckets[0].DurationNs)
+	require.Equal(t, "bob", buckets[1].UserID)
+	require.Equal(t, int64(20*time.Second), buckets[1].DurationNs)
+}

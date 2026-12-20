@@ -1,0 +1,175 @@
+import { formatElapsedMs } from '../format'
+import type { PortalUserBudget } from '../portalApi'
+import { InfoTip } from './InfoTip'
+
+interface UsageLimitsCardProps {
+  budgets?: PortalUserBudget[]
+  nowMs: number
+}
+
+export interface BudgetLike {
+  exhausted: boolean
+  utilization: number
+  available_at?: string
+  label: string
+}
+
+export function budgetTone(b: BudgetLike): 'ok' | 'warn' | 'fail' {
+  if (b.exhausted || b.utilization >= 0.9) {
+    return 'fail'
+  }
+  if (b.utilization >= 0.7) {
+    return 'warn'
+  }
+  return 'ok'
+}
+
+export function budgetPercentValue(b: BudgetLike): number {
+  const raw = Math.max(0, b.utilization * 100)
+  if (!b.exhausted && raw >= 99) {
+    return 99
+  }
+  return Math.min(100, raw)
+}
+
+export function budgetPercentLabel(b: BudgetLike): string {
+  if (b.utilization > 1) {
+    return `${Math.round(b.utilization * 100)}%`
+  }
+  const pct = budgetPercentValue(b)
+  if (!b.exhausted && pct >= 99) {
+    return '99%'
+  }
+  return `${pct.toFixed(pct > 0 && pct < 10 ? 1 : 0)}%`
+}
+
+export function exhaustedBudgetSummary(budgets?: BudgetLike[]): BudgetLike | null {
+  if (!budgets || budgets.length === 0) {
+    return null
+  }
+  let blocking: BudgetLike | null = null
+  let latestAvail = -1
+  for (const b of budgets) {
+    if (!b.exhausted) {
+      continue
+    }
+    const avail = b.available_at ? Date.parse(b.available_at) : 0
+    if (!blocking || avail > latestAvail) {
+      blocking = b
+      latestAvail = avail
+    }
+  }
+  return blocking
+}
+
+function formatBudgetDuration(ms: number): string {
+  if (ms <= 0) {
+    return '0s'
+  }
+  const totalSec = Math.ceil(ms / 1000)
+  if (totalSec < 60) {
+    return `${totalSec}s`
+  }
+  const totalMin = Math.ceil(totalSec / 60)
+  if (totalMin < 60) {
+    return `${totalMin}m`
+  }
+  const totalHours = Math.floor(totalMin / 60)
+  const remMin = totalMin % 60
+  if (totalHours < 24) {
+    return remMin > 0 ? `${totalHours}h ${remMin}m` : `${totalHours}h`
+  }
+  const days = Math.floor(totalHours / 24)
+  const remHours = totalHours % 24
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
+}
+
+function formatBudgetClock(targetMs: number, nowMs: number): string {
+  const target = new Date(targetMs)
+  const now = new Date(nowMs)
+  const sameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate()
+  const clock = target.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (sameDay) {
+    return clock
+  }
+  const day = target.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
+  return `${day} ${clock}`
+}
+
+function formatResetSub(b: PortalUserBudget, nowMs: number): string {
+  if (b.exhausted && b.available_at) {
+    const targetMs = Date.parse(b.available_at)
+    const remainMs = Math.max(0, targetMs - nowMs)
+    const clock = formatBudgetClock(targetMs, nowMs)
+    if (remainMs <= 0) {
+      return 'Available momentarily'
+    }
+    return `Available again in ${formatBudgetDuration(remainMs)} (${clock})`
+  }
+  if (b.used_seconds <= 0) {
+    return 'Quota available'
+  }
+  if (b.oldest_expires) {
+    const targetMs = Date.parse(b.oldest_expires)
+    const remainMs = Math.max(0, targetMs - nowMs)
+    if (remainMs > 0) {
+      return `Oldest usage frees up in ${formatBudgetDuration(remainMs)}`
+    }
+  }
+  return `${formatElapsedMs(b.used_seconds * 1000)} of ${formatElapsedMs(b.limit_seconds * 1000)} used`
+}
+
+export function UsageLimitsCard({ budgets, nowMs }: UsageLimitsCardProps) {
+  if (!budgets || budgets.length === 0) {
+    return null
+  }
+
+  return (
+    <section class="panel" aria-label="Usage limits">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          Usage Limits
+          <InfoTip
+            text="Rolling active request-time allowances across all models. Usage ages out in one-minute buckets once its window passes, and admins are exempt."
+            label="About usage limits"
+          />
+        </h2>
+        <span class="muted">Rolling windows</span>
+      </div>
+      <div class="limits-list">
+        {budgets.map((b) => {
+          const tone = budgetTone(b)
+          const pctUsed = budgetPercentValue(b)
+          const pctLabel = `${budgetPercentLabel(b)} used`
+          return (
+            <div key={b.id} class="limit-row">
+              <div class="limit-meta">
+                <span class="limit-name">{b.label}</span>
+                <span class="limit-sub muted">{formatResetSub(b, nowMs)}</span>
+              </div>
+              <div
+                class="limit-track"
+                role="progressbar"
+                aria-label={b.label}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(pctUsed)}
+              >
+                <div class={`limit-fill ${tone}`} style={{ width: `${pctUsed}%` }} />
+              </div>
+              <div class="limit-stats">
+                <span class={`limit-pct num ${tone}`}>{pctLabel}</span>
+                <span class="limit-detail muted num">
+                  {formatElapsedMs(b.used_seconds * 1000)} / {formatElapsedMs(b.limit_seconds * 1000)}
+                </span>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}

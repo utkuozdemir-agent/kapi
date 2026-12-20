@@ -11,6 +11,7 @@ import {
 import { Drawer } from '../components/Drawer'
 import { InfoTip } from '../components/InfoTip'
 import { Popover } from '../components/Popover'
+import { budgetPercentLabel, budgetTone } from '../components/UsageLimitsCard'
 import { denialReasonLabel, formatAge, formatClockWithRemaining, formatElapsedMs, formatTokens } from '../format'
 
 interface UsersViewProps {
@@ -105,6 +106,19 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
       .catch(() => setUserEvents([]))
     return () => controller.abort()
   }, [selectedUserId])
+
+  const resetBudgets = async (u: User) => {
+    setBusyUser(u.id)
+    try {
+      await apiRequest('POST', `/users/${encodeURIComponent(u.id)}/budgets/reset`)
+      onNotify('ok', `Reset usage budgets for ${u.name}`)
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyUser(null)
+    }
+  }
 
   const submitReserve = async (e: Event, user: User) => {
     e.preventDefault()
@@ -386,15 +400,24 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                   const badge = userBadgeInfo(u, status.maintenance.enabled)
                   const isHolder =
                     u.access === 'holding_reservation' || u.access === 'holding_auto_reserve'
-                  const selectValue = !u.auto_reserve.enabled
-                    ? 'off'
-                    : u.auto_reserve.cooldown || 'default'
+                  const triggeringClients = u.clients.filter((c) => c.auto_reserve)
+                  const hasTriggerClient = triggeringClients.length > 0
+                  const selectValue =
+                    !hasTriggerClient || !u.auto_reserve.enabled
+                      ? 'off'
+                      : u.auto_reserve.cooldown || 'default'
                   const customCooldown =
+                    hasTriggerClient &&
                     u.auto_reserve.enabled &&
                     u.auto_reserve.cooldown &&
                     !COOLDOWN_PRESETS.includes(u.auto_reserve.cooldown)
                       ? u.auto_reserve.cooldown
                       : null
+                  const triggerHint = triggeringClients.map((c) => c.id).join(', ')
+                  const triggerSummary =
+                    triggeringClients.length <= 2
+                      ? `via ${triggerHint}`
+                      : `via ${triggeringClients.length} clients`
                   const subText =
                     status.maintenance.enabled || u.access === 'holding_reservation'
                       ? ''
@@ -437,7 +460,12 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                           name={`auto-reserve-${u.id}`}
                           class="select sm"
                           aria-label={`Auto-Reserve for ${u.name}`}
-                          disabled={busyUser === u.id}
+                          disabled={busyUser === u.id || !hasTriggerClient}
+                          title={
+                            hasTriggerClient
+                              ? undefined
+                              : 'Set auto_reserve: true on a client in config to enable Auto-Reserve for this user.'
+                          }
                           value={selectValue}
                           onChange={(e) =>
                             void updateAutoReserve(u, (e.currentTarget as HTMLSelectElement).value)
@@ -452,6 +480,13 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                           ))}
                           {customCooldown && <option value={customCooldown}>{customCooldown}</option>}
                         </select>
+                        {!hasTriggerClient ? (
+                          <div class="cell-sub">No triggering client</div>
+                        ) : u.auto_reserve.enabled ? (
+                          <div class="cell-sub mono" title={triggerHint}>
+                            {triggerSummary}
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <button
@@ -480,6 +515,23 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                         <div class="mono">
                           {u.session_requests} req · {formatTokens(u.session_tokens)} tok
                         </div>
+                        {u.budgets && u.budgets.length > 0 && (
+                          <div class="user-budget-pills">
+                            {u.budgets.map((b) => {
+                              const pctLabel = budgetPercentLabel(b)
+                              const tone = budgetTone(b)
+                              return (
+                                <span
+                                  key={b.id}
+                                  class={`pill ${tone} num`}
+                                  title={`${b.label}: ${Math.round(b.used_seconds)}s / ${Math.round(b.limit_seconds)}s`}
+                                >
+                                  {b.id} {pctLabel}
+                                </span>
+                              )
+                            })}
+                          </div>
+                        )}
                         <div class="cell-sub">
                           {u.last_active ? formatAge(u.last_active, nowMs) : 'idle'}
                         </div>
@@ -671,9 +723,13 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
               </dd>
               <dt>Auto-Reserve</dt>
               <dd>
-                {selectedUser.auto_reserve.enabled
-                  ? `Enabled (${selectedUser.auto_reserve.cooldown || defaultCooldown})`
-                  : 'Disabled'}
+                {!selectedUser.clients.some((c) => c.auto_reserve)
+                  ? 'No triggering client'
+                  : !selectedUser.auto_reserve.enabled
+                    ? 'Off'
+                    : selectedUser.auto_reserve.cooldown
+                      ? `On, ${selectedUser.auto_reserve.cooldown}`
+                      : `On, ${defaultCooldown} (default)`}
               </dd>
               <dt>Self-Reserve</dt>
               <dd>
@@ -701,6 +757,38 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
               <dd class="mono num">
                 {selectedUser.session_requests} requests · {formatTokens(selectedUser.session_tokens)} tokens
               </dd>
+              {selectedUser.budgets && selectedUser.budgets.length > 0 && (
+                <>
+                  <dt>Usage limits</dt>
+                  <dd>
+                    <div class="drawer-budgets">
+                      {selectedUser.budgets.map((b) => {
+                        const pct = Math.round(b.utilization * 100)
+                        const tone =
+                          b.exhausted || b.utilization >= 0.9
+                            ? 'fail'
+                            : b.utilization >= 0.7
+                              ? 'warn'
+                              : 'ok'
+                        return (
+                          <div key={b.id} class="drawer-budget-row">
+                            <span>{b.label}</span>
+                            <span class={`pill ${tone} num`}>{pct}% used</span>
+                          </div>
+                        )
+                      })}
+                      <button
+                        type="button"
+                        class="btn sm"
+                        disabled={busyUser === selectedUser.id}
+                        onClick={() => void resetBudgets(selectedUser)}
+                      >
+                        Reset budgets
+                      </button>
+                    </div>
+                  </dd>
+                </>
+              )}
               <dt>Last active</dt>
               <dd>{selectedUser.last_active ? formatAge(selectedUser.last_active, nowMs) : 'Never'}</dd>
               {selectedUser.active_models && selectedUser.active_models.length > 0 && (
@@ -720,7 +808,7 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
             <h3 class="panel-title" style={{ marginBottom: '8px' }}>
               Clients ({selectedUser.clients.length})
               <InfoTip
-                text="Authenticated API keys or trusted-header identities belonging to this user. Clients marked eligible can trigger Auto-Reserve."
+                text="Authenticated API keys or trusted-header identities belonging to this user. Trigger eligibility is configured per client with clients.<id>.auto_reserve."
                 label="About user clients"
               />
             </h3>
@@ -738,9 +826,9 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                       <td class="mono">{c.id}</td>
                       <td>
                         {c.auto_reserve ? (
-                          <span class="pill info">eligible</span>
+                          <span class="pill info">triggers</span>
                         ) : (
-                          <span class="muted">default</span>
+                          <span class="muted">does not trigger</span>
                         )}
                       </td>
                     </tr>

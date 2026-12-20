@@ -35,12 +35,11 @@ const (
 )
 
 type clientEntry struct {
-	id          string
-	userID      string
-	userName    string
-	role        config.Role
-	key         []byte
-	autoReserve bool
+	id       string
+	userID   string
+	userName string
+	role     config.Role
+	key      []byte
 }
 
 type upstreamTarget struct {
@@ -152,12 +151,11 @@ func New(
 		usr := cfg.Users[cl.User]
 		normIdent := strings.ToLower(strings.TrimSpace(cl.Identity))
 		entry := clientEntry{
-			id:          cid,
-			userID:      cl.User,
-			userName:    usr.Name,
-			role:        usr.Role,
-			key:         []byte(strings.TrimSpace(cl.Key)),
-			autoReserve: cl.AutoReserve,
+			id:       cid,
+			userID:   cl.User,
+			userName: usr.Name,
+			role:     usr.Role,
+			key:      []byte(strings.TrimSpace(cl.Key)),
 		}
 		entries = append(entries, entry)
 		if normIdent != "" {
@@ -1029,12 +1027,13 @@ func (s *Server) runInferenceAttempt(
 		if dec.RetryAfterSeconds > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(dec.RetryAfterSeconds))
 		}
+		noRetry := dec.NoRetry || (dec.HTTPStatus == http.StatusServiceUnavailable && dec.RetryAfterSeconds == 0)
 		writeOpenAIError(
 			w,
 			dec.HTTPStatus,
 			dec.Reason,
 			dec.Message,
-			dec.HTTPStatus == http.StatusServiceUnavailable && dec.RetryAfterSeconds == 0,
+			noRetry,
 		)
 
 		return false
@@ -1451,6 +1450,8 @@ func errorTypeForStatus(status int, code string) string {
 		return "invalid_request_error"
 	case http.StatusForbidden:
 		return "access_denied"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
 	case http.StatusServiceUnavailable:
 		if code == "server_busy" {
 			return "server_error"

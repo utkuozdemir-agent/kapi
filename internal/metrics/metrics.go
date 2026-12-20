@@ -38,6 +38,9 @@ type Collector struct {
 	activeRequestsDesc        *prometheus.Desc
 	activeSecondsTotalDesc    *prometheus.Desc
 	maxConcurrentRequestsDesc *prometheus.Desc
+	userBudgetUsedDesc        *prometheus.Desc
+	userBudgetLimitDesc       *prometheus.Desc
+	userBudgetAvailDesc       *prometheus.Desc
 }
 
 // New constructs a Collector and registers it with reg.
@@ -132,6 +135,21 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			"Configured upstream concurrency limit (0=unlimited).",
 			nil, nil,
 		),
+		userBudgetUsedDesc: prometheus.NewDesc(
+			"kapi_user_budget_used_seconds",
+			"Rolling active request seconds counted against a user budget.",
+			[]string{"user", "budget"}, nil,
+		),
+		userBudgetLimitDesc: prometheus.NewDesc(
+			"kapi_user_budget_limit_seconds",
+			"Configured active request seconds limit for a user budget.",
+			[]string{"user", "budget"}, nil,
+		),
+		userBudgetAvailDesc: prometheus.NewDesc(
+			"kapi_user_budget_available_timestamp_seconds",
+			"Unix timestamp when an exhausted user budget becomes available again (0=not exhausted).",
+			[]string{"user", "budget"}, nil,
+		),
 	}
 
 	if reg != nil {
@@ -164,6 +182,9 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.activeRequestsDesc
 	ch <- c.activeSecondsTotalDesc
 	ch <- c.maxConcurrentRequestsDesc
+	ch <- c.userBudgetUsedDesc
+	ch <- c.userBudgetLimitDesc
+	ch <- c.userBudgetAvailDesc
 }
 
 // Collect emits fresh policy and active-request metrics on every Prometheus scrape.
@@ -187,6 +208,17 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(
 			c.userAvailableAtDesc, prometheus.GaugeValue, float64(u.AvailableAt), u.Name,
 		)
+		for _, bs := range u.Budgets {
+			ch <- prometheus.MustNewConstMetric(
+				c.userBudgetUsedDesc, prometheus.GaugeValue, bs.UsedSeconds, u.Name, bs.ID,
+			)
+			ch <- prometheus.MustNewConstMetric(
+				c.userBudgetLimitDesc, prometheus.GaugeValue, bs.LimitSeconds, u.Name, bs.ID,
+			)
+			ch <- prometheus.MustNewConstMetric(
+				c.userBudgetAvailDesc, prometheus.GaugeValue, float64(bs.AvailableAt), u.Name, bs.ID,
+			)
+		}
 	}
 
 	for _, m := range snap.DiscoveredModels {

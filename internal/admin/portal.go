@@ -165,6 +165,8 @@ func (s *Server) writePortalAPIErrorFor(w http.ResponseWriter, r *http.Request, 
 	case errors.Is(err, policy.ErrSelfReservationDisabled),
 		errors.Is(err, policy.ErrCallerPaused):
 		writeAPIError(w, http.StatusForbidden, "forbidden", err.Error())
+	case errors.Is(err, policy.ErrBudgetExhausted):
+		writeAPIError(w, http.StatusTooManyRequests, "budget_exceeded", err.Error())
 	case errors.Is(err, policy.ErrSelfReservationDuration):
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, policy.ErrMaintenanceActive),

@@ -12,7 +12,7 @@ Built-in activity exploration and upcoming Usage panels need multi-day filtering
 
 - **Separate from `state.yaml`:** Runtime policy state remains in `--state-file` (`state.yaml`). If the history database is missing, corrupt, or fails to open, `kapi` logs the error, increments `kapi_storage_errors_total`, and falls back to an in-memory event store without affecting inference or policy enforcement.
 - **Off the inference path:** `Record()` enqueues events onto a bounded channel and never blocks on disk I/O. A background writer batches inserts inside a single transaction, drops failed batches after reporting `kapi_storage_errors_total`, and checkpoints WAL on clean shutdown (`SIGTERM` / `SIGINT`) so external backup tools such as Litestream can replicate the database cleanly.
-- **Raw events only:** The schema starts at `PRAGMA user_version = 1` with ordered migrations and stores an `upstream` column (`TEXT NOT NULL DEFAULT 'default'`) on every row so multi-upstream attribution survives upgrades.
+- **Raw events only:** The schema starts at `PRAGMA user_version = 1` with ordered migrations and stores an `upstream` column (`TEXT NOT NULL DEFAULT 'default'`) on every row so multi-upstream attribution survives upgrades. When `policy.budgets` is configured, startup reads one `GROUP BY` aggregate query from SQLite to warm the in-memory budget ledger before listeners open, never on the inference hot path.
 
 ## Considered Options
 

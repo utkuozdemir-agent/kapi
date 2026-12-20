@@ -548,10 +548,38 @@ func TestMaxConcurrentRequestsValidation(t *testing.T) {
 }
 
 func TestUserAutoReserveConfig(t *testing.T) {
-	raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: true\nclients:\n  c:\n    user: a\n    key: k\n"
-	cfg, err := config.LoadBytes([]byte(raw))
-	require.NoError(t, err)
-	require.True(t, cfg.Users["a"].AutoReserve)
+	t.Run("promotes true onto clients when none opted in", func(t *testing.T) {
+		raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: true\nclients:\n  c1:\n    user: a\n    key: k1\n  c2:\n    user: a\n    key: k2\n"
+		cfg, err := config.LoadBytes([]byte(raw))
+		require.NoError(t, err)
+		require.Nil(t, cfg.Users["a"].AutoReserve)
+		require.True(t, cfg.Clients["c1"].AutoReserve)
+		require.True(t, cfg.Clients["c2"].AutoReserve)
+		require.Len(t, cfg.DeprecationWarnings, 1)
+		require.Contains(t, cfg.DeprecationWarnings[0], "deprecated")
+		require.Contains(t, cfg.DeprecationWarnings[0], "only on the clients that should")
+	})
+
+	t.Run("ignores true when a client already opts in", func(t *testing.T) {
+		raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: true\nclients:\n  c1:\n    user: a\n    key: k1\n    auto_reserve: true\n  c2:\n    user: a\n    key: k2\n"
+		cfg, err := config.LoadBytes([]byte(raw))
+		require.NoError(t, err)
+		require.Nil(t, cfg.Users["a"].AutoReserve)
+		require.True(t, cfg.Clients["c1"].AutoReserve)
+		require.False(t, cfg.Clients["c2"].AutoReserve)
+		require.Len(t, cfg.DeprecationWarnings, 1)
+		require.Contains(t, cfg.DeprecationWarnings[0], "ignored")
+	})
+
+	t.Run("warns and ignores explicit false", func(t *testing.T) {
+		raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: false\nclients:\n  c1:\n    user: a\n    key: k1\n"
+		cfg, err := config.LoadBytes([]byte(raw))
+		require.NoError(t, err)
+		require.Nil(t, cfg.Users["a"].AutoReserve)
+		require.False(t, cfg.Clients["c1"].AutoReserve)
+		require.Len(t, cfg.DeprecationWarnings, 1)
+		require.Contains(t, cfg.DeprecationWarnings[0], "no effect")
+	})
 }
 
 func FuzzLoadBytes(f *testing.F) {
@@ -879,6 +907,74 @@ models:
 			name: "output exceeds context",
 			yaml: base + "models:\n  m:\n    context_window: 8192\n    max_output_tokens: 16384\n",
 			want: "must not exceed context_window",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadBytes([]byte(tc.yaml))
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestPolicyBudgetsConfig(t *testing.T) {
+	base := `
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  alice_cli:
+    user: alice
+    key: sk-alice
+`
+	valid := base + `
+policy:
+  budgets:
+    session:
+      window: 5h
+      max_active_time: 30m
+    weekly:
+      window: 7d
+      max_active_time: 4h
+`
+	cfg, err := config.LoadBytes([]byte(valid))
+	require.NoError(t, err)
+	require.Len(t, cfg.Policy.Budgets, 2)
+	require.Equal(t, 5*time.Hour, cfg.Policy.Budgets["session"].Window)
+	require.Equal(t, 30*time.Minute, cfg.Policy.Budgets["session"].MaxActiveTime)
+	require.Equal(t, 7*24*time.Hour, cfg.Policy.MaxBudgetWindow())
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "invalid id",
+			yaml: base + "policy:\n  budgets:\n    Bad-ID:\n      window: 1h\n      max_active_time: 5m\n",
+			want: "id must match",
+		},
+		{
+			name: "window too short",
+			yaml: base + "policy:\n  budgets:\n    short:\n      window: 30s\n      max_active_time: 5s\n",
+			want: "whole number of minutes",
+		},
+		{
+			name: "fractional minute window",
+			yaml: base + "policy:\n  budgets:\n    frac:\n      window: 90s\n      max_active_time: 5s\n",
+			want: "whole number of minutes",
+		},
+		{
+			name: "non-positive limit",
+			yaml: base + "policy:\n  budgets:\n    zero:\n      window: 1h\n      max_active_time: 0s\n",
+			want: "must be positive",
+		},
+		{
+			name: "retention shorter than window on disk",
+			yaml: base + "storage:\n  path: /tmp/kapi-events.db\n  retention: 24h\npolicy:\n  budgets:\n    weekly:\n      window: 7d\n      max_active_time: 1h\n",
+			want: "storage.retention",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

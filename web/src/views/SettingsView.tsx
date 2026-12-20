@@ -278,7 +278,7 @@ export function SettingsView({ status }: SettingsViewProps) {
                 <th>User</th>
                 <th>API Key</th>
                 <th>Identity</th>
-                <th>Auto-Reserve</th>
+                <th>Triggers Auto-Reserve</th>
               </tr>
             </thead>
             <tbody>

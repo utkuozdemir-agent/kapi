@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 
 import { apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
+import { OverviewPulse } from '../components/OverviewPulse'
 import { denialReasonLabel, formatAge, formatElapsedMs, formatElapsedSince, formatTokens } from '../format'
 
 interface OverviewViewProps {
@@ -161,6 +162,8 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
           </div>
         )}
       </section>
+
+      <OverviewPulse mode="admin" onNavigate={onNavigate} />
 
       <section class="panel" aria-label="Recent activity">
         <div class="panel-head">

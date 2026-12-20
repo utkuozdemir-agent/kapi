@@ -240,6 +240,16 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 	}
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
 	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
+	cfg.Policy.Budgets = map[string]config.BudgetConfig{
+		"session": {
+			Window:        5 * time.Hour,
+			MaxActiveTime: 5 * time.Minute,
+		},
+		"weekly": {
+			Window:        7 * 24 * time.Hour,
+			MaxActiveTime: 30 * time.Minute,
+		},
+	}
 	proxyAddr := proxyListen
 	if strings.HasPrefix(proxyAddr, ":") {
 		proxyAddr = "127.0.0.1" + proxyAddr
@@ -362,8 +372,8 @@ func Seed(store *activity.Store, engine *policy.Engine, now time.Time) {
 	store.Flush()
 }
 
-// StartTrafficLoop emits one synthetic request every few seconds so Live Activity and Usage stay dynamic.
-func StartTrafficLoop(ctx context.Context, store *activity.Store, col *metrics.Collector) {
+// StartTrafficLoop emits one synthetic request every few seconds so Live Activity, Usage, and budgets stay dynamic.
+func StartTrafficLoop(ctx context.Context, store *activity.Store, engine *policy.Engine, col *metrics.Collector) {
 	go func() {
 		rng := rand.New(rand.NewPCG(demoSeed, uint64(time.Now().UnixNano()))) //nolint:gosec // demo PRNG seed
 		ticker := time.NewTicker(liveInterval)
@@ -374,7 +384,30 @@ func StartTrafficLoop(ctx context.Context, store *activity.Store, col *metrics.C
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				rec := store.Record(synthesizeEvent(rng, now.UTC()))
+				rec := synthesizeEvent(rng, now.UTC())
+				if engine != nil && !rec.Denied {
+					st := engine.StatusForUser(rec.UserID, rec.ClientID)
+					for _, b := range st.Budgets {
+						if b.Exhausted {
+							rec.Status = http.StatusTooManyRequests
+							rec.Denied = true
+							rec.Reason = "budget_exceeded"
+							rec.Duration = 0
+							rec.TTFT = 0
+							rec.DecodeSeconds = 0
+							rec.HasUsage = false
+							rec.InputTokens = 0
+							rec.CacheReadTokens = 0
+							rec.OutputTokens = 0
+
+							break
+						}
+					}
+				}
+				rec = store.Record(rec)
+				if engine != nil && !rec.Denied && rec.Duration > 0 {
+					engine.RecordBudgetUsage(rec.UserID, rec.At, rec.Duration)
+				}
 				if col != nil {
 					col.Record(rec)
 				}
@@ -386,8 +419,8 @@ func StartTrafficLoop(ctx context.Context, store *activity.Store, col *metrics.C
 func sampleDiurnalTime(rng *rand.Rand, start, end time.Time) time.Time {
 	span := end.Sub(start)
 	for {
-		// Bias slightly toward recent days so 24h and 7d feel dense too.
-		u := math.Pow(rng.Float64(), 0.72)
+		// Exponent > 1 biases toward recent days so 24h and 7d views and demo budgets feel alive.
+		u := math.Pow(rng.Float64(), 1.4)
 		ts := end.Add(-time.Duration(u * float64(span)))
 		hour := float64(ts.Hour())
 		// Smooth diurnal activity curve peaking around 15:00 local-ish UTC.

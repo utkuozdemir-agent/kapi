@@ -27,6 +27,13 @@ upstream:
 
 policy:
   default_member_access: deny # new models stay hidden from members until enabled in the UI
+  budgets:
+    session:
+      window: 5h
+      max_active_time: 30m
+    weekly:
+      window: 7d
+      max_active_time: 4h
 
 users:
   alice:

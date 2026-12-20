@@ -354,8 +354,8 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		ver = "dev"
 	}
 
-	me, meAccess, selfReserveAllowed := buildMemberCaller(snap, caller)
-	selfRes := buildSelfReservationConfig(snap, caller.UserID, meAccess, selfReserveAllowed)
+	me, meAccess, selfReserveAllowed, meBudgets := buildMemberCaller(snap, caller)
+	selfRes := buildSelfReservationConfig(snap, caller.UserID, meAccess, selfReserveAllowed, meBudgets)
 	myReqs, activeUsers := buildMemberActivitySummary(snap.ActiveRequestList, caller.UserID)
 	topUpstream, upstreams := s.buildMemberUpstreams(snap, allowedModels)
 	models := s.buildMemberModels(snap, allowedModels)
@@ -384,7 +384,10 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	}
 }
 
-func buildMemberCaller(snap policy.Snapshot, caller PortalCaller) (portalapi.MemberCaller, policy.AccessState, bool) {
+func buildMemberCaller(
+	snap policy.Snapshot,
+	caller PortalCaller,
+) (portalapi.MemberCaller, policy.AccessState, bool, []policy.BudgetStatus) {
 	var meSnap policy.UserSnapshot
 	foundMe := false
 	for _, u := range snap.Users {
@@ -439,8 +442,8 @@ func buildMemberCaller(snap policy.Snapshot, caller PortalCaller) (portalapi.Mem
 	}
 
 	var arCooldown *string
-	if meSnap.AutoReserveCooldown > 0 {
-		arCooldown = optional(formatCooldown(meSnap.AutoReserveCooldown))
+	if meSnap.AutoReserveEnabled && meSnap.AutoReserveCustomCooldown > 0 {
+		arCooldown = optional(formatCooldown(meSnap.AutoReserveCustomCooldown))
 	}
 
 	role := portalapi.Member
@@ -469,7 +472,32 @@ func buildMemberCaller(snap policy.Snapshot, caller PortalCaller) (portalapi.Mem
 		me.Name = meSnap.Name
 	}
 
-	return me, meSnap.AccessState, meSnap.SelfReserveEnabled
+	if len(meSnap.Budgets) > 0 {
+		budgets := make([]portalapi.UserBudget, 0, len(meSnap.Budgets))
+		for _, bs := range meSnap.Budgets {
+			b := portalapi.UserBudget{
+				Id:            bs.ID,
+				Label:         bs.Label,
+				WindowSeconds: bs.WindowSeconds,
+				UsedSeconds:   bs.UsedSeconds,
+				LimitSeconds:  bs.LimitSeconds,
+				Utilization:   bs.Utilization,
+				Exhausted:     bs.Exhausted,
+			}
+			if bs.AvailableAt > 0 {
+				t := time.Unix(bs.AvailableAt, 0).UTC()
+				b.AvailableAt = &t
+			}
+			if bs.OldestExpires > 0 {
+				t := time.Unix(bs.OldestExpires, 0).UTC()
+				b.OldestExpires = &t
+			}
+			budgets = append(budgets, b)
+		}
+		me.Budgets = &budgets
+	}
+
+	return me, meSnap.AccessState, meSnap.SelfReserveEnabled, meSnap.Budgets
 }
 
 func buildMemberActivitySummary(
@@ -624,7 +652,11 @@ func (s *Server) buildMemberModels(snap policy.Snapshot, allowedModels map[strin
 
 // Keep in sync with web/src/portalPreview.ts (admin read-only "View as user" preview).
 func buildSelfReservationConfig(
-	snap policy.Snapshot, callerID string, access policy.AccessState, selfReserveAllowed bool,
+	snap policy.Snapshot,
+	callerID string,
+	access policy.AccessState,
+	selfReserveAllowed bool,
+	budgets []policy.BudgetStatus,
 ) portalapi.SelfReservationConfig {
 	maxDur := snap.MemberReservationMaxDuration
 	cfg := portalapi.SelfReservationConfig{
@@ -655,6 +687,9 @@ func buildSelfReservationConfig(
 	case access == policy.AccessDeniedBlocked || access == policy.AccessDeniedBlockedIndef:
 		reason := "Your access is currently paused."
 		cfg.BlockedReason = &reason
+	case hasExhaustedBudget(budgets):
+		reason := "Your usage budget is exhausted."
+		cfg.BlockedReason = &reason
 	case snap.ReservationState == policy.ReservationManual:
 		if snap.ReservationHolderID == callerID {
 			reason := "You already hold a reservation."
@@ -671,6 +706,16 @@ func buildSelfReservationConfig(
 	}
 
 	return cfg
+}
+
+func hasExhaustedBudget(budgets []policy.BudgetStatus) bool {
+	for _, b := range budgets {
+		if b.Exhausted {
+			return true
+		}
+	}
+
+	return false
 }
 
 func formatDurationLabel(d time.Duration) string {

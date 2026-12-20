@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -110,11 +111,17 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		for _, w := range cfg.DeprecationWarnings {
+			logger.Warn(w)
+		}
 	}
 
 	engine, err := policy.New(cfg, cfg.StateFile, time.Now)
 	if err != nil {
 		return err
+	}
+	for _, w := range engine.StartupWarnings() {
+		logger.Warn(w)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -163,6 +170,7 @@ func run() error {
 	if demoMode {
 		demo.Seed(actStore, engine, time.Now())
 	}
+	seedBudgets(cfg, actStore, engine, demoMode, logger)
 
 	proxySrv, err := proxy.New(cfg, engine, col, actStore, logger)
 	if err != nil {
@@ -206,7 +214,7 @@ func run() error {
 	}
 	initCancel()
 	if demoMode {
-		demo.StartTrafficLoop(ctx, actStore, col)
+		demo.StartTrafficLoop(ctx, actStore, engine, col)
 	} else {
 		startModelRefreshLoop(ctx, proxySrv, logger)
 	}
@@ -326,4 +334,41 @@ func serveAndShutdown(ctx context.Context, logger *slog.Logger, servers []namedS
 	})
 
 	return g.Wait()
+}
+
+func seedBudgets(
+	cfg config.Config,
+	actStore *activity.Store,
+	engine *policy.Engine,
+	demoMode bool,
+	logger *slog.Logger,
+) {
+	maxWindow := cfg.Policy.MaxBudgetWindow()
+	if maxWindow <= 0 {
+		return
+	}
+
+	storagePath := strings.TrimSpace(cfg.Storage.Path)
+	if !demoMode && (storagePath == "" || storagePath == ":memory:") {
+		logger.Warn("policy.budgets is configured with in-memory storage, so budgets reset on restart")
+	}
+
+	seedCtx, seedCancel := context.WithTimeout(context.Background(), startupRefreshTimeout)
+	buckets, seedErr := actStore.LoadActiveTimeBuckets(seedCtx, time.Now().UTC().Add(-maxWindow).Truncate(time.Minute))
+	seedCancel()
+	if seedErr != nil {
+		logger.Error("failed to seed budget usage from activity store", "error", seedErr)
+
+		return
+	}
+
+	pb := make([]policy.ActiveTimeBucket, 0, len(buckets))
+	for _, b := range buckets {
+		pb = append(pb, policy.ActiveTimeBucket{
+			UserID:     b.UserID,
+			Minute:     b.Minute,
+			DurationNs: b.DurationNs,
+		})
+	}
+	engine.SeedBudgetUsage(pb)
 }

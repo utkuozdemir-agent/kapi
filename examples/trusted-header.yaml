@@ -23,7 +23,6 @@ users:
   alice:
     name: Alice
     role: admin
-    auto_reserve: true # every request of Alice claims the server, from any of her clients
     self_reserve: true # allow Alice to place bounded self-reservations in the portal
   bob:
     name: Bob
@@ -33,6 +32,7 @@ clients:
   alice_tailnet:
     user: alice
     identity: alice@example.com # matched case-insensitively against Tailscale-User-Login
+    auto_reserve: true # foreground requests from this client claim the server for Alice
   bob_tailnet:
     user: bob
     identity: bob@example.com

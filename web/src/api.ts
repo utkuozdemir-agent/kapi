@@ -23,6 +23,7 @@ export type ModelUsage = components['schemas']['ModelUsage']
 export type UserUsage = components['schemas']['UserUsage']
 export type KindUsage = components['schemas']['KindUsage']
 export type DenialUsage = components['schemas']['DenialUsage']
+export type UserBudget = components['schemas']['UserBudget']
 
 export class APIError extends Error {
   status: number

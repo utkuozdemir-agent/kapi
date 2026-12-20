@@ -25,6 +25,8 @@ function buildSelfReservation(status: Status, userId: string, access: string, se
     blockedReason = 'Maintenance mode is active.'
   } else if (access === 'paused') {
     blockedReason = 'Your access is currently paused.'
+  } else if (status.users.find((u) => u.id === userId)?.budgets?.some((b) => b.exhausted)) {
+    blockedReason = 'Your usage budget is exhausted.'
   } else if (status.reservation?.kind === 'manual') {
     blockedReason =
       status.reservation.user === userId
@@ -164,6 +166,7 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
       clients: user.clients,
       session_requests: user.session_requests,
       session_tokens: user.session_tokens,
+      budgets: user.budgets,
     },
     maintenance: status.maintenance,
     upstream: {

@@ -12,6 +12,7 @@ export type PortalUsageReport = components['schemas']['UsageReport']
 export type PortalSharedUsageReport = components['schemas']['SharedUsageReport']
 export type PortalUsageGroupBy = components['schemas']['PortalUsageGroupBy']
 export type PortalUsageRange = components['schemas']['UsageRange']
+export type PortalUserBudget = components['schemas']['UserBudget']
 
 export function getMyStatus(signal?: AbortSignal): Promise<MemberStatus> {
   return apiRequest<MemberStatus>('GET', '/me/status', undefined, signal)

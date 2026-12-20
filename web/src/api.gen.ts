@@ -232,11 +232,36 @@ export interface paths {
         get?: never;
         /**
          * Turn a user's Auto-Reserve on or off, or set its cooldown.
-         * @description The setting is stored and overrides the configuration until changed again. Turning Auto-Reserve off
-         *     releases an active Auto-Reserve held by the user.
+         * @description Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
+         *     the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
+         *     `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
+         *     cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
          */
         put: operations["setUserAutoReserve"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/{user}/budgets/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset all rolling usage budgets for one user.
+         * @description Stores a reset watermark for the user in state.yaml and clears their in-memory rolling budget
+         *     buckets immediately without modifying retained request history.
+         */
+        post: operations["resetUserBudgets"];
         delete?: never;
         options?: never;
         head?: never;
@@ -404,7 +429,7 @@ export interface components {
         };
         AutoReserveRequest: {
             enabled: boolean;
-            /** @description How long the reservation is held after the user's last request. Defaults to the configured cooldown. */
+            /** @description How long the reservation is held after the user's last triggering request. Defaults to the configured cooldown. */
             cooldown?: components["schemas"]["Duration"];
         };
         SelfReservationPolicyRequest: {
@@ -516,9 +541,9 @@ export interface components {
             start_at?: string;
             /** @description Manual reservations only. True when placed by the holder from the member portal. */
             self_reserved?: boolean;
-            /** @description Auto-Reserve only. True while a request of the holder is running. */
+            /** @description Auto-Reserve only. True while a triggering request of the holder is running. */
             in_use?: boolean;
-            /** @description Auto-Reserve only. How long it is held after the holder's last request ends. */
+            /** @description Auto-Reserve only. How long it is held after the holder's last triggering request ends. */
             cooldown?: components["schemas"]["Duration"];
         };
         User: {
@@ -551,6 +576,30 @@ export interface components {
             session_requests: number;
             /** Format: int64 */
             session_tokens: number;
+            budgets?: components["schemas"]["UserBudget"][];
+        };
+        UserBudget: {
+            id: components["schemas"]["ID"];
+            label: string;
+            /** Format: int64 */
+            window_seconds: number;
+            /** Format: double */
+            used_seconds: number;
+            /** Format: double */
+            limit_seconds: number;
+            /** Format: double */
+            utilization: number;
+            exhausted: boolean;
+            /**
+             * Format: date-time
+             * @description When an exhausted rolling budget drops below its limit.
+             */
+            available_at?: string;
+            /**
+             * Format: date-time
+             * @description When the oldest active charge in this window expires.
+             */
+            oldest_expires?: string;
         };
         Pause: {
             /**
@@ -562,11 +611,12 @@ export interface components {
         };
         UserAutoReserve: {
             enabled: boolean;
+            /** @description Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`. */
             cooldown?: components["schemas"]["Duration"];
         };
         Client: {
             id: string;
-            /** @description True when the client is in the configured Auto-Reserve subset of its user. */
+            /** @description Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled. */
             auto_reserve: boolean;
         };
         /** @enum {string} */
@@ -957,7 +1007,6 @@ export interface components {
             name: string;
             /** @enum {string} */
             role: "admin" | "member";
-            auto_reserve: boolean;
             self_reserve: boolean;
         };
         ConfigClient: {
@@ -1392,6 +1441,28 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    resetUserBudgets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user's budgets are reset. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: components["responses"]["NotFound"];
         };
     };

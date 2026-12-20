@@ -164,6 +164,24 @@ export interface components {
             session_requests: number;
             /** Format: int64 */
             session_tokens: number;
+            budgets?: components["schemas"]["UserBudget"][];
+        };
+        UserBudget: {
+            id: components["schemas"]["ID"];
+            label: string;
+            /** Format: int64 */
+            window_seconds: number;
+            /** Format: double */
+            used_seconds: number;
+            /** Format: double */
+            limit_seconds: number;
+            /** Format: double */
+            utilization: number;
+            exhausted: boolean;
+            /** Format: date-time */
+            available_at?: string;
+            /** Format: date-time */
+            oldest_expires?: string;
         };
         MemberUpstream: {
             id?: string;
@@ -185,7 +203,9 @@ export interface components {
             reason?: string;
             /** Format: date-time */
             start_at?: string;
+            /** @description Auto-Reserve only. True while a triggering request of the holder is running. */
             in_use?: boolean;
+            /** @description Auto-Reserve only. How long it is held after the holder's last triggering request ends. */
             cooldown?: components["schemas"]["Duration"];
         };
         MemberModel: {
@@ -220,10 +240,12 @@ export interface components {
         };
         UserAutoReserve: {
             enabled: boolean;
+            /** @description Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`. */
             cooldown?: components["schemas"]["Duration"];
         };
         Client: {
             id: string;
+            /** @description Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled. */
             auto_reserve: boolean;
         };
         /** @enum {string} */
@@ -729,6 +751,15 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
+            /** @description Caller's rolling usage budget is exhausted. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     cancelMyReservation: {

@@ -479,7 +479,7 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 		"carol": {Name: "Carol", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"admin_cli": {User: "admin", Key: "k-admin"},
+		"admin_cli": {User: "admin", Key: "k-admin", AutoReserve: true},
 		"carol_ts":  {User: "carol", Identity: "carol@example.com"},
 	}
 
@@ -632,7 +632,7 @@ func TestEndToEndMaintenanceDrain(t *testing.T) {
 		"admin": {Name: "Admin", Role: config.RoleAdmin},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"admin_cli": {User: "admin", Key: "k-admin"},
+		"admin_cli": {User: "admin", Key: "k-admin", AutoReserve: true},
 	}
 
 	eng, err := policy.New(cfg, "", time.Now)

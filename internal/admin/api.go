@@ -210,7 +210,8 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, policy.ErrNoReservation),
 		errors.Is(err, policy.ErrIndefiniteReservation),
 		errors.Is(err, policy.ErrStaleReservation),
-		errors.Is(err, policy.ErrModelInUse):
+		errors.Is(err, policy.ErrModelInUse),
+		errors.Is(err, policy.ErrNoAutoReserveClient):
 		writeAPIError(w, http.StatusConflict, "conflict", err.Error())
 	default:
 		s.logger.Error("control API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
@@ -614,6 +615,16 @@ func (c controlAPI) SetSelfReservationPolicy(
 	return api.SetSelfReservationPolicy204Response{}, nil
 }
 
+func (c controlAPI) ResetUserBudgets(
+	_ context.Context, req api.ResetUserBudgetsRequestObject,
+) (api.ResetUserBudgetsResponseObject, error) {
+	if err := c.s.engine.ResetUserBudgets(req.User); err != nil {
+		return nil, err
+	}
+
+	return api.ResetUserBudgets204Response{}, nil
+}
+
 func (c controlAPI) SetUserSelfReserve(
 	_ context.Context, req api.SetUserSelfReserveRequestObject,
 ) (api.SetUserSelfReserveResponseObject, error) {
@@ -973,8 +984,8 @@ func apiUser(u policy.UserSnapshot) api.User {
 		out.AvailableAt = &at
 	}
 
-	if u.AutoReserveEnabled && u.AutoReserveCooldown > 0 {
-		out.AutoReserve.Cooldown = optional(formatCooldown(u.AutoReserveCooldown))
+	if u.AutoReserveEnabled && u.AutoReserveCustomCooldown > 0 {
+		out.AutoReserve.Cooldown = optional(formatCooldown(u.AutoReserveCustomCooldown))
 	}
 
 	if u.PausePreset != "" {
@@ -985,8 +996,33 @@ func apiUser(u policy.UserSnapshot) api.User {
 		out.ActiveModels = &u.ActiveModels
 	}
 
-	for _, c := range u.Clients {
-		out.Clients = append(out.Clients, api.Client{Id: c.ID, AutoReserve: c.AutoReserve})
+	for _, cl := range u.Clients {
+		out.Clients = append(out.Clients, api.Client{Id: cl.ID, AutoReserve: cl.AutoReserve})
+	}
+
+	if len(u.Budgets) > 0 {
+		budgets := make([]api.UserBudget, 0, len(u.Budgets))
+		for _, bs := range u.Budgets {
+			b := api.UserBudget{
+				Id:            bs.ID,
+				Label:         bs.Label,
+				WindowSeconds: bs.WindowSeconds,
+				UsedSeconds:   bs.UsedSeconds,
+				LimitSeconds:  bs.LimitSeconds,
+				Utilization:   bs.Utilization,
+				Exhausted:     bs.Exhausted,
+			}
+			if bs.AvailableAt > 0 {
+				t := time.Unix(bs.AvailableAt, 0).UTC()
+				b.AvailableAt = &t
+			}
+			if bs.OldestExpires > 0 {
+				t := time.Unix(bs.OldestExpires, 0).UTC()
+				b.OldestExpires = &t
+			}
+			budgets = append(budgets, b)
+		}
+		out.Budgets = &budgets
 	}
 
 	return out
@@ -1083,7 +1119,6 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 			Id:          id,
 			Name:        u.Name,
 			Role:        api.ConfigUserRole(u.Role),
-			AutoReserve: u.AutoReserve,
 			SelfReserve: u.SelfReserve,
 		})
 	}

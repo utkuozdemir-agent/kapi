@@ -10,32 +10,49 @@ import {
 import type { MemberStatus } from '../portalApi'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
+import { OverviewPulse } from '../components/OverviewPulse'
+import { exhaustedBudgetSummary, UsageLimitsCard } from '../components/UsageLimitsCard'
 
 interface PortalOverviewViewProps {
   status: MemberStatus
   nowMs: number
+  previewMode?: boolean
   onNavigate: (to: string) => void
 }
 
-function accessLabel(access: MemberStatus['me']['access']): { label: string; tone: string } {
+function accessLabel(
+  access: MemberStatus['me']['access'],
+  hasExhaustedBudget: boolean,
+): { label: string; tone: string } {
   switch (access) {
-    case 'holding_reservation':
-      return { label: 'Holding reservation', tone: 'purple' }
-    case 'holding_auto_reserve':
-      return { label: 'Holding auto-reserve', tone: 'info' }
     case 'waiting':
       return { label: 'Waiting', tone: 'warn' }
     case 'paused':
       return { label: 'Paused', tone: 'fail' }
+    case 'holding_reservation':
+      return hasExhaustedBudget
+        ? { label: 'Budget exhausted', tone: 'warn' }
+        : { label: 'Holding reservation', tone: 'purple' }
+    case 'holding_auto_reserve':
+      return hasExhaustedBudget
+        ? { label: 'Budget exhausted', tone: 'warn' }
+        : { label: 'Holding auto-reserve', tone: 'info' }
     default:
-      return { label: 'Available', tone: 'ok' }
+      return hasExhaustedBudget
+        ? { label: 'Budget exhausted', tone: 'warn' }
+        : { label: 'Available', tone: 'ok' }
   }
 }
 
-export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverviewViewProps) {
+export function PortalOverviewView({
+  status,
+  nowMs,
+  previewMode,
+  onNavigate,
+}: PortalOverviewViewProps) {
   const [search, setSearch] = useState('')
   const showUpstreamCol = (status.upstreams?.length ?? 0) > 1
-  const badge = accessLabel(status.me.access)
+  const badge = accessLabel(status.me.access, Boolean(exhaustedBudgetSummary(status.me.budgets)))
 
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -64,9 +81,23 @@ export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverview
             <span class={`badge ${badge.tone}`}>{badge.label}</span>
           </div>
           <div class="kpi-sub">
-            {status.me.auto_reserve.enabled
-              ? `Auto-Reserve on (${status.me.auto_reserve.cooldown ?? status.auto_reserve_cooldown ?? '-'})`
-              : 'Auto-Reserve off'}
+            {(() => {
+              if (!status.me.auto_reserve.enabled) {
+                return 'Auto-Reserve off'
+              }
+              const cd = status.me.auto_reserve.cooldown ?? status.auto_reserve_cooldown ?? '-'
+              if (status.me.client) {
+                const meClient = status.me.clients.find((c) => c.id === status.me.client)
+                return meClient?.auto_reserve
+                  ? `Auto-Reserve on (${cd}), this client triggers`
+                  : `Auto-Reserve on (${cd}), this client does not trigger`
+              }
+              const names = status.me.clients
+                .filter((c) => c.auto_reserve)
+                .map((c) => c.id)
+                .join(', ')
+              return names ? `Auto-Reserve on (${cd}), via ${names}` : `Auto-Reserve on (${cd})`
+            })()}
           </div>
         </div>
 
@@ -118,6 +149,15 @@ export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverview
           </div>
         </div>
       </div>
+
+      <UsageLimitsCard budgets={status.me.budgets} nowMs={nowMs} />
+
+      <OverviewPulse
+        mode={previewMode ? 'preview' : 'portal'}
+        previewUserId={previewMode ? status.me.id : undefined}
+        compact
+        onNavigate={onNavigate}
+      />
 
       <section class="panel">
         <div class="panel-head">

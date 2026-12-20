@@ -192,6 +192,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "429":
+          description: Caller's rolling usage budget is exhausted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       operationId: cancelMyReservation
       summary: Cancel an active self-reservation held by the authenticated caller.
@@ -388,6 +394,38 @@ components:
         session_tokens:
           type: integer
           format: int64
+        budgets:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserBudget"
+    UserBudget:
+      type: object
+      required: [id, label, window_seconds, used_seconds, limit_seconds, utilization, exhausted]
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        label:
+          type: string
+        window_seconds:
+          type: integer
+          format: int64
+        used_seconds:
+          type: number
+          format: double
+        limit_seconds:
+          type: number
+          format: double
+        utilization:
+          type: number
+          format: double
+        exhausted:
+          type: boolean
+        available_at:
+          type: string
+          format: date-time
+        oldest_expires:
+          type: string
+          format: date-time
     MemberUpstream:
       type: object
       required: [healthy]
@@ -428,8 +466,11 @@ components:
           format: date-time
         in_use:
           type: boolean
+          description: Auto-Reserve only. True while a triggering request of the holder is running.
         cooldown:
-          $ref: "#/components/schemas/Duration"
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: Auto-Reserve only. How long it is held after the holder's last triggering request ends.
     MemberModel:
       type: object
       required: [id]
@@ -498,7 +539,9 @@ components:
         enabled:
           type: boolean
         cooldown:
-          $ref: "#/components/schemas/Duration"
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`.
     Client:
       type: object
       required: [id, auto_reserve]
@@ -507,6 +550,7 @@ components:
           type: string
         auto_reserve:
           type: boolean
+          description: Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
     ModelKind:
       type: string
       enum: [chat, embedding, image, audio, rerank, decision]

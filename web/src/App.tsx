@@ -228,7 +228,12 @@ function AdminApp() {
         )}
 
         {previewRoute.path === '/' && (
-          <PortalOverviewView status={previewStatus} nowMs={nowMs} onNavigate={previewNavigate} />
+          <PortalOverviewView
+            status={previewStatus}
+            nowMs={nowMs}
+            previewMode
+            onNavigate={previewNavigate}
+          />
         )}
         {previewRoute.path === '/activity' && (
           <ActivityView

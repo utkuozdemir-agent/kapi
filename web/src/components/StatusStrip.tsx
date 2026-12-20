@@ -61,7 +61,7 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
     badgeTone = 'info'
     badgeText = `AUTO-RESERVED · ${res.user_name}`
     detail = res.in_use
-      ? `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last request.`
+      ? `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.`
       : `Until ${formatClockWithRemaining(res.until, nowMs)}.`
   }
 

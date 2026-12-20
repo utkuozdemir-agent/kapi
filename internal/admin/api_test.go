@@ -207,24 +207,33 @@ func TestAPIPauseAndAutoReserve(t *testing.T) {
 	require.Equal(t, api.Allowed, bob.Access)
 	require.Nil(t, bob.Pause)
 
+	// Bob has no opted-in auto_reserve client, so enabling returns 409 Conflict.
 	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{}`, http.StatusBadRequest)
 	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":false,"cooldown":"5m"}`,
 		http.StatusBadRequest)
 	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":true,"cooldown":"-5m"}`,
 		http.StatusBadRequest)
+	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":true}`, http.StatusConflict)
 	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":true,"cooldown":"90m"}`,
+		http.StatusConflict)
+
+	// Alice has alice_cli with auto_reserve: true.
+	f.do(t, http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":true,"cooldown":"90m"}`,
 		http.StatusNoContent)
 
-	bob = findUser(t, f.status(t), "bob")
-	require.True(t, bob.AutoReserve.Enabled)
-	require.Equal(t, "90m", *bob.AutoReserve.Cooldown)
+	alice := findUser(t, f.status(t), "alice")
+	require.True(t, alice.AutoReserve.Enabled)
+	require.NotNil(t, alice.AutoReserve.Cooldown)
+	require.Equal(t, "90m", *alice.AutoReserve.Cooldown)
 
-	// Without a cooldown the configured default applies.
-	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":true}`, http.StatusNoContent)
-	require.Equal(t, "10m", *findUser(t, f.status(t), "bob").AutoReserve.Cooldown)
+	// Without a cooldown the override is cleared so the configured default applies and cooldown is omitted.
+	f.do(t, http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":true}`, http.StatusNoContent)
+	alice = findUser(t, f.status(t), "alice")
+	require.True(t, alice.AutoReserve.Enabled)
+	require.Nil(t, alice.AutoReserve.Cooldown)
 
-	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":false}`, http.StatusNoContent)
-	require.False(t, findUser(t, f.status(t), "bob").AutoReserve.Enabled)
+	f.do(t, http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":false}`, http.StatusNoContent)
+	require.False(t, findUser(t, f.status(t), "alice").AutoReserve.Enabled)
 }
 
 func TestAPIAutoReservationStatus(t *testing.T) {

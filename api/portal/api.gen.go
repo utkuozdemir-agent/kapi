@@ -288,6 +288,7 @@ type ActivityPage struct {
 
 // Client defines model for Client.
 type Client struct {
+	// AutoReserve Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
 	AutoReserve bool   `json:"auto_reserve"`
 	Id          string `json:"id"`
 }
@@ -339,6 +340,7 @@ type MemberCaller struct {
 	Access          MemberCallerAccess `json:"access"`
 	AutoReserve     UserAutoReserve    `json:"auto_reserve"`
 	AvailableAt     *time.Time         `json:"available_at,omitempty"`
+	Budgets         *[]UserBudget      `json:"budgets,omitempty"`
 	Client          string             `json:"client"`
 	Clients         []Client           `json:"clients"`
 	Id              ID                 `json:"id"`
@@ -371,7 +373,10 @@ type MemberModel struct {
 
 // MemberReservation defines model for MemberReservation.
 type MemberReservation struct {
-	Cooldown     *Duration             `json:"cooldown,omitempty"`
+	// Cooldown Auto-Reserve only. How long it is held after the holder's last triggering request ends.
+	Cooldown *Duration `json:"cooldown,omitempty"`
+
+	// InUse Auto-Reserve only. True while a triggering request of the holder is running.
 	InUse        *bool                 `json:"in_use,omitempty"`
 	IsMine       bool                  `json:"is_mine"`
 	Kind         MemberReservationKind `json:"kind"`
@@ -629,8 +634,22 @@ type UsageTimeseries struct {
 
 // UserAutoReserve defines model for UserAutoReserve.
 type UserAutoReserve struct {
+	// Cooldown Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`.
 	Cooldown *Duration `json:"cooldown,omitempty"`
 	Enabled  bool      `json:"enabled"`
+}
+
+// UserBudget defines model for UserBudget.
+type UserBudget struct {
+	AvailableAt   *time.Time `json:"available_at,omitempty"`
+	Exhausted     bool       `json:"exhausted"`
+	Id            ID         `json:"id"`
+	Label         string     `json:"label"`
+	LimitSeconds  float64    `json:"limit_seconds"`
+	OldestExpires *time.Time `json:"oldest_expires,omitempty"`
+	UsedSeconds   float64    `json:"used_seconds"`
+	Utilization   float64    `json:"utilization"`
+	WindowSeconds int64      `json:"window_seconds"`
 }
 
 // UserUsage defines model for UserUsage.
@@ -1480,6 +1499,20 @@ func (response SetMyReservation409JSONResponse) VisitSetMyReservationResponse(w 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyReservation429JSONResponse Error
+
+func (response SetMyReservation429JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(429)
 	_, err := buf.WriteTo(w)
 	return err
 }

@@ -319,14 +319,14 @@ type ActivityPage struct {
 
 // AutoReserveRequest defines model for AutoReserveRequest.
 type AutoReserveRequest struct {
-	// Cooldown How long the reservation is held after the user's last request. Defaults to the configured cooldown.
+	// Cooldown How long the reservation is held after the user's last triggering request. Defaults to the configured cooldown.
 	Cooldown *Duration `json:"cooldown,omitempty"`
 	Enabled  bool      `json:"enabled"`
 }
 
 // Client defines model for Client.
 type Client struct {
-	// AutoReserve True when the client is in the configured Auto-Reserve subset of its user.
+	// AutoReserve Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
 	AutoReserve bool   `json:"auto_reserve"`
 	Id          string `json:"id"`
 }
@@ -410,7 +410,6 @@ type ConfigUpstream struct {
 
 // ConfigUser defines model for ConfigUser.
 type ConfigUser struct {
-	AutoReserve bool           `json:"auto_reserve"`
 	Id          string         `json:"id"`
 	Name        string         `json:"name"`
 	Role        ConfigUserRole `json:"role"`
@@ -559,10 +558,10 @@ type RefreshModelsResponse struct {
 
 // Reservation defines model for Reservation.
 type Reservation struct {
-	// Cooldown Auto-Reserve only. How long it is held after the holder's last request ends.
+	// Cooldown Auto-Reserve only. How long it is held after the holder's last triggering request ends.
 	Cooldown *Duration `json:"cooldown,omitempty"`
 
-	// InUse Auto-Reserve only. True while a request of the holder is running.
+	// InUse Auto-Reserve only. True while a triggering request of the holder is running.
 	InUse  *bool           `json:"in_use,omitempty"`
 	Kind   ReservationKind `json:"kind"`
 	Reason *string         `json:"reason,omitempty"`
@@ -823,9 +822,10 @@ type User struct {
 	AutoReserve  UserAutoReserve `json:"auto_reserve"`
 
 	// AvailableAt Earliest estimated time when the user can run inference. Absent when available now or indefinite.
-	AvailableAt *time.Time `json:"available_at,omitempty"`
-	Clients     []Client   `json:"clients"`
-	Id          ID         `json:"id"`
+	AvailableAt *time.Time    `json:"available_at,omitempty"`
+	Budgets     *[]UserBudget `json:"budgets,omitempty"`
+	Clients     []Client      `json:"clients"`
+	Id          ID            `json:"id"`
 
 	// Indefinite True when the user is unavailable indefinitely (manual reservation, pause, or maintenance).
 	Indefinite *bool      `json:"indefinite,omitempty"`
@@ -849,9 +849,25 @@ type UserRole string
 
 // UserAutoReserve defines model for UserAutoReserve.
 type UserAutoReserve struct {
-	// Cooldown A Go duration string such as `30m` or `2h`, greater than zero.
+	// Cooldown Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`.
 	Cooldown *Duration `json:"cooldown,omitempty"`
 	Enabled  bool      `json:"enabled"`
+}
+
+// UserBudget defines model for UserBudget.
+type UserBudget struct {
+	// AvailableAt When an exhausted rolling budget drops below its limit.
+	AvailableAt  *time.Time `json:"available_at,omitempty"`
+	Exhausted    bool       `json:"exhausted"`
+	Id           ID         `json:"id"`
+	Label        string     `json:"label"`
+	LimitSeconds float64    `json:"limit_seconds"`
+
+	// OldestExpires When the oldest active charge in this window expires.
+	OldestExpires *time.Time `json:"oldest_expires,omitempty"`
+	UsedSeconds   float64    `json:"used_seconds"`
+	Utilization   float64    `json:"utilization"`
+	WindowSeconds int64      `json:"window_seconds"`
 }
 
 // UserModelAccessRequest defines model for UserModelAccessRequest.
@@ -1044,6 +1060,9 @@ type ServerInterface interface {
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(w http.ResponseWriter, r *http.Request, user UserID)
+	// ResetUserBudgets Reset all rolling usage budgets for one user.
+	// (POST /users/{user}/budgets/reset)
+	ResetUserBudgets(w http.ResponseWriter, r *http.Request, user UserID)
 	// ResumeUser End a user's pause.
 	// (DELETE /users/{user}/pause)
 	ResumeUser(w http.ResponseWriter, r *http.Request, user UserID)
@@ -1709,6 +1728,32 @@ func (siw *ServerInterfaceWrapper) SetUserAutoReserve(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// ResetUserBudgets operation middleware
+func (siw *ServerInterfaceWrapper) ResetUserBudgets(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user UserID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResetUserBudgets(w, r, user)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ResumeUser operation middleware
 func (siw *ServerInterfaceWrapper) ResumeUser(w http.ResponseWriter, r *http.Request) {
 
@@ -1923,6 +1968,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/pause", wrapper.ResumeUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/pause", wrapper.PauseUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve", wrapper.SetUserAutoReserve)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users/{user}/budgets/reset", wrapper.ResetUserBudgets)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/self-reserve", wrapper.SetUserSelfReserve)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/models", wrapper.PruneModel)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models", wrapper.SetModelAccess)
@@ -2681,6 +2727,50 @@ func (response SetUserAutoReserve404JSONResponse) VisitSetUserAutoReserveRespons
 	return err
 }
 
+type SetUserAutoReserve409JSONResponse struct{ ConflictJSONResponse }
+
+func (response SetUserAutoReserve409JSONResponse) VisitSetUserAutoReserveResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResetUserBudgetsRequestObject struct {
+	User UserID `json:"user"`
+}
+
+type ResetUserBudgetsResponseObject interface {
+	VisitResetUserBudgetsResponse(w http.ResponseWriter) error
+}
+
+type ResetUserBudgets204Response struct {
+}
+
+func (response ResetUserBudgets204Response) VisitResetUserBudgetsResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type ResetUserBudgets404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ResetUserBudgets404JSONResponse) VisitResetUserBudgetsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ResumeUserRequestObject struct {
 	User UserID `json:"user"`
 }
@@ -2877,6 +2967,9 @@ type StrictServerInterface interface {
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(ctx context.Context, request SetUserAutoReserveRequestObject) (SetUserAutoReserveResponseObject, error)
+	// ResetUserBudgets Reset all rolling usage budgets for one user.
+	// (POST /users/{user}/budgets/reset)
+	ResetUserBudgets(ctx context.Context, request ResetUserBudgetsRequestObject) (ResetUserBudgetsResponseObject, error)
 	// ResumeUser End a user's pause.
 	// (DELETE /users/{user}/pause)
 	ResumeUser(ctx context.Context, request ResumeUserRequestObject) (ResumeUserResponseObject, error)
@@ -3471,6 +3564,32 @@ func (sh *strictHandler) SetUserAutoReserve(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SetUserAutoReserveResponseObject); ok {
 		if err := validResponse.VisitSetUserAutoReserveResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResetUserBudgets operation middleware
+func (sh *strictHandler) ResetUserBudgets(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request ResetUserBudgetsRequestObject
+
+	request.User = user
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ResetUserBudgets(ctx, request.(ResetUserBudgetsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResetUserBudgets")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResetUserBudgetsResponseObject); ok {
+		if err := validResponse.VisitResetUserBudgetsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

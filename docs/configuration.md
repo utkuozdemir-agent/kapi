@@ -103,12 +103,13 @@ Optional map of additional upstreams sharing the same hardware, reservations, pa
 | Key | Default | Meaning |
 |---|---|---|
 | `default_member_access` | `deny` | Whether a model the upstream reports is open to `member` users until an admin toggles it in the control UI. `allow` or `deny`. Admins can always use every model. |
-| `auto_reserve_cooldown` | `10m` | How long Auto-Reserve keeps the server after a user's last request finishes. The control UI and Control API can override it per user. |
+| `auto_reserve_cooldown` | `10m` | How long Auto-Reserve keeps the server after a user's last triggering request finishes. The control UI and Control API can override it per user. |
 | `drain_retry_timeout` | `60s` | Longest wait for other users' requests to finish before the retry described under `upstream.retry_on_status`. |
 | `member_auto_reserve_max_duration` | `1h` | Longest a `member` can hold the server through Auto-Reserve in one stretch, `0` for no limit. Admins are exempt. |
 | `member_auto_reserve_reacquire_cooldown` | `15m` | After a `member`'s Auto-Reserve hits `member_auto_reserve_max_duration`, how long before that member can start a new one, `0` for no wait. |
 | `member_reservation_max_duration` | `0` | Longest immediate self-reservation a portal caller can create on `--trusted-proxy-listen`. `0` disables self-reservations. The control UI and Control API can override it at runtime. |
 | `activity_buffer_size` | `1000` | Maximum recent requests kept when `storage.path` is empty (in-memory mode), up to `10000`. `0` means the default. Disk-backed deployments use `storage.retention` instead. |
+| `budgets` | `{}` | Optional map of rolling active-time budgets applied to every `member` user across all models (`admin` users are exempt). Each entry takes `window` (whole minutes, at least `1m`, supports `d` such as `7d`) and `max_active_time` (positive duration). Active time sums elapsed request duration per request, approximately matching the Usage tab's `Active Compute` metric. When `storage.path` is on disk and `storage.retention` is positive, retention must be at least the longest budget window. With `:memory:` storage, budgets reset on restart. |
 
 ## `users`
 
@@ -118,7 +119,7 @@ A map from user ID to user. IDs are lowercase letters and digits, with single un
 |---|---|---|
 | `name` | required | Display name, unique across users. |
 | `role` | required | `admin` or `member`. Admins can use every model and are exempt from the member Auto-Reserve limits. Members see only the models enabled for them. |
-| `auto_reserve` | `false` | Turns Auto-Reserve on for this user: while their requests run, and for `policy.auto_reserve_cooldown` after, other users are refused. The control UI and Control API can switch it at runtime. |
+| `auto_reserve` | deprecated | Deprecated. Trigger eligibility is now opt-in per client via `clients.<id>.auto_reserve`. For compatibility, `true` is promoted onto all of the user's clients at load time (when none already sets it) with a startup warning. |
 | `self_reserve` | `false` | Allows this user to place bounded immediate self-reservations from the member portal when `policy.member_reservation_max_duration` is greater than `0`. The control UI and Control API can switch it at runtime. |
 
 ## `clients`
@@ -130,7 +131,7 @@ A map from client ID to client. A client is one way a user calls `kapi`, for exa
 | `user` | required | The ID of the user this client belongs to. |
 | `key` | empty | API key for `proxy_listen`. Unique across clients. Keep it out of the main file, see the [examples](../examples/). |
 | `identity` | empty | Value of `trusted_header` that identifies this client on `trusted_proxy_listen`, compared case-insensitively. Unique across clients. |
-| `auto_reserve` | `false` | Turns Auto-Reserve on for the client's user, triggered by this client only. Once any client of a user sets it, the user's other clients no longer trigger Auto-Reserve, which keeps a chat UI's background requests from claiming the server. |
+| `auto_reserve` | `false` | When `true`, foreground inference requests from this client claim Auto-Reserve for its user (and hold the server for the cooldown after the user's last triggering request finishes), unless the user is switched off at runtime in the control UI or Control API. |
 
 A client needs a `key`, an `identity`, or both. A client with only an `identity` requires `trusted_proxy_listen`.
 

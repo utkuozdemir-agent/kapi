@@ -25,12 +25,16 @@ An exclusive claim on the **Upstream** held by one **User** for a bounded time w
 _Avoid_: me time, lock, hold
 
 **Auto-Reserve**:
-An automatic, ephemeral **Reservation** claimed on behalf of a **User** whenever one of their eligible **Clients** sends a foreground inference request, held for a cooldown after that **Client**'s last active request ends.
+An automatic, ephemeral **Reservation** claimed on behalf of a **User** whenever one of their **Clients** with `auto_reserve: true` sends a foreground inference request, held for a cooldown after that **User**'s last triggering request ends.
 _Avoid_: auto me time, preemption lock
 
 **Pause**:
 A stop on one **User**'s inference, either until a set end time or indefinitely, after which the **User** is allowed again.
 _Avoid_: block, ban, mute, user access
+
+**Budget**:
+An optional rolling active-time allowance configured under `policy.budgets.<id>` (`window` and `max_active_time`) applied to every `member` **User** across all **Models**. `admin` **Users** are exempt.
+_Avoid_: quota, credit, token cap
 
 **Member Portal**:
 The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, and may create or cancel a bounded self-reservation when `policy.member_reservation_max_duration` is greater than `0` and `users.<id>.self_reserve` is enabled.

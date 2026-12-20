@@ -261,6 +261,16 @@ func TestPortalStructuralIsolation(t *testing.T) {
 		require.Contains(t, portalHTML.Body.String(), `<meta name="kapi-scope" content="portal">`, "path %s", p)
 	}
 
+	// /api/v1/users/{user}/budgets/reset must never be exposed on the trusted listener.
+	resetRec := doReq(f.trustedH, http.MethodPost, "/api/v1/users/bob/budgets/reset", portalAliceIdentity, "", nil)
+	require.Equal(t, http.StatusNotFound, resetRec.Code)
+
+	// Admin reset returns 204 for known user and 404 for unknown user.
+	adminReset := doReq(f.adminH, http.MethodPost, "/api/v1/users/bob/budgets/reset", "", "", nil)
+	require.Equal(t, http.StatusNoContent, adminReset.Code)
+	missingReset := doReq(f.adminH, http.MethodPost, "/api/v1/users/missing/budgets/reset", "", "", nil)
+	require.Equal(t, http.StatusNotFound, missingReset.Code)
+
 	// /openai/* without /v1/ must reach inference instead of the portal mux.
 	openaiModels := doReq(f.trustedH, http.MethodGet, "/openai/models", portalBobIdentity, "", nil)
 	require.NotEqual(t, http.StatusNotFound, openaiModels.Code)

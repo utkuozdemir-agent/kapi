@@ -57,19 +57,20 @@ var idPattern = regexp.MustCompile(`^[a-z0-9]+(_[a-z0-9]+)*$`)
 
 // Config holds the full declarative configuration for kapi.
 type Config struct {
-	ProxyListen        string                         `koanf:"proxy_listen"`
-	TrustedProxyListen string                         `koanf:"trusted_proxy_listen"`
-	TrustedHeader      string                         `koanf:"trusted_header"`
-	AdminListen        string                         `koanf:"admin_listen"`
-	StateFile          string                         `koanf:"state_file"`
-	Storage            StorageConfig                  `koanf:"storage"`
-	Upstream           UpstreamConfig                 `koanf:"upstream"`
-	Upstreams          map[string]NamedUpstreamConfig `koanf:"upstreams"`
-	Policy             PolicyConfig                   `koanf:"policy"`
-	UI                 UIConfig                       `koanf:"ui"`
-	Users              map[string]UserConfig          `koanf:"users"`
-	Clients            map[string]ClientConfig        `koanf:"clients"`
-	Models             map[string]ModelConfig         `koanf:"models"`
+	ProxyListen         string                         `koanf:"proxy_listen"`
+	TrustedProxyListen  string                         `koanf:"trusted_proxy_listen"`
+	TrustedHeader       string                         `koanf:"trusted_header"`
+	AdminListen         string                         `koanf:"admin_listen"`
+	StateFile           string                         `koanf:"state_file"`
+	Storage             StorageConfig                  `koanf:"storage"`
+	Upstream            UpstreamConfig                 `koanf:"upstream"`
+	Upstreams           map[string]NamedUpstreamConfig `koanf:"upstreams"`
+	Policy              PolicyConfig                   `koanf:"policy"`
+	UI                  UIConfig                       `koanf:"ui"`
+	Users               map[string]UserConfig          `koanf:"users"`
+	Clients             map[string]ClientConfig        `koanf:"clients"`
+	Models              map[string]ModelConfig         `koanf:"models"`
+	DeprecationWarnings []string                       `koanf:"-"`
 }
 
 // ModelScores holds optional 0-100 capability and benchmark scores for display.
@@ -252,22 +253,41 @@ func stringToDurationWithDaysHook() mapstructure.DecodeHookFuncType {
 	}
 }
 
-// PolicyConfig holds default policy timings and member model access behavior.
+// BudgetConfig defines one rolling active-time budget window applied to every non-admin User.
+type BudgetConfig struct {
+	Window        time.Duration `koanf:"window"`
+	MaxActiveTime time.Duration `koanf:"max_active_time"`
+}
+
+// PolicyConfig holds default policy timings, member model access behavior, and rolling budgets.
 type PolicyConfig struct {
-	DefaultMemberAccess                MemberAccess  `koanf:"default_member_access"`
-	AutoReserveCooldown                time.Duration `koanf:"auto_reserve_cooldown"`
-	DrainRetryTimeout                  time.Duration `koanf:"drain_retry_timeout"`
-	MemberAutoReserveMaxDuration       time.Duration `koanf:"member_auto_reserve_max_duration"`
-	MemberAutoReserveReacquireCooldown time.Duration `koanf:"member_auto_reserve_reacquire_cooldown"`
-	MemberReservationMaxDuration       time.Duration `koanf:"member_reservation_max_duration"`
-	ActivityBufferSize                 int           `koanf:"activity_buffer_size"`
+	DefaultMemberAccess                MemberAccess            `koanf:"default_member_access"`
+	AutoReserveCooldown                time.Duration           `koanf:"auto_reserve_cooldown"`
+	DrainRetryTimeout                  time.Duration           `koanf:"drain_retry_timeout"`
+	MemberAutoReserveMaxDuration       time.Duration           `koanf:"member_auto_reserve_max_duration"`
+	MemberAutoReserveReacquireCooldown time.Duration           `koanf:"member_auto_reserve_reacquire_cooldown"`
+	MemberReservationMaxDuration       time.Duration           `koanf:"member_reservation_max_duration"`
+	ActivityBufferSize                 int                     `koanf:"activity_buffer_size"`
+	Budgets                            map[string]BudgetConfig `koanf:"budgets"`
+}
+
+// MaxBudgetWindow returns the longest configured budget window, or 0 when no budgets are configured.
+func (p PolicyConfig) MaxBudgetWindow() time.Duration {
+	var maxW time.Duration
+	for _, b := range p.Budgets {
+		if b.Window > maxW {
+			maxW = b.Window
+		}
+	}
+
+	return maxW
 }
 
 // UserConfig declares one User.
 type UserConfig struct {
 	Name        string `koanf:"name"`
 	Role        Role   `koanf:"role"`
-	AutoReserve bool   `koanf:"auto_reserve"`
+	AutoReserve *bool  `koanf:"auto_reserve"`
 	SelfReserve bool   `koanf:"self_reserve"`
 }
 
@@ -407,7 +427,79 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 		return Config{}, err
 	}
 
+	cfg.DeprecationWarnings = normalizeDeprecatedAutoReserve(cfg)
+
 	return cfg, nil
+}
+
+func normalizeDeprecatedAutoReserve(c Config) []string {
+	var warnings []string
+	for _, uid := range c.SortedUserIDs() {
+		u := c.Users[uid]
+		if u.AutoReserve == nil {
+			continue
+		}
+
+		cids := make([]string, 0)
+		hasFlaggedClient := false
+		for cid, cl := range c.Clients {
+			if cl.User != uid {
+				continue
+			}
+			cids = append(cids, cid)
+			if cl.AutoReserve {
+				hasFlaggedClient = true
+			}
+		}
+		slices.Sort(cids)
+
+		switch {
+		case !*u.AutoReserve:
+			warnings = append(
+				warnings,
+				fmt.Sprintf("users.%s.auto_reserve is deprecated and has no effect, remove it", uid),
+			)
+		case hasFlaggedClient:
+			warnings = append(
+				warnings,
+				fmt.Sprintf(
+					"users.%s.auto_reserve is deprecated and ignored because clients of %s already set auto_reserve",
+					uid,
+					uid,
+				),
+			)
+		case len(cids) == 0:
+			warnings = append(
+				warnings,
+				fmt.Sprintf(
+					"users.%s.auto_reserve is deprecated and has no effect because %s has no clients, remove it",
+					uid,
+					uid,
+				),
+			)
+		default:
+			for _, cid := range cids {
+				cl := c.Clients[cid]
+				cl.AutoReserve = true
+				c.Clients[cid] = cl
+			}
+			warnings = append(
+				warnings,
+				fmt.Sprintf(
+					"users.%s.auto_reserve is deprecated. All clients of %s (%s) now trigger Auto-Reserve. Set auto_reserve: true only on the clients that should, and remove users.%s.auto_reserve",
+					uid,
+					uid,
+					strings.Join(cids, ", "),
+					uid,
+				),
+			)
+		}
+
+		u.AutoReserve = nil
+		c.Users[uid] = u
+	}
+
+	return warnings
 }
 
 func commaStringToSliceHook() mapstructure.DecodeHookFuncType {
@@ -858,6 +950,30 @@ func (c Config) validatePolicy() error {
 
 	if c.Policy.DrainRetryTimeout <= 0 {
 		return errors.New("policy.drain_retry_timeout must be positive")
+	}
+
+	for id, b := range c.Policy.Budgets {
+		if !idPattern.MatchString(id) {
+			return fmt.Errorf("policy.budgets.%s: id must match %s", id, idPattern.String())
+		}
+
+		if b.Window < time.Minute || b.Window%time.Minute != 0 {
+			return fmt.Errorf("policy.budgets.%s.window must be a whole number of minutes (at least 1m)", id)
+		}
+
+		if b.MaxActiveTime <= 0 {
+			return fmt.Errorf("policy.budgets.%s.max_active_time must be positive", id)
+		}
+	}
+
+	path := strings.TrimSpace(c.Storage.Path)
+	maxWindow := c.Policy.MaxBudgetWindow()
+	if maxWindow > 0 && path != "" && path != ":memory:" && c.Storage.Retention > 0 && c.Storage.Retention < maxWindow {
+		return fmt.Errorf(
+			"storage.retention (%s) must be at least the longest policy.budgets window (%s) when using disk storage",
+			c.Storage.Retention,
+			maxWindow,
+		)
 	}
 
 	if c.Policy.MemberAutoReserveMaxDuration < 0 {

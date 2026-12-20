@@ -720,42 +720,65 @@ func TestAdminPauseAndPerUserAutoReserve(t *testing.T) {
 	lResume.Release()
 	require.NoError(t, eng.CancelReservation())
 
-	// Enabling Auto-Reserve at runtime for carol (who has no client.auto_reserve: true) activates carol_cli and persists.
-	require.NoError(t, eng.SetUserAutoReserveCooldown("carol", 10*time.Minute))
-	dec, lCarol := eng.Admit("carol", "carol_cli", "m1", nil)
+	// Enabling Auto-Reserve for carol (who has no client.auto_reserve: true) returns ErrNoAutoReserveClient.
+	require.ErrorIs(t, eng.SetUserAutoReserveCooldown("carol", 10*time.Minute), policy.ErrNoAutoReserveClient)
+	require.ErrorIs(t, eng.SetUserAutoReserve("carol", true), policy.ErrNoAutoReserveClient)
+
+	// Unflagged sibling client (alice_webui) does NOT trigger Auto-Reserve even though alice_cli does.
+	dec, lWeb := eng.Admit("alice", "alice_webui", "m1", nil)
 	require.True(t, dec.Allowed)
-	require.True(t, lCarol.AutoReserved())
-	require.Equal(t, "carol", eng.Snapshot().ReservationHolderID)
-	lCarol.Release()
+	require.False(t, lWeb.AutoReserved())
+	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
+	lWeb.Release()
 
-	reloaded, err := policy.New(cfg, stateFile, func() time.Time { return now })
-	require.NoError(t, err)
-	for _, u := range reloaded.Snapshot().Users {
-		if u.ID == "carol" {
+	// SetUserAutoReserve(user, true) clears any stored cooldown override so policy default applies dynamically.
+	require.NoError(t, eng.SetUserAutoReserveCooldown("alice", 30*time.Minute))
+	var custom time.Duration
+	for _, u := range eng.Snapshot().Users {
+		if u.ID == "alice" {
+			custom = u.AutoReserveCustomCooldown
+		}
+	}
+	require.Equal(t, 30*time.Minute, custom)
+
+	require.NoError(t, eng.SetUserAutoReserve("alice", true))
+	for _, u := range eng.Snapshot().Users {
+		if u.ID == "alice" {
 			require.True(t, u.AutoReserveEnabled)
-			require.Equal(t, "10m", u.AutoReservePreset)
+			require.Zero(t, u.AutoReserveCustomCooldown)
+			require.Equal(t, cfg.Policy.AutoReserveCooldown, u.AutoReserveCooldown)
 		}
 	}
 
-	// Declarative user.auto_reserve: true must work even after state.yaml was saved while carol was unconfigured.
-	persistState := filepath.Join(t.TempDir(), "persist-state.yaml")
-	engUnconf, err := policy.New(testConfig(), persistState, func() time.Time { return now })
+	// Persisted cooldown for a user with no opted-in client produces a startup warning.
+	warnState := filepath.Join(t.TempDir(), "warn-state.yaml")
+	require.NoError(t, os.WriteFile(warnState, []byte("user_auto_reserve_cooldown:\n  carol: 15m\n"), 0o600))
+	engWarn, err := policy.New(testConfig(), warnState, func() time.Time { return now })
 	require.NoError(t, err)
-	engUnconf.UpdateDiscoveredModels([]string{"m1"})
+	require.Len(t, engWarn.StartupWarnings(), 1)
+	require.Contains(t, engWarn.StartupWarnings()[0], "carol")
 
-	cfgDecl := testConfig()
-	uCarol := cfgDecl.Users["carol"]
-	uCarol.AutoReserve = true
-	cfgDecl.Users["carol"] = uCarol
-	cfgDecl.Policy.AutoReserveCooldown = 15 * time.Minute
-	engDecl, err := policy.New(cfgDecl, persistState, func() time.Time { return now })
+	// Disabling Auto-Reserve for a user with no opted-in client deletes the stale override instead of writing "off".
+	require.NoError(t, engWarn.SetUserAutoReserve("carol", false))
+	engWarnReloaded, err := policy.New(testConfig(), warnState, func() time.Time { return now })
 	require.NoError(t, err)
-	for _, u := range engDecl.Snapshot().Users {
-		if u.ID == "carol" {
-			require.True(t, u.AutoReserveEnabled)
-			require.Equal(t, "15m", u.AutoReservePreset)
-		}
-	}
+	require.Empty(t, engWarnReloaded.StartupWarnings())
+	rawState, err := os.ReadFile(warnState)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawState), "carol")
+
+	// Reapplying default or changing an enabled cooldown does not extend an idle Auto-Reserve deadline.
+	dec, lIdle := eng.Admit("alice", "alice_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	lIdle.Release()
+	origUntil := eng.Snapshot().ReservationUntil
+	now = now.Add(9 * time.Minute)
+	require.NoError(t, eng.SetUserAutoReserve("alice", true))
+	require.Equal(t, origUntil, eng.Snapshot().ReservationUntil)
+	require.NoError(t, eng.SetUserAutoReserveCooldown("alice", 30*time.Minute))
+	require.Equal(t, origUntil, eng.Snapshot().ReservationUntil)
+	now = now.Add(2 * time.Minute)
+	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
 }
 
 func TestUserModelAccessPrecedenceAndPersistence(t *testing.T) {
@@ -921,16 +944,22 @@ func TestSelfReservationLifecycleAndPauseInteraction(t *testing.T) {
 	require.NoError(t, reloaded.CancelReservation())
 
 	// Another user's active auto-reserve conflicts with self-reservation, and CancelSelfReservation refuses Auto-Reserve.
-	require.NoError(t, reloaded.SetUserAutoReserve("carol", true))
-	reloaded.UpdateDiscoveredModels([]string{"m1"})
-	require.NoError(t, reloaded.SetModelMemberEnabled("m1", true))
-	dec, lease = reloaded.Admit("carol", "carol_cli", "m1", func() {})
+	carolARCfg := cfg
+	carolCli := carolARCfg.Clients["carol_cli"]
+	carolCli.AutoReserve = true
+	carolARCfg.Clients["carol_cli"] = carolCli
+	reloadedCarol, err := policy.New(carolARCfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	require.NoError(t, reloadedCarol.SetUserAutoReserve("carol", true))
+	reloadedCarol.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, reloadedCarol.SetModelMemberEnabled("m1", true))
+	dec, lease = reloadedCarol.Admit("carol", "carol_cli", "m1", func() {})
 	require.True(t, dec.Allowed)
 	lease.Release()
-	require.ErrorIs(t, reloaded.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrReservationConflict)
-	require.ErrorIs(t, reloaded.CancelSelfReservation("carol"), policy.ErrNoReservation)
-	require.NoError(t, reloaded.CancelReservationForUser("carol"))
-	require.Equal(t, policy.ReservationOpen, reloaded.Snapshot().ReservationState)
+	require.ErrorIs(t, reloadedCarol.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrReservationConflict)
+	require.ErrorIs(t, reloadedCarol.CancelSelfReservation("carol"), policy.ErrNoReservation)
+	require.NoError(t, reloadedCarol.CancelReservationForUser("carol"))
+	require.Equal(t, policy.ReservationOpen, reloadedCarol.Snapshot().ReservationState)
 }
 
 func TestSelfReservationGlobalAndPerUserOverrides(t *testing.T) {

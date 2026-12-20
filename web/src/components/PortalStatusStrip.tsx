@@ -4,6 +4,7 @@ import { formatClockWithRemaining } from '../format'
 import { cancelMyReservation, setMyReservation, type MemberStatus } from '../portalApi'
 import { InfoTip } from './InfoTip'
 import { Popover } from './Popover'
+import { exhaustedBudgetSummary } from './UsageLimitsCard'
 
 interface PortalStatusStripProps {
   status: MemberStatus
@@ -49,6 +50,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
   const res = status.reservation
   const maint = status.maintenance
   const me = status.me
+  const exhaustedBudget = exhaustedBudgetSummary(me.budgets)
 
   let stateClass = 'state-open'
   let badgeTone = 'ok'
@@ -73,10 +75,36 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
       ? `Your access is paused until ${formatClockWithRemaining(me.pause.until, nowMs)}.`
       : 'Your access is currently paused.'
     subReason = me.pause?.reason ?? ''
+  } else if (res?.kind === 'manual' && !res.is_mine) {
+    stateClass = 'state-manual'
+    badgeTone = 'purple'
+    badgeText = `RESERVED · ${res.user_name}`
+    detail = res.until
+      ? `Until ${formatClockWithRemaining(res.until, nowMs)}.`
+      : 'Indefinite exclusive reservation.'
+    subReason = res.reason ?? ''
+  } else if (res?.kind === 'auto' && !res.is_mine) {
+    stateClass = 'state-auto'
+    badgeTone = 'info'
+    badgeText = `AUTO-RESERVED · ${res.user_name}`
+    if (res.in_use) {
+      detail = `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.`
+    } else if (res.until) {
+      detail = `Until ${formatClockWithRemaining(res.until, nowMs)}.`
+    } else {
+      detail = 'Releasing soon.'
+    }
+  } else if (exhaustedBudget) {
+    stateClass = 'state-maint'
+    badgeTone = 'warn'
+    badgeText = 'BUDGET EXHAUSTED'
+    detail = exhaustedBudget.available_at
+      ? `${exhaustedBudget.label} exhausted, available again at ${formatClockWithRemaining(exhaustedBudget.available_at, nowMs)}.`
+      : `${exhaustedBudget.label} exhausted.`
   } else if (res?.kind === 'manual') {
     stateClass = 'state-manual'
     badgeTone = 'purple'
-    badgeText = res.is_mine ? 'RESERVED · YOU' : `RESERVED · ${res.user_name}`
+    badgeText = 'RESERVED · YOU'
     detail = res.until
       ? `Until ${formatClockWithRemaining(res.until, nowMs)}.`
       : 'Indefinite exclusive reservation.'
@@ -84,9 +112,9 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
   } else if (res?.kind === 'auto') {
     stateClass = 'state-auto'
     badgeTone = 'info'
-    badgeText = res.is_mine ? 'AUTO-RESERVED · YOU' : `AUTO-RESERVED · ${res.user_name}`
+    badgeText = 'AUTO-RESERVED · YOU'
     if (res.in_use) {
-      detail = `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last request.`
+      detail = `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.`
     } else if (res.until) {
       detail = `Until ${formatClockWithRemaining(res.until, nowMs)}.`
     } else {
