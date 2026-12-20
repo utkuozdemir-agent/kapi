@@ -148,7 +148,6 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
     version: status.version,
     now: status.now,
     auto_reserve_cooldown: status.auto_reserve_cooldown,
-    ui: status.ui?.proxy_url ? { proxy_url: status.ui.proxy_url } : undefined,
     me: {
       id: user.id,
       name: user.name,

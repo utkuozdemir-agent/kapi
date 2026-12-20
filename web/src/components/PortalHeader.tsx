@@ -2,9 +2,11 @@ import { useState } from 'preact/hooks'
 
 import { upstreamTypeLabel } from '../format'
 import type { MemberStatus } from '../portalApi'
+import { copyTextToClipboard, portalBaseURL } from '../portalBaseUrl'
 
 interface PortalHeaderProps {
   status: MemberStatus
+  previewMode?: boolean
   onNavigate: (to: string) => void
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
 }
@@ -13,8 +15,10 @@ function compactURL(raw: string): string {
   return raw.replace(/^https?:\/\//i, '').replace(/\/$/, '')
 }
 
-export function PortalHeader({ status, onNavigate, onNotify }: PortalHeaderProps) {
+export function PortalHeader({ status, previewMode, onNavigate, onNotify }: PortalHeaderProps) {
   const [copied, setCopied] = useState(false)
+
+  const proxyURL = portalBaseURL(previewMode)
 
   const extraUpstreams = (status.upstreams?.length ?? 0) > 1 ? (status.upstreams?.length ?? 1) - 1 : 0
   const baseLabel = status.upstream.name
@@ -35,16 +39,15 @@ export function PortalHeader({ status, onNavigate, onNotify }: PortalHeaderProps
         : 'Upstream unavailable'
 
   const copyProxyURL = async () => {
-    const url = status.ui?.proxy_url
-    if (!url) {
+    if (!proxyURL) {
       return
     }
-    try {
-      await navigator.clipboard.writeText(url)
+    const ok = await copyTextToClipboard(proxyURL)
+    if (ok) {
       setCopied(true)
-      onNotify('ok', `Copied ${url}`)
+      onNotify('ok', `Copied ${proxyURL}`)
       window.setTimeout(() => setCopied(false), 1500)
-    } catch {
+    } else {
       onNotify('err', 'Failed to copy proxy URL to clipboard')
     }
   }
@@ -68,15 +71,15 @@ export function PortalHeader({ status, onNavigate, onNotify }: PortalHeaderProps
           <span>{upstreamLabel}</span>
           {!status.upstream.healthy && status.upstream.checked_at && <span class="fail">down</span>}
         </span>
-        {status.ui?.proxy_url && (
+        {proxyURL && (
           <button
             type="button"
             class={`proxy-chip ${copied ? 'copied' : ''}`}
             onClick={() => void copyProxyURL()}
-            title={`Copy proxy URL: ${status.ui.proxy_url}`}
-            aria-label={`Copy proxy URL ${status.ui.proxy_url}`}
+            title={`Copy proxy URL: ${proxyURL}`}
+            aria-label={`Copy proxy URL ${proxyURL}`}
           >
-            <span>{compactURL(status.ui.proxy_url)}</span>
+            <span>{compactURL(proxyURL)}</span>
             {copied ? (
               <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3.25 8.5L6.5 11.75L12.75 4.75" />

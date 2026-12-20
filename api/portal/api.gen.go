@@ -394,15 +394,9 @@ type MemberStatus struct {
 	Requests            []ActiveRequest       `json:"requests"`
 	Reservation         *MemberReservation    `json:"reservation,omitempty"`
 	SelfReservation     SelfReservationConfig `json:"self_reservation"`
-	Ui                  *MemberStatusUI       `json:"ui,omitempty"`
 	Upstream            MemberUpstream        `json:"upstream"`
 	Upstreams           *[]MemberUpstream     `json:"upstreams,omitempty"`
 	Version             string                `json:"version"`
-}
-
-// MemberStatusUI defines model for MemberStatusUI.
-type MemberStatusUI struct {
-	ProxyUrl *string `json:"proxy_url,omitempty"`
 }
 
 // MemberUpstream defines model for MemberUpstream.

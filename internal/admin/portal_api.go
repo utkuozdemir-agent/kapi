@@ -360,19 +360,11 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	topUpstream, upstreams := s.buildMemberUpstreams(snap, allowedModels)
 	models := s.buildMemberModels(snap, allowedModels)
 
-	var ui *portalapi.MemberStatusUI
-	if s.meta.ProxyURL != "" {
-		ui = &portalapi.MemberStatusUI{
-			ProxyUrl: optional(s.meta.ProxyURL),
-		}
-	}
-
 	return portalapi.MemberStatus{
 		Version:             ver,
 		Now:                 snap.Now,
 		Me:                  me,
 		AutoReserveCooldown: optional(formatCooldown(snap.AutoReserveCooldown)),
-		Ui:                  ui,
 		Maintenance: portalapi.Maintenance{
 			Enabled: snap.Maintenance,
 			Reason:  optional(snap.MaintenanceReason),

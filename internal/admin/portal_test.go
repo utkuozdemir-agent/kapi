@@ -356,6 +356,7 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 		portalAliceClientCanary,
 		portalAdminOnlyModelID,
 		f.cfg.UI.DashboardURL,
+		f.cfg.UI.ProxyURL,
 	} {
 		require.NotContains(t, body, canary, "leaked canary %q in /me/status", canary)
 	}

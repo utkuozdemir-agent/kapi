@@ -215,7 +215,7 @@ function AdminApp() {
           </button>
         </div>
 
-        <PortalHeader status={previewStatus} onNavigate={previewNavigate} onNotify={notify} />
+        <PortalHeader status={previewStatus} previewMode onNavigate={previewNavigate} onNotify={notify} />
         <PortalStatusStrip
           status={previewStatus}
           nowMs={nowMs}

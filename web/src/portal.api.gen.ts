@@ -136,7 +136,6 @@ export interface components {
             now: string;
             me: components["schemas"]["MemberCaller"];
             auto_reserve_cooldown?: components["schemas"]["Duration"];
-            ui?: components["schemas"]["MemberStatusUI"];
             maintenance: components["schemas"]["Maintenance"];
             upstream: components["schemas"]["MemberUpstream"];
             upstreams?: components["schemas"]["MemberUpstream"][];
@@ -146,9 +145,6 @@ export interface components {
             models: components["schemas"]["MemberModel"][];
             requests: components["schemas"]["ActiveRequest"][];
             active_users: string[];
-        };
-        MemberStatusUI: {
-            proxy_url?: string;
         };
         MemberCaller: {
             id: components["schemas"]["ID"];

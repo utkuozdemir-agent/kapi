@@ -327,8 +327,6 @@ components:
           $ref: "#/components/schemas/MemberCaller"
         auto_reserve_cooldown:
           $ref: "#/components/schemas/Duration"
-        ui:
-          $ref: "#/components/schemas/MemberStatusUI"
         maintenance:
           $ref: "#/components/schemas/Maintenance"
         upstream:
@@ -355,11 +353,6 @@ components:
           type: array
           items:
             type: string
-    MemberStatusUI:
-      type: object
-      properties:
-        proxy_url:
-          type: string
     MemberCaller:
       type: object
       required: [id, name, role, client, access, auto_reserve, clients, session_requests, session_tokens]
