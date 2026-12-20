@@ -94,6 +94,7 @@ type PersistedState struct {
 	MemberReservationMaxDuration string                   `yaml:"member_reservation_max_duration,omitempty"`
 	UserSelfReserveEnabled       map[string]bool          `yaml:"user_self_reserve_enabled,omitempty"`
 	BudgetResetAt                map[string]time.Time     `yaml:"budget_reset_at,omitempty"`
+	RuntimeUsers                 map[string]RuntimeUser   `yaml:"runtime_users,omitempty"`
 	RuntimeClients               map[string]RuntimeClient `yaml:"runtime_clients,omitempty"`
 }
 
@@ -109,6 +110,7 @@ type autoReserveState struct {
 type activeReq struct {
 	id                uint64
 	userID            string
+	userName          string
 	clientID          string
 	metricsClientID   string
 	model             string
@@ -231,6 +233,7 @@ type UserSnapshot struct {
 	AutoReserveCustomCooldown time.Duration
 	AutoReservePreset         string
 	SelfReserveEnabled        bool
+	Provisioned               bool
 	ActiveModels              []string
 	Clients                   []ClientSummary
 	LastActive                time.Time
@@ -331,23 +334,37 @@ type Engine struct {
 	completedSeconds        map[ActiveKey]float64
 	drainCh                 chan struct{}
 
-	userLastActive  map[string]time.Time
-	userSessionReqs map[string]int64
-	userSessionToks map[string]int64
-	modelLastUsed   map[string]time.Time
-	upstream        UpstreamHealth
-	upstreamHealth  map[string]NamedUpstreamHealth
-	upstreamRuntime map[string]UpstreamRuntime
-	budgetDefs      []budgetDef
-	budgetBuckets   map[string][]budgetBucket
-	startupWarnings []string
-	runtimeKeyIndex atomic.Pointer[map[[32]byte]RuntimeKeyIdentity]
+	userLastActive      map[string]time.Time
+	userSessionReqs     map[string]int64
+	userSessionToks     map[string]int64
+	modelLastUsed       map[string]time.Time
+	upstream            UpstreamHealth
+	upstreamHealth      map[string]NamedUpstreamHealth
+	upstreamRuntime     map[string]UpstreamRuntime
+	budgetDefs          []budgetDef
+	budgetBuckets       map[string][]budgetBucket
+	startupWarnings     []string
+	staticUsers         map[string]bool
+	provisionedUsers    map[string]bool
+	suppressedClientIDs map[string]bool
+	runtimeKeyIndex     atomic.Pointer[map[[32]byte]RuntimeKeyIdentity]
 }
 
 // New creates a policy Engine from cfg, loading existing stateFile if present.
 func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, error) {
 	if now == nil {
 		now = time.Now
+	}
+
+	if cfg.Users != nil {
+		cfg.Users = maps.Clone(cfg.Users)
+	} else {
+		cfg.Users = make(map[string]config.UserConfig)
+	}
+	if cfg.Clients != nil {
+		cfg.Clients = maps.Clone(cfg.Clients)
+	} else {
+		cfg.Clients = make(map[string]config.ClientConfig)
 	}
 
 	e := &Engine{
@@ -383,8 +400,10 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		}
 	}
 
+	userWarnings := e.reconcileRuntimeUsers()
 	e.ensureDefaults()
-	e.startupWarnings = e.reconcileRuntimeClients()
+	clientWarnings := e.reconcileRuntimeClients()
+	e.startupWarnings = slices.Concat(userWarnings, clientWarnings)
 
 	return e, nil
 }
@@ -923,6 +942,7 @@ func (e *Engine) AdmitWithOptions(
 		model:             e.normalizeModelLocked(model),
 		autoReserve:       acquiredAuto,
 		startedAt:         now,
+		userName:          e.cfg.Users[userID].Name,
 		cancel:            cancel,
 		exemptConcurrency: opts.ExemptConcurrency,
 	}
@@ -991,7 +1011,7 @@ func (e *Engine) release(reqID uint64) {
 	elapsed := elapsedDur.Seconds()
 	if elapsed > 0 {
 		key := ActiveKey{
-			User:   e.cfg.Users[req.userID].Name,
+			User:   req.userName,
 			Client: req.metricsClientID,
 			Model:  req.model,
 		}
@@ -1203,10 +1223,12 @@ func (e *Engine) RecordSessionStats(userID, model string, at time.Time, denied b
 	}
 
 	if userID != "" {
-		e.userLastActive[userID] = at
-		if !denied {
-			e.userSessionReqs[userID]++
-			e.userSessionToks[userID] += tokens
+		if _, exists := e.cfg.Users[userID]; exists {
+			e.userLastActive[userID] = at
+			if !denied {
+				e.userSessionReqs[userID]++
+				e.userSessionToks[userID] += tokens
+			}
 		}
 	}
 
@@ -2278,7 +2300,7 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 	reqList := make([]ActiveRequestSnapshot, 0, len(e.active))
 
 	for _, req := range e.active {
-		uName := e.cfg.Users[req.userID].Name
+		uName := req.userName
 		key := ActiveKey{User: uName, Client: req.metricsClientID, Model: req.model}
 		snap.ActiveRequests[key]++
 
@@ -2371,6 +2393,9 @@ func (e *Engine) populateUsersLocked(
 		})
 	}
 	for cid, rc := range e.state.RuntimeClients {
+		if e.suppressedClientIDs[cid] {
+			continue
+		}
 		clientsByUser[rc.User] = append(clientsByUser[rc.User], ClientSummary{
 			ID:          cid,
 			AutoReserve: false,
@@ -2424,6 +2449,7 @@ func (e *Engine) populateUsersLocked(
 			AutoReserveCustomCooldown: e.userAutoReserveCustomCooldownLocked(uid),
 			AutoReservePreset:         formatDurationPreset(cooldown),
 			SelfReserveEnabled:        e.userSelfReserveEnabledLocked(uid),
+			Provisioned:               e.provisionedUsers[uid],
 			ActiveModels:              models,
 			Clients:                   clientsByUser[uid],
 			LastActive:                e.userLastActive[uid],
@@ -2469,7 +2495,7 @@ func buildModelInfo(mc config.ModelConfig) (ModelInfo, bool) {
 		return ModelInfo{}, false
 	}
 
-	mi := ModelInfo{URL: mc.URL}
+	mi := ModelInfo{URL: config.RedactURLKeepQuery(mc.URL)}
 	if len(mc.Tags) > 0 {
 		mi.Tags = slices.Clone(mc.Tags)
 	}

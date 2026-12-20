@@ -59,10 +59,12 @@ The variables Kubernetes injects for a Service named `kapi` or `kapi-*` (such as
 | `proxy_listen` | `:8080` | Address of the inference proxy. Callers authenticate with a client `key`, sent as `Authorization: Bearer <key>` or `x-api-key: <key>`. Identity headers are ignored here. |
 | `trusted_proxy_listen` | empty | Address of the optional trusted-header proxy. Callers authenticate by the `trusted_header` an authenticating reverse proxy sets, matched against client `identity`. Set it together with `trusted_header`. Anyone who can reach this address can claim any identity, so bind it to loopback or isolate it with a `NetworkPolicy`. |
 | `trusted_header` | empty | The header carrying the authenticated identity, for example `Tailscale-User-Login` or `Remote-User`. Headers such as `Authorization`, `Cookie` and `x-api-key` are refused. |
+| `trusted_name_header` | empty | Optional header carrying a display name for auto-provisioned users, for example `Tailscale-User-Name` (RFC 2047 decoded when present once). Requires `trusted_proxy_listen` and `trusted_header`, must differ from `trusted_header`, and is stripped on outbound upstream requests. |
+| `trusted_auto_provision` | `disabled` | Controls unknown identities on valid inference and portal page routes of `trusted_proxy_listen`: `disabled` (reject with `401`), `allow` (create an active `member` user in `state.yaml` under `runtime_users`), or `paused` (create a `member` user paused indefinitely until an admin resumes them). Switching back to `disabled` stops new onboarding while previously provisioned users remain active and deletable, matching `max_user_api_keys: 0`. Capped at `64` active provisioned users (`403 user_limit_reached` at cap, `503 provision_failed` on save failure). Deleting a user removes their runtime record and owned keys, and they can re-enroll if the reverse proxy still grants them access. Persistence requires a non-empty `state_file`. Requires `trusted_proxy_listen` and `trusted_header`. |
 | `admin_listen` | `:9090` | Address of the control UI, the Control API (`/api/v1`), Prometheus `/metrics` and `/healthz`. It has no login, so keep it on a trusted network. |
 | `state_file` | `state.yaml` | Path of the [state file](#state-file). The directory must be writable. |
 
-The three addresses must differ.
+The three addresses must differ. Run `kapi config print` with the same server flags to inspect a redacted configuration summary as JSON (omitting `models`) without starting listeners or touching `state_file` or SQLite.
 
 ## `storage`
 
@@ -108,7 +110,7 @@ Optional map of additional upstreams sharing the same hardware, reservations, pa
 | `member_auto_reserve_max_duration` | `1h` | Longest a `member` can hold the server through Auto-Reserve in one stretch, `0` for no limit. Admins are exempt. |
 | `member_auto_reserve_reacquire_cooldown` | `15m` | After a `member`'s Auto-Reserve hits `member_auto_reserve_max_duration`, how long before that member can start a new one, `0` for no wait. |
 | `member_reservation_max_duration` | `0` | Longest immediate self-reservation a portal caller can create on `--trusted-proxy-listen`. `0` disables self-reservations. The control UI and Control API can override it at runtime. |
-| `max_user_api_keys` | `0` | Maximum number of self-service API keys each user may create from the member portal. `0` disables creating new keys (existing keys remain usable and revocable). Keys authenticate only on `--proxy-listen`, so offboarding a user from your trusted auth proxy also requires revoking their keys or removing the user from config. |
+| `max_user_api_keys` | `0` | Maximum number of self-service API keys each user may create from the member portal. `0` disables creating new keys (existing keys remain usable and revocable). Paused users cannot create new keys. Keys authenticate only on `--proxy-listen`, so offboarding a user from your trusted auth proxy also requires revoking their keys or removing the user from config. |
 | `activity_buffer_size` | `1000` | Maximum recent requests kept when `storage.path` is empty (in-memory mode), up to `10000`. `0` means the default. Disk-backed deployments use `storage.retention` instead. |
 | `budgets` | `{}` | Optional map of rolling active-time budgets applied to every `member` user across all models (`admin` users are exempt). Each entry takes `window` (whole minutes, at least `1m`, supports `d` such as `7d`) and `max_active_time` (positive duration). Active time sums elapsed request duration per request, approximately matching the Usage tab's `Active Compute` metric. When `storage.path` is on disk and `storage.retention` is positive, retention must be at least the longest budget window. With `:memory:` storage, budgets reset on restart. |
 
@@ -183,10 +185,10 @@ models:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `dashboard_url` | empty | Adds a Grafana button to the control UI header. |
-| `proxy_url` | empty | Adds a button that copies this proxy base URL, for handing to users. |
+| `dashboard_url` | empty | Adds a Grafana button to the control UI header. Query parameters and fragments are preserved, so do not place secrets in this URL. |
+| `proxy_url` | empty | Adds a button that copies this proxy base URL, for handing to users. Query parameters and fragments are preserved, so do not place secrets in this URL. |
 | `model_url_template` | empty | Link for models without their own `url`. `{id}` (or `{{.ID}}`) is replaced by the URL-escaped model ID, for example `https://ollama.com/library/{id}`. |
 
 ## State file
 
-The state file holds what changes at runtime: the manual Reservation, maintenance mode, user Pauses, per-model member toggles, per-user per-model access overrides (`user_model_access`), Auto-Reserve overrides, and self-reservation cap (`member_reservation_max_duration`) and per-user self-reserve overrides (`user_self_reserve_enabled`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.
+The state file holds what changes at runtime: the manual Reservation, maintenance mode, user Pauses, per-model member toggles, per-user per-model access overrides (`user_model_access`), Auto-Reserve overrides, self-reservation cap (`member_reservation_max_duration`) and per-user self-reserve overrides (`user_self_reserve_enabled`), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.

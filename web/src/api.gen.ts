@@ -197,6 +197,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/users/{user}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove an auto-provisioned user and its owned runtime state.
+         * @description Static users declared in config cannot be removed and return 409.
+         */
+        delete: operations["deleteUser"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users/{user}/pause": {
         parameters: {
             query?: never;
@@ -601,6 +623,8 @@ export interface components {
             auto_reserve: components["schemas"]["UserAutoReserve"];
             /** @description Whether this user is allowed to place bounded self-reservations when globally enabled. */
             self_reserve: boolean;
+            /** @description True when this user was auto-provisioned from trusted_header and persisted in state.yaml. */
+            provisioned?: boolean;
             clients: components["schemas"]["Client"][];
             active_models?: string[];
             /** Format: date-time */
@@ -1001,9 +1025,13 @@ export interface components {
             proxy_listen: string;
             trusted_proxy_listen?: string;
             trusted_header?: string;
+            trusted_name_header?: string;
+            /** @enum {string} */
+            trusted_auto_provision?: "disabled" | "allow" | "paused";
             admin_listen: string;
             state_file: string;
             storage?: components["schemas"]["ConfigStorage"];
+            mcp?: components["schemas"]["ConfigMCP"];
             upstream: components["schemas"]["ConfigUpstream"];
             upstreams?: components["schemas"]["ConfigUpstream"][];
             policy: components["schemas"]["ConfigPolicy"];
@@ -1011,11 +1039,20 @@ export interface components {
             users: components["schemas"]["ConfigUser"][];
             clients: components["schemas"]["ConfigClient"][];
         };
+        ConfigMCP: {
+            /** @enum {string} */
+            mode: "disabled" | "read_only" | "read_write";
+        };
+        ConfigBudget: {
+            window: string;
+            max_active_time: string;
+        };
         ConfigStorage: {
             path?: string;
             retention: string;
         };
         ConfigUpstream: {
+            id?: string;
             name?: string;
             type?: string;
             url: string;
@@ -1037,7 +1074,11 @@ export interface components {
             member_auto_reserve_max_duration: string;
             member_auto_reserve_reacquire_cooldown: string;
             member_reservation_max_duration: string;
+            max_user_api_keys?: number;
             activity_buffer_size: number;
+            budgets?: {
+                [key: string]: components["schemas"]["ConfigBudget"];
+            };
         };
         ConfigUI: {
             dashboard_url?: string;
@@ -1410,6 +1451,29 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
+        };
+    };
+    deleteUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The auto-provisioned user is removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     pauseUser: {

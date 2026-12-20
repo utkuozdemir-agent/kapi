@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -47,11 +49,83 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "ctl" {
 		os.Exit(ctl.Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "config" {
+		os.Exit(runConfigCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "kapi: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func newServerFlagSet(name string, configFiles *[]string) *pflag.FlagSet {
+	flags := pflag.NewFlagSet(name, pflag.ContinueOnError)
+	flags.StringArrayVar(configFiles, "config", nil, "YAML config file path (repeatable)")
+	flags.String("proxy-listen", ":8080", "Address for inference proxy listener")
+	flags.String("trusted-proxy-listen", "", "Optional address for trusted-header inference proxy listener")
+	flags.String(
+		"trusted-header",
+		"",
+		"HTTP header carrying the authenticated client identity on --trusted-proxy-listen",
+	)
+	flags.String("admin-listen", ":9090", "Address for control UI and Prometheus /metrics listener")
+	flags.String("state-file", "state.yaml", "Path to persistent runtime state file")
+
+	return flags
+}
+
+func runConfigCommand(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "print" {
+		fmt.Fprintln(stderr, "usage: kapi config print [server flags]")
+
+		return 2
+	}
+
+	return runConfigPrint(args[1:], stdout, stderr)
+}
+
+func runConfigPrint(args []string, stdout, stderr io.Writer) int {
+	var configFiles []string
+	flags := newServerFlagSet("kapi config print", &configFiles)
+	flags.SetOutput(stderr)
+
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return 0
+		}
+
+		return 2
+	}
+
+	if flags.NArg() > 0 {
+		fmt.Fprintf(stderr, "kapi config print: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
+
+		return 2
+	}
+
+	cfg, err := config.Load(configFiles, flags)
+	if err != nil {
+		fmt.Fprintf(stderr, "kapi config print: %v\n", err)
+
+		return 1
+	}
+
+	for _, w := range cfg.DeprecationWarnings {
+		fmt.Fprintf(stderr, "warning: %s\n", w)
+	}
+
+	summary := admin.BuildConfigSummary(&cfg)
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(summary); err != nil {
+		fmt.Fprintf(stderr, "kapi config print: %v\n", err)
+
+		return 1
+	}
+
+	return 0
 }
 
 func loadDemoConfig(flags *pflag.FlagSet, mocks *demo.MockUpstreams) config.Config {
@@ -75,17 +149,7 @@ func loadDemoConfig(flags *pflag.FlagSet, mocks *demo.MockUpstreams) config.Conf
 func run() error {
 	var configFiles []string
 
-	flags := pflag.NewFlagSet("kapi", pflag.ContinueOnError)
-	flags.StringArrayVar(&configFiles, "config", nil, "YAML config file path (repeatable)")
-	flags.String("proxy-listen", ":8080", "Address for inference proxy listener")
-	flags.String("trusted-proxy-listen", "", "Optional address for trusted-header inference proxy listener")
-	flags.String(
-		"trusted-header",
-		"",
-		"HTTP header carrying the authenticated client identity on --trusted-proxy-listen",
-	)
-	flags.String("admin-listen", ":9090", "Address for control UI and Prometheus /metrics listener")
-	flags.String("state-file", "state.yaml", "Path to persistent runtime state file")
+	flags := newServerFlagSet("kapi", &configFiles)
 	flags.Bool("demo", false, "Run with built-in mock upstreams and 30 days of synthetic request history")
 
 	if err := flags.Parse(os.Args[1:]); err != nil {
@@ -268,7 +332,7 @@ func buildHTTPServers(
 				ReadHeaderTimeout: readHeaderTimeout,
 				IdleTimeout:       idleTimeout,
 			},
-			logArgs: []any{"version", ver, "addr", cfg.ProxyListen, "upstream", cfg.Upstream.URL},
+			logArgs: []any{"version", ver, "addr", cfg.ProxyListen, "upstream", config.RedactURL(cfg.Upstream.URL)},
 		},
 		{
 			name: "admin",

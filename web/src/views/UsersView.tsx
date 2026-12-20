@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks'
 
 import {
   apiRequest,
+  deleteUser,
   listActivity,
   revokeClientKey,
   type ActivityEvent,
@@ -115,6 +116,23 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
       await onRefresh()
     } catch (err: unknown) {
       onNotify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const removeProvisionedUser = async (u: User) => {
+    if (!window.confirm(`Remove auto-provisioned user "${u.name}" (${u.id}) and all of their runtime keys and settings?`)) {
+      return
+    }
+    setBusyUser(u.id)
+    try {
+      await deleteUser(u.id)
+      setSelectedUserId(null)
+      onNotify('ok', `Removed user ${u.name}`)
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyUser(null)
     }
   }
 
@@ -456,6 +474,7 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                         <div class="cell-main">
                           {u.name}{' '}
                           {u.role === 'admin' && <span class="pill info">admin</span>}
+                          {u.provisioned && <span class="pill warn">auto</span>}
                         </div>
                         <div class="cell-sub mono">
                           {u.id} · {u.clients.length} client{u.clients.length === 1 ? '' : 's'}
@@ -752,17 +771,29 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
               </dd>
               <dt>Portal view</dt>
               <dd>
-                <button
-                  type="button"
-                  class="btn sm"
-                  onClick={() => {
-                    const id = selectedUser.id
-                    setSelectedUserId(null)
-                    onPreviewUser(id)
-                  }}
-                >
-                  View portal as {selectedUser.name}
-                </button>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="btn sm"
+                    onClick={() => {
+                      const id = selectedUser.id
+                      setSelectedUserId(null)
+                      onPreviewUser(id)
+                    }}
+                  >
+                    View portal as {selectedUser.name}
+                  </button>
+                  {selectedUser.provisioned && (
+                    <button
+                      type="button"
+                      class="btn sm danger"
+                      disabled={busyUser === selectedUser.id}
+                      onClick={() => void removeProvisionedUser(selectedUser)}
+                    >
+                      Remove user
+                    </button>
+                  )}
+                </div>
               </dd>
               <dt>Session usage</dt>
               <dd class="mono num">

@@ -440,7 +440,7 @@ func (r runner) cmdMaintenance(ctx context.Context, args []string) error {
 
 func (r runner) cmdUser(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errUsage("user requires a subcommand: pause, resume, auto-reserve, self-reserve, reset-budgets")
+		return errUsage("user requires a subcommand: pause, resume, auto-reserve, self-reserve, reset-budgets, delete")
 	}
 	switch args[0] {
 	case "pause":
@@ -478,6 +478,16 @@ func (r runner) cmdUser(ctx context.Context, args []string) error {
 			return errUsage("usage: user reset-budgets <user>")
 		}
 		resp, err := r.client.ResetUserBudgetsWithResponse(ctx, args[1])
+		if err != nil {
+			return err
+		}
+
+		return r.checkStatus(resp.StatusCode(), resp.Body)
+	case "delete":
+		if len(args) != 2 {
+			return errUsage("usage: user delete <user>")
+		}
+		resp, err := r.client.DeleteUserWithResponse(ctx, args[1])
 		if err != nil {
 			return err
 		}
@@ -610,7 +620,7 @@ func (r runner) cmdModel(ctx context.Context, args []string) error {
 		}
 		access := api.ModelAccess(strings.ToLower(args[3]))
 		switch access {
-		case api.Allow, api.Deny, api.Inherit:
+		case api.ModelAccessAllow, api.ModelAccessDeny, api.ModelAccessInherit:
 		default:
 			return errUsage("access must be allow, deny, or inherit (got %q)", args[3])
 		}
@@ -908,6 +918,7 @@ Commands:
   user auto-reserve <user> on|off [--cooldown <dur>]
   user self-reserve <user> on|off
   user reset-budgets <user>
+  user delete <user>
   client revoke <id>
   policy self-reservation (--max-duration <dur> | --disable)
   model allow|deny (<model> | --all) [--clear-overrides]

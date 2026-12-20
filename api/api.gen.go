@@ -39,6 +39,48 @@ func (e ActivityEventListener) Valid() bool {
 	}
 }
 
+// Defines values for ConfigMCPMode.
+const (
+	ConfigMCPModeDisabled  ConfigMCPMode = "disabled"
+	ConfigMCPModeReadOnly  ConfigMCPMode = "read_only"
+	ConfigMCPModeReadWrite ConfigMCPMode = "read_write"
+)
+
+// Valid indicates whether the value is a known member of the ConfigMCPMode enum.
+func (e ConfigMCPMode) Valid() bool {
+	switch e {
+	case ConfigMCPModeDisabled:
+		return true
+	case ConfigMCPModeReadOnly:
+		return true
+	case ConfigMCPModeReadWrite:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ConfigSummaryTrustedAutoProvision.
+const (
+	ConfigSummaryTrustedAutoProvisionAllow    ConfigSummaryTrustedAutoProvision = "allow"
+	ConfigSummaryTrustedAutoProvisionDisabled ConfigSummaryTrustedAutoProvision = "disabled"
+	ConfigSummaryTrustedAutoProvisionPaused   ConfigSummaryTrustedAutoProvision = "paused"
+)
+
+// Valid indicates whether the value is a known member of the ConfigSummaryTrustedAutoProvision enum.
+func (e ConfigSummaryTrustedAutoProvision) Valid() bool {
+	switch e {
+	case ConfigSummaryTrustedAutoProvisionAllow:
+		return true
+	case ConfigSummaryTrustedAutoProvisionDisabled:
+		return true
+	case ConfigSummaryTrustedAutoProvisionPaused:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ConfigUserRole.
 const (
 	ConfigUserRoleAdmin  ConfigUserRole = "admin"
@@ -59,19 +101,19 @@ func (e ConfigUserRole) Valid() bool {
 
 // Defines values for ModelAccess.
 const (
-	Allow   ModelAccess = "allow"
-	Deny    ModelAccess = "deny"
-	Inherit ModelAccess = "inherit"
+	ModelAccessAllow   ModelAccess = "allow"
+	ModelAccessDeny    ModelAccess = "deny"
+	ModelAccessInherit ModelAccess = "inherit"
 )
 
 // Valid indicates whether the value is a known member of the ModelAccess enum.
 func (e ModelAccess) Valid() bool {
 	switch e {
-	case Allow:
+	case ModelAccessAllow:
 		return true
-	case Deny:
+	case ModelAccessDeny:
 		return true
-	case Inherit:
+	case ModelAccessInherit:
 		return true
 	default:
 		return false
@@ -194,25 +236,25 @@ func (e UsageRange) Valid() bool {
 
 // Defines values for UserAccess.
 const (
-	Allowed            UserAccess = "allowed"
-	HoldingAutoReserve UserAccess = "holding_auto_reserve"
-	HoldingReservation UserAccess = "holding_reservation"
-	Paused             UserAccess = "paused"
-	Waiting            UserAccess = "waiting"
+	UserAccessAllowed            UserAccess = "allowed"
+	UserAccessHoldingAutoReserve UserAccess = "holding_auto_reserve"
+	UserAccessHoldingReservation UserAccess = "holding_reservation"
+	UserAccessPaused             UserAccess = "paused"
+	UserAccessWaiting            UserAccess = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the UserAccess enum.
 func (e UserAccess) Valid() bool {
 	switch e {
-	case Allowed:
+	case UserAccessAllowed:
 		return true
-	case HoldingAutoReserve:
+	case UserAccessHoldingAutoReserve:
 		return true
-	case HoldingReservation:
+	case UserAccessHoldingReservation:
 		return true
-	case Paused:
+	case UserAccessPaused:
 		return true
-	case Waiting:
+	case UserAccessWaiting:
 		return true
 	default:
 		return false
@@ -376,6 +418,12 @@ type Concurrency struct {
 	Max int `json:"max"`
 }
 
+// ConfigBudget defines model for ConfigBudget.
+type ConfigBudget struct {
+	MaxActiveTime string `json:"max_active_time"`
+	Window        string `json:"window"`
+}
+
 // ConfigClient defines model for ConfigClient.
 type ConfigClient struct {
 	AutoReserve bool    `json:"auto_reserve"`
@@ -385,15 +433,25 @@ type ConfigClient struct {
 	User        string  `json:"user"`
 }
 
+// ConfigMCP defines model for ConfigMCP.
+type ConfigMCP struct {
+	Mode ConfigMCPMode `json:"mode"`
+}
+
+// ConfigMCPMode defines model for ConfigMCP.Mode.
+type ConfigMCPMode string
+
 // ConfigPolicy defines model for ConfigPolicy.
 type ConfigPolicy struct {
-	ActivityBufferSize                 int    `json:"activity_buffer_size"`
-	AutoReserveCooldown                string `json:"auto_reserve_cooldown"`
-	DefaultMemberAccess                string `json:"default_member_access"`
-	DrainRetryTimeout                  string `json:"drain_retry_timeout"`
-	MemberAutoReserveMaxDuration       string `json:"member_auto_reserve_max_duration"`
-	MemberAutoReserveReacquireCooldown string `json:"member_auto_reserve_reacquire_cooldown"`
-	MemberReservationMaxDuration       string `json:"member_reservation_max_duration"`
+	ActivityBufferSize                 int                      `json:"activity_buffer_size"`
+	AutoReserveCooldown                string                   `json:"auto_reserve_cooldown"`
+	Budgets                            *map[string]ConfigBudget `json:"budgets,omitempty"`
+	DefaultMemberAccess                string                   `json:"default_member_access"`
+	DrainRetryTimeout                  string                   `json:"drain_retry_timeout"`
+	MaxUserApiKeys                     *int                     `json:"max_user_api_keys,omitempty"`
+	MemberAutoReserveMaxDuration       string                   `json:"member_auto_reserve_max_duration"`
+	MemberAutoReserveReacquireCooldown string                   `json:"member_auto_reserve_reacquire_cooldown"`
+	MemberReservationMaxDuration       string                   `json:"member_reservation_max_duration"`
 }
 
 // ConfigStorage defines model for ConfigStorage.
@@ -404,19 +462,25 @@ type ConfigStorage struct {
 
 // ConfigSummary defines model for ConfigSummary.
 type ConfigSummary struct {
-	AdminListen        string            `json:"admin_listen"`
-	Clients            []ConfigClient    `json:"clients"`
-	Policy             ConfigPolicy      `json:"policy"`
-	ProxyListen        string            `json:"proxy_listen"`
-	StateFile          string            `json:"state_file"`
-	Storage            *ConfigStorage    `json:"storage,omitempty"`
-	TrustedHeader      *string           `json:"trusted_header,omitempty"`
-	TrustedProxyListen *string           `json:"trusted_proxy_listen,omitempty"`
-	Ui                 ConfigUI          `json:"ui"`
-	Upstream           ConfigUpstream    `json:"upstream"`
-	Upstreams          *[]ConfigUpstream `json:"upstreams,omitempty"`
-	Users              []ConfigUser      `json:"users"`
+	AdminListen          string                             `json:"admin_listen"`
+	Clients              []ConfigClient                     `json:"clients"`
+	Mcp                  *ConfigMCP                         `json:"mcp,omitempty"`
+	Policy               ConfigPolicy                       `json:"policy"`
+	ProxyListen          string                             `json:"proxy_listen"`
+	StateFile            string                             `json:"state_file"`
+	Storage              *ConfigStorage                     `json:"storage,omitempty"`
+	TrustedAutoProvision *ConfigSummaryTrustedAutoProvision `json:"trusted_auto_provision,omitempty"`
+	TrustedHeader        *string                            `json:"trusted_header,omitempty"`
+	TrustedNameHeader    *string                            `json:"trusted_name_header,omitempty"`
+	TrustedProxyListen   *string                            `json:"trusted_proxy_listen,omitempty"`
+	Ui                   ConfigUI                           `json:"ui"`
+	Upstream             ConfigUpstream                     `json:"upstream"`
+	Upstreams            *[]ConfigUpstream                  `json:"upstreams,omitempty"`
+	Users                []ConfigUser                       `json:"users"`
 }
+
+// ConfigSummaryTrustedAutoProvision defines model for ConfigSummary.TrustedAutoProvision.
+type ConfigSummaryTrustedAutoProvision string
 
 // ConfigUI defines model for ConfigUI.
 type ConfigUI struct {
@@ -430,6 +494,7 @@ type ConfigUpstream struct {
 	DefaultModelKind      *string   `json:"default_model_kind,omitempty"`
 	HasApiKey             bool      `json:"has_api_key"`
 	HeaderTimeout         string    `json:"header_timeout"`
+	Id                    *string   `json:"id,omitempty"`
 	InjectStreamUsage     bool      `json:"inject_stream_usage"`
 	MaxBodyBytes          int64     `json:"max_body_bytes"`
 	MaxConcurrentRequests int       `json:"max_concurrent_requests"`
@@ -885,7 +950,10 @@ type User struct {
 	LastActive *time.Time `json:"last_active,omitempty"`
 	Name       string     `json:"name"`
 	Pause      *Pause     `json:"pause,omitempty"`
-	Role       UserRole   `json:"role"`
+
+	// Provisioned True when this user was auto-provisioned from trusted_header and persisted in state.yaml.
+	Provisioned *bool    `json:"provisioned,omitempty"`
+	Role        UserRole `json:"role"`
 
 	// SelfReserve Whether this user is allowed to place bounded self-reservations when globally enabled.
 	SelfReserve     bool  `json:"self_reserve"`
@@ -1312,6 +1380,13 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /usage (the `GetUsage` operationId).
 	GetUsage(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteUser Remove an auto-provisioned user and its owned runtime state.
+	//
+	// Static users declared in config cannot be removed and return 409.
+	//
+	// Corresponds with DELETE /users/{user} (the `DeleteUser` operationId).
+	DeleteUser(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SetUserAutoReserveWithBody Turn a user's Auto-Reserve on or off, or set its cooldown.
 	//
@@ -1829,6 +1904,23 @@ func (c *ControlClient) GetStatus(ctx context.Context, reqEditors ...RequestEdit
 // Corresponds with GET /usage (the `GetUsage` operationId).
 func (c *ControlClient) GetUsage(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetUsageRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteUser Remove an auto-provisioned user and its owned runtime state.
+//
+// Static users declared in config cannot be removed and return 409.
+//
+// Corresponds with DELETE /users/{user} (the `DeleteUser` operationId).
+func (c *ControlClient) DeleteUser(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteUserRequest(c.Server, user)
 	if err != nil {
 		return nil, err
 	}
@@ -2982,6 +3074,40 @@ func NewGetUsageRequest(server string, params *GetUsageParams) (*http.Request, e
 	return req, nil
 }
 
+// NewDeleteUserRequest constructs an http.Request for the DeleteUser method
+func NewDeleteUserRequest(server string, user UserID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewSetUserAutoReserveRequest calls the generic SetUserAutoReserve builder with application/json body
 func NewSetUserAutoReserveRequest(server string, user UserID, body SetUserAutoReserveJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -3450,6 +3576,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /usage (the `GetUsage` operationId).
 	GetUsageWithResponse(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*GetUsageHTTPResponse, error)
+
+	// DeleteUserWithResponse Remove an auto-provisioned user and its owned runtime state.
+	//
+	// Static users declared in config cannot be removed and return 409.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /users/{user} (the `DeleteUser` operationId).
+	DeleteUserWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*DeleteUserHTTPResponse, error)
 
 	// SetUserAutoReserveWithBodyWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
 	//
@@ -4458,6 +4593,61 @@ func (r GetUsageHTTPResponse) ContentType() string {
 	return ""
 }
 
+type DeleteUserHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r DeleteUserHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r DeleteUserHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r DeleteUserHTTPResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteUserHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteUserHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteUserHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteUserHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type SetUserAutoReserveHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5068,6 +5258,21 @@ func (c *ClientWithResponses) GetUsageWithResponse(ctx context.Context, params *
 		return nil, err
 	}
 	return ParseGetUsageHTTPResponse(rsp)
+}
+
+// DeleteUserWithResponse Remove an auto-provisioned user and its owned runtime state.
+//
+// Static users declared in config cannot be removed and return 409.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /users/{user} (the `DeleteUser` operationId).
+func (c *ClientWithResponses) DeleteUserWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*DeleteUserHTTPResponse, error) {
+	rsp, err := c.DeleteUser(ctx, user, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteUserHTTPResponse(rsp)
 }
 
 // SetUserAutoReserveWithBodyWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
@@ -5851,6 +6056,49 @@ func ParseGetUsageHTTPResponse(rsp *http.Response) (*GetUsageHTTPResponse, error
 	return response, nil
 }
 
+// ParseDeleteUserHTTPResponse parses an HTTP response from a DeleteUserWithResponse call
+func ParseDeleteUserHTTPResponse(rsp *http.Response) (*DeleteUserHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteUserHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseSetUserAutoReserveHTTPResponse parses an HTTP response from a SetUserAutoReserveWithResponse call
 func ParseSetUserAutoReserveHTTPResponse(rsp *http.Response) (*SetUserAutoReserveHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -6093,6 +6341,9 @@ type ServerInterface interface {
 	// GetUsage Return aggregated usage, speed, latency, and denial analytics for a time window.
 	// (GET /usage)
 	GetUsage(w http.ResponseWriter, r *http.Request, params GetUsageParams)
+	// DeleteUser Remove an auto-provisioned user and its owned runtime state.
+	// (DELETE /users/{user})
+	DeleteUser(w http.ResponseWriter, r *http.Request, user UserID)
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(w http.ResponseWriter, r *http.Request, user UserID)
@@ -6764,6 +7015,32 @@ func (siw *ServerInterfaceWrapper) GetUsage(w http.ResponseWriter, r *http.Reque
 	handler.ServeHTTP(w, r)
 }
 
+// DeleteUser operation middleware
+func (siw *ServerInterfaceWrapper) DeleteUser(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user UserID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteUser(w, r, user)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SetUserAutoReserve operation middleware
 func (siw *ServerInterfaceWrapper) SetUserAutoReserve(w http.ResponseWriter, r *http.Request) {
 
@@ -7027,6 +7304,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/reservation", wrapper.UpdateReservation)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/reservation", wrapper.SetReservation)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/policy/self-reservation", wrapper.SetSelfReservationPolicy)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}", wrapper.DeleteUser)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/pause", wrapper.ResumeUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/pause", wrapper.PauseUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve", wrapper.SetUserAutoReserve)
@@ -7789,6 +8067,64 @@ func (response GetUsage400JSONResponse) VisitGetUsageResponse(w http.ResponseWri
 	return err
 }
 
+type DeleteUserRequestObject struct {
+	User UserID `json:"user"`
+}
+
+type DeleteUserResponseObject interface {
+	VisitDeleteUserResponse(w http.ResponseWriter) error
+}
+
+type DeleteUser204Response struct {
+}
+
+func (response DeleteUser204Response) VisitDeleteUserResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteUser400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response DeleteUser400JSONResponse) VisitDeleteUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteUser404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response DeleteUser404JSONResponse) VisitDeleteUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteUser409JSONResponse struct{ ConflictJSONResponse }
+
+func (response DeleteUser409JSONResponse) VisitDeleteUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SetUserAutoReserveRequestObject struct {
 	User UserID `json:"user"`
 	Body *SetUserAutoReserveJSONRequestBody
@@ -8074,6 +8410,9 @@ type StrictServerInterface interface {
 	// GetUsage Return aggregated usage, speed, latency, and denial analytics for a time window.
 	// (GET /usage)
 	GetUsage(ctx context.Context, request GetUsageRequestObject) (GetUsageResponseObject, error)
+	// DeleteUser Remove an auto-provisioned user and its owned runtime state.
+	// (DELETE /users/{user})
+	DeleteUser(ctx context.Context, request DeleteUserRequestObject) (DeleteUserResponseObject, error)
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(ctx context.Context, request SetUserAutoReserveRequestObject) (SetUserAutoReserveResponseObject, error)
@@ -8667,6 +9006,32 @@ func (sh *strictHandler) GetUsage(w http.ResponseWriter, r *http.Request, params
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetUsageResponseObject); ok {
 		if err := validResponse.VisitGetUsageResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteUser operation middleware
+func (sh *strictHandler) DeleteUser(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request DeleteUserRequestObject
+
+	request.User = user
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteUser(ctx, request.(DeleteUserRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteUser")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteUserResponseObject); ok {
+		if err := validResponse.VisitDeleteUserResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

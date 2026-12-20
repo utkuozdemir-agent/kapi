@@ -115,6 +115,8 @@ func (e *Engine) reconcileRuntimeClients() []string {
 			reason = "invalid client ID"
 		case !hasUser(e.cfg.Users, rc.User):
 			reason = fmt.Sprintf("owner user %q no longer exists", rc.User)
+		case e.suppressedClientIDs[id]:
+			reason = fmt.Sprintf("owner user %q was skipped at startup", rc.User)
 		case hasClient(e.cfg.Clients, id):
 			reason = "client ID collides with static config"
 		case !isValidSHA256Hex(rc.KeySHA256):
@@ -157,7 +159,7 @@ func (e *Engine) rebuildRuntimeKeyIndexLocked() {
 
 	idx := make(map[[sha256.Size]byte]RuntimeKeyIdentity, len(e.state.RuntimeClients))
 	for cid, rc := range e.state.RuntimeClients {
-		if !runtimeClientIDPattern.MatchString(cid) || hasClient(e.cfg.Clients, cid) {
+		if !runtimeClientIDPattern.MatchString(cid) || hasClient(e.cfg.Clients, cid) || e.suppressedClientIDs[cid] {
 			continue
 		}
 		u, ok := e.cfg.Users[rc.User]
@@ -185,7 +187,7 @@ func (e *Engine) clientLocked(clientID string) (userID string, autoReserve bool,
 	if cl, found := e.cfg.Clients[clientID]; found {
 		return cl.User, cl.AutoReserve, clientID, true
 	}
-	if rc, found := e.state.RuntimeClients[clientID]; found {
+	if rc, found := e.state.RuntimeClients[clientID]; found && !e.suppressedClientIDs[clientID] {
 		return rc.User, false, PortalMetricsClientLabel, true
 	}
 
@@ -215,6 +217,10 @@ func (e *Engine) CreateUserAPIKey(userID, rawName string) (ClientSummary, string
 		return ClientSummary{}, "", ErrUnknownUser
 	}
 
+	if blocked, _ := e.isUserBlockedLocked(userID, now); blocked {
+		return ClientSummary{}, "", ErrCallerPaused
+	}
+
 	limit := e.cfg.Policy.MaxUserAPIKeys
 	if limit <= 0 {
 		return ClientSummary{}, "", ErrAPIKeysDisabled
@@ -225,8 +231,8 @@ func (e *Engine) CreateUserAPIKey(userID, rawName string) (ClientSummary, string
 	}
 
 	count := 0
-	for _, rc := range e.state.RuntimeClients {
-		if rc.User == userID {
+	for cid, rc := range e.state.RuntimeClients {
+		if rc.User == userID && !e.suppressedClientIDs[cid] {
 			count++
 		}
 	}
@@ -272,7 +278,7 @@ func (e *Engine) RevokeAPIKey(clientID, requiredOwner string) error {
 	e.mu.Lock()
 
 	rc, ok := e.state.RuntimeClients[clientID]
-	if !ok || (requiredOwner != "" && rc.User != requiredOwner) {
+	if !ok || (requiredOwner != "" && (rc.User != requiredOwner || e.suppressedClientIDs[clientID])) {
 		e.mu.Unlock()
 
 		return ErrUnknownAPIKey

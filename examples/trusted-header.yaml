@@ -10,6 +10,8 @@
 proxy_listen: ":8080" # API-key callers, for example scripts outside the tailnet
 trusted_proxy_listen: "127.0.0.1:8081"
 trusted_header: Tailscale-User-Login
+# trusted_name_header: Tailscale-User-Name # optional display name header for auto-provisioned users
+# trusted_auto_provision: disabled # disabled, allow, or paused (creates member users in state.yaml)
 admin_listen: "127.0.0.1:9090"
 
 upstream:

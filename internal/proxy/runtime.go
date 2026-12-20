@@ -66,7 +66,7 @@ func (s *Server) pollRuntimeOnce(ctx context.Context, target *upstreamTarget, la
 		return lastErr
 	}
 	if err != nil {
-		msg := err.Error()
+		msg := sanitizeTransportError(err).Error()
 		if msg != lastErr {
 			s.logger.Warn(
 				"runtime telemetry poll failed",

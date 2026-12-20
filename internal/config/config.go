@@ -55,23 +55,32 @@ const (
 
 var idPattern = regexp.MustCompile(`^[a-z0-9]+(_[a-z0-9]+)*$`)
 
+// Trusted auto-provisioning modes for --trusted-proxy-listen.
+const (
+	TrustedAutoProvisionDisabled = "disabled"
+	TrustedAutoProvisionAllow    = "allow"
+	TrustedAutoProvisionPaused   = "paused"
+)
+
 // Config holds the full declarative configuration for kapi.
 type Config struct {
-	ProxyListen         string                         `koanf:"proxy_listen"`
-	TrustedProxyListen  string                         `koanf:"trusted_proxy_listen"`
-	TrustedHeader       string                         `koanf:"trusted_header"`
-	AdminListen         string                         `koanf:"admin_listen"`
-	StateFile           string                         `koanf:"state_file"`
-	Storage             StorageConfig                  `koanf:"storage"`
-	MCP                 MCPConfig                      `koanf:"mcp"`
-	Upstream            UpstreamConfig                 `koanf:"upstream"`
-	Upstreams           map[string]NamedUpstreamConfig `koanf:"upstreams"`
-	Policy              PolicyConfig                   `koanf:"policy"`
-	UI                  UIConfig                       `koanf:"ui"`
-	Users               map[string]UserConfig          `koanf:"users"`
-	Clients             map[string]ClientConfig        `koanf:"clients"`
-	Models              map[string]ModelConfig         `koanf:"models"`
-	DeprecationWarnings []string                       `koanf:"-"`
+	ProxyListen          string                         `koanf:"proxy_listen"`
+	TrustedProxyListen   string                         `koanf:"trusted_proxy_listen"`
+	TrustedHeader        string                         `koanf:"trusted_header"`
+	TrustedNameHeader    string                         `koanf:"trusted_name_header"`
+	TrustedAutoProvision string                         `koanf:"trusted_auto_provision"`
+	AdminListen          string                         `koanf:"admin_listen"`
+	StateFile            string                         `koanf:"state_file"`
+	Storage              StorageConfig                  `koanf:"storage"`
+	MCP                  MCPConfig                      `koanf:"mcp"`
+	Upstream             UpstreamConfig                 `koanf:"upstream"`
+	Upstreams            map[string]NamedUpstreamConfig `koanf:"upstreams"`
+	Policy               PolicyConfig                   `koanf:"policy"`
+	UI                   UIConfig                       `koanf:"ui"`
+	Users                map[string]UserConfig          `koanf:"users"`
+	Clients              map[string]ClientConfig        `koanf:"clients"`
+	Models               map[string]ModelConfig         `koanf:"models"`
+	DeprecationWarnings  []string                       `koanf:"-"`
 }
 
 // ModelScores holds optional 0-100 capability and benchmark scores for display.
@@ -316,9 +325,10 @@ type ClientConfig struct {
 // Default returns a Config populated with production-safe defaults.
 func Default() Config {
 	return Config{
-		ProxyListen: ":8080",
-		AdminListen: ":9090",
-		StateFile:   "state.yaml",
+		ProxyListen:          ":8080",
+		TrustedAutoProvision: TrustedAutoProvisionDisabled,
+		AdminListen:          ":9090",
+		StateFile:            "state.yaml",
 		Storage: StorageConfig{
 			Retention: defaultStorageRetention,
 		},
@@ -429,6 +439,11 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 	cfg.ProxyListen = strings.TrimSpace(cfg.ProxyListen)
 	cfg.TrustedProxyListen = strings.TrimSpace(cfg.TrustedProxyListen)
 	cfg.TrustedHeader = strings.TrimSpace(cfg.TrustedHeader)
+	cfg.TrustedNameHeader = strings.TrimSpace(cfg.TrustedNameHeader)
+	cfg.TrustedAutoProvision = strings.ToLower(strings.TrimSpace(cfg.TrustedAutoProvision))
+	if cfg.TrustedAutoProvision == "" {
+		cfg.TrustedAutoProvision = TrustedAutoProvisionDisabled
+	}
 	cfg.AdminListen = strings.TrimSpace(cfg.AdminListen)
 	cfg.Storage.Path = strings.TrimSpace(cfg.Storage.Path)
 	cfg.MCP.Mode = strings.ToLower(strings.TrimSpace(cfg.MCP.Mode))
@@ -749,6 +764,55 @@ func validateOptionalScore(field string, v *int) error {
 	return nil
 }
 
+// RedactURL replaces any userinfo (including username-only tokens) with a fixed marker
+// and strips query parameters and fragments from an HTTP URL.
+func RedactURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "[invalid-url]"
+	}
+
+	if parsed.User != nil {
+		parsed.User = url.User("redacted")
+	}
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+
+	return parsed.String()
+}
+
+// RedactURLKeepQuery replaces any userinfo (including username-only tokens) with a fixed marker
+// while preserving query parameters, fragments, and model template placeholders.
+func RedactURLKeepQuery(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "[invalid-url]"
+	}
+
+	if parsed.User == nil {
+		return trimmed
+	}
+
+	parsed.User = url.User("redacted")
+	redacted := parsed.String()
+	redacted = strings.ReplaceAll(redacted, "%7Bid%7D", "{id}")
+	redacted = strings.ReplaceAll(redacted, "%7B%7B.ID%7D%7D", "{{.ID}}")
+
+	return redacted
+}
+
 func validateOptionalHTTPURL(field, raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -757,7 +821,7 @@ func validateOptionalHTTPURL(field, raw string) error {
 
 	parsed, err := url.Parse(trimmed)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("%s %q must be a valid http or https URL", field, raw)
+		return fmt.Errorf("%s %q must be a valid http or https URL", field, RedactURL(raw))
 	}
 
 	return nil
@@ -873,7 +937,7 @@ func validateNamedUpstream(prefix string, uc *UpstreamConfig, requireURL bool) e
 
 	parsed, err := url.Parse(uc.URL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("%s.url %q must be a valid http or https URL", prefix, uc.URL)
+		return fmt.Errorf("%s.url %q must be a valid http or https URL", prefix, RedactURL(uc.URL))
 	}
 
 	return nil
@@ -1124,8 +1188,30 @@ func (c Config) validateClients() error {
 func (c Config) validateTrustedHeader() error {
 	listen := strings.TrimSpace(c.TrustedProxyListen)
 	header := strings.TrimSpace(c.TrustedHeader)
+	nameHeader := strings.TrimSpace(c.TrustedNameHeader)
+	autoProvision := strings.ToLower(strings.TrimSpace(c.TrustedAutoProvision))
+
+	switch autoProvision {
+	case "", TrustedAutoProvisionDisabled, TrustedAutoProvisionAllow, TrustedAutoProvisionPaused:
+	default:
+		return fmt.Errorf(
+			"trusted_auto_provision must be %q, %q, or %q (got %q)",
+			TrustedAutoProvisionDisabled,
+			TrustedAutoProvisionAllow,
+			TrustedAutoProvisionPaused,
+			c.TrustedAutoProvision,
+		)
+	}
 
 	if listen == "" && header == "" {
+		if autoProvision != "" && autoProvision != TrustedAutoProvisionDisabled {
+			return errors.New("trusted_auto_provision requires trusted_proxy_listen and trusted_header")
+		}
+
+		if nameHeader != "" {
+			return errors.New("trusted_name_header requires trusted_proxy_listen and trusted_header")
+		}
+
 		return nil
 	}
 
@@ -1147,6 +1233,20 @@ func (c Config) validateTrustedHeader() error {
 
 	if isDisallowedTrustedHeader(header) {
 		return fmt.Errorf("trusted_header %q is not allowed as an identity header", header)
+	}
+
+	if nameHeader != "" {
+		if !isValidHeaderName(nameHeader) {
+			return fmt.Errorf("trusted_name_header %q is not a valid HTTP header name", nameHeader)
+		}
+
+		if isDisallowedTrustedHeader(nameHeader) {
+			return fmt.Errorf("trusted_name_header %q is not allowed as a display name header", nameHeader)
+		}
+
+		if strings.EqualFold(nameHeader, header) {
+			return errors.New("trusted_name_header and trusted_header must be distinct")
+		}
 	}
 
 	return nil

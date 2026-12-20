@@ -86,6 +86,16 @@ export function SettingsView({ status }: SettingsViewProps) {
               <dd class="mono">{cfg.trusted_proxy_listen || 'disabled'}</dd>
               <dt>Trusted header</dt>
               <dd class="mono">{cfg.trusted_header || '-'}</dd>
+              <dt>Trusted name header</dt>
+              <dd class="mono">{cfg.trusted_name_header || '-'}</dd>
+              <dt>Auto-provision</dt>
+              <dd>
+                <span class={`pill ${cfg.trusted_auto_provision && cfg.trusted_auto_provision !== 'disabled' ? 'info' : ''}`}>
+                  {cfg.trusted_auto_provision || 'disabled'}
+                </span>
+              </dd>
+              <dt>MCP mode</dt>
+              <dd class="mono">{cfg.mcp?.mode || 'disabled'}</dd>
               <dt>Admin listen</dt>
               <dd class="mono">{cfg.admin_listen}</dd>
               <dt>State file</dt>
@@ -94,31 +104,31 @@ export function SettingsView({ status }: SettingsViewProps) {
               <dd class="mono">{cfg.storage?.path || 'in-memory (:memory:)'}</dd>
               <dt>Event retention</dt>
               <dd class="mono">{cfg.storage?.retention || 'none'}</dd>
-              {(status.ui?.proxy_url || cfg.ui.proxy_url) && (
+              {(cfg.ui.proxy_url || status.ui?.proxy_url) && (
                 <>
                   <dt>Proxy URL</dt>
                   <dd class="mono">
-                    <span style={{ marginRight: '8px' }}>{status.ui?.proxy_url || cfg.ui.proxy_url}</span>
+                    <span style={{ marginRight: '8px' }}>{cfg.ui.proxy_url || status.ui?.proxy_url}</span>
                     <button
                       type="button"
                       class="btn sm"
-                      onClick={() => void copyProxyURL(status.ui?.proxy_url || cfg.ui.proxy_url || '')}
+                      onClick={() => void copyProxyURL(cfg.ui.proxy_url || status.ui?.proxy_url || '')}
                     >
                       {copiedProxy ? 'Copied' : 'Copy'}
                     </button>
                   </dd>
                 </>
               )}
-              {(status.ui?.dashboard_url || cfg.ui.dashboard_url) && (
+              {(cfg.ui.dashboard_url || status.ui?.dashboard_url) && (
                 <>
                   <dt>Dashboard URL</dt>
                   <dd class="mono">
                     <a
-                      href={status.ui?.dashboard_url || cfg.ui.dashboard_url}
+                      href={cfg.ui.dashboard_url || status.ui?.dashboard_url}
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      {status.ui?.dashboard_url || cfg.ui.dashboard_url}
+                      {cfg.ui.dashboard_url || status.ui?.dashboard_url}
                     </a>
                   </dd>
                 </>
@@ -139,6 +149,8 @@ export function SettingsView({ status }: SettingsViewProps) {
           </div>
           <div class="panel-body">
             <dl class="dl" style={{ marginBottom: 0 }}>
+              <dt>ID</dt>
+              <dd class="mono">{cfg.upstream.id || '-'}</dd>
               <dt>Name</dt>
               <dd class="mono">{cfg.upstream.name || '-'}</dd>
               <dt>Type</dt>
@@ -198,6 +210,7 @@ export function SettingsView({ status }: SettingsViewProps) {
             <table class="data">
               <thead>
                 <tr>
+                  <th>ID</th>
                   <th>Name</th>
                   <th>Type</th>
                   <th>URL</th>
@@ -207,7 +220,8 @@ export function SettingsView({ status }: SettingsViewProps) {
               </thead>
               <tbody>
                 {cfg.upstreams.map((u) => (
-                  <tr key={`${u.name ?? ''}-${u.url}`}>
+                  <tr key={`${u.id ?? ''}-${u.name ?? ''}-${u.url}`}>
+                    <td class="mono muted">{u.id || '-'}</td>
                     <td class="mono">{u.name || '-'}</td>
                     <td class="mono muted">{u.type || '-'}</td>
                     <td class="mono">{u.url}</td>
@@ -253,8 +267,25 @@ export function SettingsView({ status }: SettingsViewProps) {
                 ? 'disabled'
                 : cfg.policy.member_reservation_max_duration}
             </dd>
+            <dt>Max user API keys</dt>
+            <dd class="mono num">
+              {cfg.policy.max_user_api_keys && cfg.policy.max_user_api_keys > 0
+                ? cfg.policy.max_user_api_keys
+                : 'disabled'}
+            </dd>
             <dt>Activity buffer</dt>
             <dd class="mono num">{cfg.policy.activity_buffer_size} events</dd>
+            {cfg.policy.budgets && Object.keys(cfg.policy.budgets).length > 0 && (
+              <>
+                <dt>Budgets</dt>
+                <dd class="mono">
+                  {Object.entries(cfg.policy.budgets)
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .map(([id, b]) => `${id}: ${b.max_active_time} / ${b.window}`)
+                    .join(', ')}
+                </dd>
+              </>
+            )}
           </dl>
         </div>
       </section>

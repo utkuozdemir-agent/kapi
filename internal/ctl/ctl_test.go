@@ -179,6 +179,10 @@ func TestCTLCommandsAndExitCodes(t *testing.T) {
 	require.Equal(t, 1, code)
 	require.True(t, strings.HasPrefix(strings.TrimSpace(errOut), "{"))
 
+	// Static user delete returns conflict (exit 1).
+	code, _, _ = runCTL(t, "user", "delete", "alice")
+	require.Equal(t, 1, code)
+
 	// Usage error returns exit 2 (including empty --user and --start-at preconditions).
 	code, _, _ = runCTL(t, "reservation", "set", "alice")
 	require.Equal(t, 2, code)

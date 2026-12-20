@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -191,20 +192,20 @@ func TestAPIPauseAndAutoReserve(t *testing.T) {
 		http.StatusNoContent)
 
 	bob := findUser(t, f.status(t), "bob")
-	require.Equal(t, api.Paused, bob.Access)
+	require.Equal(t, api.UserAccessPaused, bob.Access)
 	require.Equal(t, f.now.Add(2*time.Hour).Unix(), bob.Pause.Until.Unix())
 	require.Equal(t, "too many requests", *bob.Pause.Reason)
 
 	// A body-less pause is indefinite.
 	f.do(t, http.MethodPut, "/api/v1/users/bob/pause", "", http.StatusNoContent)
 	bob = findUser(t, f.status(t), "bob")
-	require.Equal(t, api.Paused, bob.Access)
+	require.Equal(t, api.UserAccessPaused, bob.Access)
 	require.Nil(t, bob.Pause.Until)
 
 	f.do(t, http.MethodDelete, "/api/v1/users/bob/pause", "", http.StatusNoContent)
 	f.do(t, http.MethodDelete, "/api/v1/users/nobody/pause", "", http.StatusNotFound)
 	bob = findUser(t, f.status(t), "bob")
-	require.Equal(t, api.Allowed, bob.Access)
+	require.Equal(t, api.UserAccessAllowed, bob.Access)
 	require.Nil(t, bob.Pause)
 
 	// Bob has no opted-in auto_reserve client, so enabling returns 409 Conflict.
@@ -251,8 +252,8 @@ func TestAPIAutoReservationStatus(t *testing.T) {
 	require.True(t, *st.Reservation.InUse)
 	require.Nil(t, st.Reservation.Until, "the end of an Auto-Reserve in use keeps moving")
 	require.NotEmpty(t, *st.Reservation.Cooldown)
-	require.Equal(t, api.HoldingAutoReserve, findUser(t, st, "alice").Access)
-	require.Equal(t, api.Waiting, findUser(t, st, "bob").Access)
+	require.Equal(t, api.UserAccessHoldingAutoReserve, findUser(t, st, "alice").Access)
+	require.Equal(t, api.UserAccessWaiting, findUser(t, st, "bob").Access)
 	require.Len(t, st.Requests, 1)
 
 	lease.Release()
@@ -508,6 +509,78 @@ func TestAPIConfigRedactsSecrets(t *testing.T) {
 	require.Len(t, cfg.Clients, 2)
 	require.True(t, cfg.Clients[0].HasKey)
 	require.True(t, cfg.Clients[1].HasKey)
+	require.NotNil(t, cfg.Mcp)
+	require.NotNil(t, cfg.TrustedAutoProvision)
+	require.Equal(t, api.ConfigSummaryTrustedAutoProvisionDisabled, *cfg.TrustedAutoProvision)
+}
+
+func TestAPIDeleteProvisionedUser(t *testing.T) {
+	t.Parallel()
+
+	f := newAPIFixture(t)
+
+	// Static user returns 409 conflict.
+	f.do(t, http.MethodDelete, "/api/v1/users/alice", "", http.StatusConflict)
+	// Missing user returns 404.
+	f.do(t, http.MethodDelete, "/api/v1/users/missing_user", "", http.StatusNotFound)
+
+	// Inject an auto-provisioned user by restarting a fixture with trusted_auto_provision: allow.
+	cfg := config.Default()
+	cfg.TrustedProxyListen = "127.0.0.1:8081"
+	cfg.TrustedHeader = "Tailscale-User-Login"
+	cfg.TrustedAutoProvision = config.TrustedAutoProvisionAllow
+	cfg.Upstream.URL = "http://user:secretpass@127.0.0.1:8000/v1?tok=qsecret"
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "sk-alice"}}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	bob, err := eng.ResolveTrustedIdentity("bob@example.com", "Bob")
+	require.NoError(t, err)
+
+	srv, err := admin.New(eng, nil, nil, nil, nil)
+	require.NoError(t, err)
+	srv.SetMeta(admin.Meta{UpstreamURL: cfg.Upstream.URL, Config: &cfg})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// Status redacts upstream URL credentials and query parameters.
+	stReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/api/v1/status", nil)
+	require.NoError(t, err)
+	stResp, err := http.DefaultClient.Do(stReq)
+	require.NoError(t, err)
+	defer func() { _ = stResp.Body.Close() }()
+	require.Equal(t, http.StatusOK, stResp.StatusCode)
+	var st api.Status
+	require.NoError(t, json.NewDecoder(stResp.Body).Decode(&st))
+	require.NotNil(t, st.Upstream.Url)
+	require.NotContains(t, *st.Upstream.Url, "secretpass")
+	require.NotContains(t, *st.Upstream.Url, "qsecret")
+
+	// Provisioned user is flagged in status.
+	foundProv := false
+	for _, u := range st.Users {
+		if u.Id == bob.UserID && u.Provisioned != nil && *u.Provisioned {
+			foundProv = true
+		}
+	}
+	require.True(t, foundProv)
+
+	// Delete provisioned user returns 204.
+	delReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodDelete,
+		ts.URL+"/api/v1/users/"+bob.UserID,
+		nil,
+	)
+	require.NoError(t, err)
+	delResp, err := http.DefaultClient.Do(delReq)
+	require.NoError(t, err)
+	defer func() { _ = delResp.Body.Close() }()
+	require.Equal(t, http.StatusNoContent, delResp.StatusCode)
+
+	_, ok := eng.LookupTrustedIdentity("bob@example.com")
+	require.False(t, ok)
 }
 
 func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {

@@ -535,6 +535,8 @@ func FuzzTrustedHeaderProxyHTTP(f *testing.F) {
 	cfg := config.Default()
 	cfg.TrustedProxyListen = "127.0.0.1:8081"
 	cfg.TrustedHeader = "Tailscale-User-Login"
+	cfg.TrustedNameHeader = "Tailscale-User-Name"
+	cfg.TrustedAutoProvision = config.TrustedAutoProvisionAllow
 	cfg.Upstream.URL = upSrv.URL
 	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
 	cfg.Clients = map[string]config.ClientConfig{"alice_ts": {User: "alice", Identity: "alice@example.com"}}

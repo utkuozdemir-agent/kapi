@@ -76,20 +76,21 @@ type TrustedIdentity struct {
 // Server is the OpenAI-compatible inference reverse proxy served on --proxy-listen
 // and optionally on --trusted-proxy-listen.
 type Server struct {
-	cfg             config.Config
-	upstreams       []*upstreamTarget
-	routeMu         sync.RWMutex
-	modelRoutes     map[string]*upstreamTarget
-	lastModels      map[string][]policy.DiscoveredModel
-	engine          *policy.Engine
-	metrics         *metrics.Collector
-	activity        *activity.Store
-	logger          *slog.Logger
-	clients         []clientEntry
-	trustedHeader   string
-	identities      map[string]clientEntry
-	portal          func(http.ResponseWriter, *http.Request, TrustedIdentity)
-	bodyReadTimeout time.Duration
+	cfg               config.Config
+	upstreams         []*upstreamTarget
+	routeMu           sync.RWMutex
+	modelRoutes       map[string]*upstreamTarget
+	lastModels        map[string][]policy.DiscoveredModel
+	engine            *policy.Engine
+	metrics           *metrics.Collector
+	activity          *activity.Store
+	logger            *slog.Logger
+	clients           []clientEntry
+	trustedHeader     string
+	trustedNameHeader string
+	identities        map[string]clientEntry
+	portal            func(http.ResponseWriter, *http.Request, TrustedIdentity)
+	bodyReadTimeout   time.Duration
 }
 
 // SetPortalHandler mounts the member self-service portal on --trusted-proxy-listen
@@ -176,20 +177,25 @@ func New(
 	if h := strings.TrimSpace(cfg.TrustedHeader); h != "" {
 		trustedHeader = http.CanonicalHeaderKey(h)
 	}
+	var trustedNameHeader string
+	if h := strings.TrimSpace(cfg.TrustedNameHeader); h != "" {
+		trustedNameHeader = http.CanonicalHeaderKey(h)
+	}
 
 	return &Server{
-		cfg:             cfg,
-		upstreams:       targets,
-		modelRoutes:     make(map[string]*upstreamTarget),
-		lastModels:      make(map[string][]policy.DiscoveredModel),
-		engine:          engine,
-		metrics:         col,
-		activity:        store,
-		logger:          logger,
-		clients:         entries,
-		trustedHeader:   trustedHeader,
-		identities:      identities,
-		bodyReadTimeout: defaultBodyReadTimeout,
+		cfg:               cfg,
+		upstreams:         targets,
+		modelRoutes:       make(map[string]*upstreamTarget),
+		lastModels:        make(map[string][]policy.DiscoveredModel),
+		engine:            engine,
+		metrics:           col,
+		activity:          store,
+		logger:            logger,
+		clients:           entries,
+		trustedHeader:     trustedHeader,
+		trustedNameHeader: trustedNameHeader,
+		identities:        identities,
+		bodyReadTimeout:   defaultBodyReadTimeout,
 	}, nil
 }
 
@@ -234,27 +240,10 @@ func (s *Server) TrustedHeaderHandler() http.Handler {
 			return
 		}
 
-		cl, reason, received, ok := s.authenticateHeader(r)
+		allowProvision := isPortalRouteForProvision(r.Method, p)
+		cl, status, code, reason, received, ok := s.authenticateHeader(r, allowProvision)
 		if !ok {
-			s.logger.Warn("rejected trusted-header portal request",
-				"reason", reason,
-				"header", s.trustedHeader,
-				"identity", received,
-				"method", r.Method,
-				"path", r.URL.Path,
-				"remote", r.RemoteAddr,
-			)
-
-			if s.metrics != nil {
-				s.metrics.RecordAuthRejected(string(activity.ListenerTrustedProxy), reason)
-			}
-
-			w.Header().Set("Cache-Control", "no-store")
-			if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
-				writeOpenAIError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", false)
-			} else {
-				http.Error(w, "unauthorized: invalid or missing trusted identity header", http.StatusUnauthorized)
-			}
+			s.writePortalAuthError(w, r, status, code, reason, received)
 
 			return
 		}
@@ -409,10 +398,14 @@ func (s *Server) authenticateKeyRequest(w http.ResponseWriter, r *http.Request) 
 	return cl, true
 }
 
-func (s *Server) authenticateHeaderRequest(w http.ResponseWriter, r *http.Request) (clientEntry, bool) {
-	cl, reason, received, ok := s.authenticateHeader(r)
-	if !ok {
-		s.logger.Warn("rejected trusted-header proxy request",
+func (s *Server) writePortalAuthError(
+	w http.ResponseWriter,
+	r *http.Request,
+	status int,
+	code, reason, received string,
+) {
+	if status >= http.StatusInternalServerError {
+		s.logger.Error("failed to provision trusted-header portal user",
 			"reason", reason,
 			"header", s.trustedHeader,
 			"identity", received,
@@ -420,12 +413,113 @@ func (s *Server) authenticateHeaderRequest(w http.ResponseWriter, r *http.Reques
 			"path", r.URL.Path,
 			"remote", r.RemoteAddr,
 		)
+	} else {
+		s.logger.Warn("rejected trusted-header portal request",
+			"reason", reason,
+			"header", s.trustedHeader,
+			"identity", received,
+			"method", r.Method,
+			"path", r.URL.Path,
+			"remote", r.RemoteAddr,
+		)
+	}
+
+	if s.metrics != nil {
+		s.metrics.RecordAuthRejected(string(activity.ListenerTrustedProxy), reason)
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		pCode := code
+		pMsg := headerAuthErrorMessage(status, code)
+		if status == http.StatusUnauthorized {
+			pCode = "unauthorized"
+			pMsg = "invalid or missing credentials"
+		}
+		writeOpenAIError(w, status, pCode, pMsg, false)
+
+		return
+	}
+
+	http.Error(w, headerAuthErrorMessage(status, code), status)
+}
+
+func isPortalRouteForProvision(method, path string) bool {
+	if method != http.MethodGet {
+		return false
+	}
+
+	switch path {
+	case "/", "/activity", "/usage", "/connect":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		clean := *ue
+		clean.URL = config.RedactURL(ue.URL)
+
+		return &clean
+	}
+
+	return err
+}
+
+func headerAuthErrorMessage(status int, code string) string {
+	switch code {
+	case "user_limit_reached":
+		return "auto-provisioned user limit reached"
+	case "provision_failed":
+		return "failed to provision user"
+	default:
+		if status == http.StatusUnauthorized {
+			return "unauthorized: invalid or missing trusted identity header"
+		}
+
+		return "request rejected"
+	}
+}
+
+func (s *Server) authenticateHeaderRequest(w http.ResponseWriter, r *http.Request) (clientEntry, bool) {
+	cl, status, code, reason, received, ok := s.authenticateHeader(r, true)
+	if !ok {
+		if status >= http.StatusInternalServerError {
+			s.logger.Error("failed to provision trusted-header proxy user",
+				"reason", reason,
+				"header", s.trustedHeader,
+				"identity", received,
+				"method", r.Method,
+				"path", r.URL.Path,
+				"remote", r.RemoteAddr,
+			)
+		} else {
+			s.logger.Warn("rejected trusted-header proxy request",
+				"reason", reason,
+				"header", s.trustedHeader,
+				"identity", received,
+				"method", r.Method,
+				"path", r.URL.Path,
+				"remote", r.RemoteAddr,
+			)
+		}
 
 		if s.metrics != nil {
 			s.metrics.RecordAuthRejected(string(activity.ListenerTrustedProxy), reason)
 		}
 
-		writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or missing credentials", false)
+		w.Header().Set("Cache-Control", "no-store")
+		msg := headerAuthErrorMessage(status, code)
+		if status == http.StatusUnauthorized {
+			msg = "invalid or missing credentials"
+		}
+		writeOpenAIError(w, status, code, msg, false)
 
 		return clientEntry{}, false
 	}
@@ -464,31 +558,83 @@ func (s *Server) authenticate(r *http.Request) (clientEntry, bool) {
 	return clientEntry{}, false
 }
 
-func (s *Server) authenticateHeader(r *http.Request) (clientEntry, string, string, bool) {
+func (s *Server) authenticateHeader(
+	r *http.Request,
+	allowProvision bool,
+) (clientEntry, int, string, string, string, bool) {
 	if s.trustedHeader == "" {
-		return clientEntry{}, "missing_identity_header", "", false
+		return clientEntry{}, http.StatusUnauthorized, "invalid_api_key", "missing_identity_header", "", false
 	}
 
 	vals := r.Header.Values(s.trustedHeader)
 	if len(vals) == 0 {
-		return clientEntry{}, "missing_identity_header", "", false
+		return clientEntry{}, http.StatusUnauthorized, "invalid_api_key", "missing_identity_header", "", false
 	}
 
 	if len(vals) > 1 {
-		return clientEntry{}, "multiple_identity_headers", "", false
+		return clientEntry{}, http.StatusUnauthorized, "invalid_api_key", "multiple_identity_headers", "", false
 	}
 
 	raw := strings.TrimSpace(vals[0])
 	if raw == "" {
-		return clientEntry{}, "missing_identity_header", "", false
+		return clientEntry{}, http.StatusUnauthorized, "invalid_api_key", "missing_identity_header", "", false
 	}
 
-	cl, ok := s.identities[strings.ToLower(raw)]
-	if !ok {
-		return clientEntry{}, "unknown_identity", raw, false
+	if cl, ok := s.identities[strings.ToLower(raw)]; ok {
+		return cl, 0, "", "", "", true
 	}
 
-	return cl, "", "", true
+	if !allowProvision {
+		info, ok := s.engine.LookupTrustedIdentity(raw)
+		if !ok {
+			return clientEntry{}, http.StatusUnauthorized, "invalid_api_key", "unknown_identity", raw, false
+		}
+
+		return clientEntry{
+			id:       info.ClientID,
+			userID:   info.UserID,
+			userName: info.UserName,
+			role:     info.Role,
+		}, 0, "", "", "", true
+	}
+
+	var rawName string
+	if s.trustedNameHeader != "" {
+		nameVals := r.Header.Values(s.trustedNameHeader)
+		if len(nameVals) == 1 {
+			rawName = nameVals[0]
+		}
+	}
+
+	info, err := s.engine.ResolveTrustedIdentity(raw, rawName)
+	if err != nil {
+		switch {
+		case errors.Is(err, policy.ErrUnknownIdentity):
+			return clientEntry{}, http.StatusUnauthorized, "invalid_api_key", "unknown_identity", raw, false
+		case errors.Is(err, policy.ErrInvalidIdentity):
+			return clientEntry{}, http.StatusUnauthorized, "invalid_api_key", "invalid_identity", raw, false
+		case errors.Is(err, policy.ErrUserLimitReached):
+			return clientEntry{}, http.StatusForbidden, "user_limit_reached", "user_limit_reached", raw, false
+		default:
+			return clientEntry{}, http.StatusServiceUnavailable, "provision_failed", "provision_failed", raw, false
+		}
+	}
+
+	if info.Created {
+		s.logger.Info("auto-provisioned trusted-header user",
+			"user", info.UserID,
+			"client", info.ClientID,
+			"identity", raw,
+			"remote", r.RemoteAddr,
+		)
+	}
+
+	return clientEntry{
+		id:       info.ClientID,
+		userID:   info.UserID,
+		userName: info.UserName,
+		role:     info.Role,
+	}, 0, "", "", "", true
 }
 
 func extractKey(r *http.Request) []byte {
@@ -603,7 +749,8 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 	for _, res := range results {
 		var modelsForTarget []policy.DiscoveredModel
 		if res.err != nil {
-			lastErr = res.err
+			cleanErr := sanitizeTransportError(res.err)
+			lastErr = cleanErr
 			s.engine.RecordNamedUpstreamHealth(
 				res.target.id,
 				res.target.name,
@@ -611,7 +758,7 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 				res.target.rawURL,
 				false,
 				0,
-				res.err.Error(),
+				cleanErr.Error(),
 			)
 			if res.target.upType == "llamacpp" {
 				s.engine.ClearUpstreamRuntime(res.target.id)
@@ -1286,6 +1433,9 @@ func (s *Server) doUpstream(
 	req.Header.Del("Cookie")
 	if s.trustedHeader != "" {
 		req.Header.Del(s.trustedHeader)
+	}
+	if s.trustedNameHeader != "" {
+		req.Header.Del(s.trustedNameHeader)
 	}
 	req.Header.Del("Content-Length")
 	req.Header.Del("Accept-Encoding")

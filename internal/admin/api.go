@@ -213,7 +213,8 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 		errors.Is(err, policy.ErrIndefiniteReservation),
 		errors.Is(err, policy.ErrStaleReservation),
 		errors.Is(err, policy.ErrModelInUse),
-		errors.Is(err, policy.ErrNoAutoReserveClient):
+		errors.Is(err, policy.ErrNoAutoReserveClient),
+		errors.Is(err, policy.ErrStaticUser):
 		writeAPIError(w, http.StatusConflict, "conflict", err.Error())
 	default:
 		s.logger.Error("control API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
@@ -627,6 +628,16 @@ func (c controlAPI) ResetUserBudgets(
 	return api.ResetUserBudgets204Response{}, nil
 }
 
+func (c controlAPI) DeleteUser(
+	_ context.Context, req api.DeleteUserRequestObject,
+) (api.DeleteUserResponseObject, error) {
+	if err := c.s.engine.DeleteProvisionedUser(req.User); err != nil {
+		return nil, err
+	}
+
+	return api.DeleteUser204Response{}, nil
+}
+
 func (c controlAPI) RevokeClientKey(
 	_ context.Context, req api.RevokeClientKeyRequestObject,
 ) (api.RevokeClientKeyResponseObject, error) {
@@ -789,7 +800,7 @@ func (s *Server) buildStatus() api.Status {
 			Id:         optional(topID),
 			Name:       optional(s.meta.UpstreamName),
 			Type:       optional(s.meta.UpstreamType),
-			Url:        optional(s.meta.UpstreamURL),
+			Url:        optional(config.RedactURL(s.meta.UpstreamURL)),
 			Healthy:    snap.Upstream.Healthy,
 			CheckedAt:  optional(snap.Upstream.LastCheck),
 			Error:      optional(snap.Upstream.LastError),
@@ -819,8 +830,8 @@ func (s *Server) buildStatus() api.Status {
 
 	if s.meta.DashboardURL != "" || s.meta.ProxyURL != "" {
 		st.Ui = &api.StatusUI{
-			DashboardUrl: optional(s.meta.DashboardURL),
-			ProxyUrl:     optional(s.meta.ProxyURL),
+			DashboardUrl: optional(config.RedactURLKeepQuery(s.meta.DashboardURL)),
+			ProxyUrl:     optional(config.RedactURLKeepQuery(s.meta.ProxyURL)),
 		}
 	}
 
@@ -835,7 +846,7 @@ func (s *Server) buildStatus() api.Status {
 				Id:         optional(u.ID),
 				Name:       optional(u.Name),
 				Type:       optional(u.Type),
-				Url:        optional(u.URL),
+				Url:        optional(config.RedactURL(u.URL)),
 				Healthy:    u.Healthy,
 				CheckedAt:  optional(u.LastCheck),
 				Error:      optional(u.LastError),
@@ -1020,6 +1031,11 @@ func apiUser(u policy.UserSnapshot) api.User {
 		SessionTokens:   u.SessionTokens,
 	}
 
+	if u.Provisioned {
+		prov := true
+		out.Provisioned = &prov
+	}
+
 	if u.AvailableAt < 0 {
 		indef := true
 		out.Indefinite = &indef
@@ -1083,17 +1099,17 @@ func apiUser(u policy.UserSnapshot) api.User {
 func apiAccess(state policy.AccessState) api.UserAccess {
 	switch state {
 	case policy.AccessHoldingReservation:
-		return api.HoldingReservation
+		return api.UserAccessHoldingReservation
 	case policy.AccessHoldingAutoReserve:
-		return api.HoldingAutoReserve
+		return api.UserAccessHoldingAutoReserve
 	case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
-		return api.Waiting
+		return api.UserAccessWaiting
 	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
-		return api.Paused
+		return api.UserAccessPaused
 	case policy.AccessAllowed:
 	}
 
-	return api.Allowed
+	return api.UserAccessAllowed
 }
 
 func apiActivityEvent(ev activity.Record) api.ActivityEvent {
@@ -1152,19 +1168,23 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 			Upstream: api.ConfigUpstream{
 				Name: optional(s.meta.UpstreamName),
 				Type: optional(s.meta.UpstreamType),
-				Url:  s.meta.UpstreamURL,
+				Url:  config.RedactURL(s.meta.UpstreamURL),
 			},
 			Ui: api.ConfigUI{
-				DashboardUrl:     optional(s.meta.DashboardURL),
-				ProxyUrl:         optional(s.meta.ProxyURL),
-				ModelUrlTemplate: optional(s.meta.ModelURLTemplate),
+				DashboardUrl:     optional(config.RedactURLKeepQuery(s.meta.DashboardURL)),
+				ProxyUrl:         optional(config.RedactURLKeepQuery(s.meta.ProxyURL)),
+				ModelUrlTemplate: optional(config.RedactURLKeepQuery(s.meta.ModelURLTemplate)),
 			},
 			Users:   []api.ConfigUser{},
 			Clients: []api.ConfigClient{},
 		}
 	}
 
-	cfg := s.meta.Config
+	return BuildConfigSummary(s.meta.Config)
+}
+
+// BuildConfigSummary builds a redacted ConfigSummary from a loaded Config.
+func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 	users := make([]api.ConfigUser, 0, len(cfg.Users))
 	for id, u := range cfg.Users {
 		users = append(users, api.ConfigUser{
@@ -1219,9 +1239,10 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 				nuRetry = &rs
 			}
 			ups = append(ups, api.ConfigUpstream{
+				Id:                    optional(nu.ID),
 				Name:                  optional(nu.Config.Name),
 				Type:                  optional(nu.Config.Type),
-				Url:                   nu.Config.URL,
+				Url:                   config.RedactURL(nu.Config.URL),
 				HasApiKey:             strings.TrimSpace(nu.Config.APIKey) != "",
 				DefaultModelKind:      optional(nu.Config.DefaultModelKind),
 				InjectStreamUsage:     nu.Config.InjectStreamUsage,
@@ -1236,21 +1257,55 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 		apiUpstreams = &ups
 	}
 
+	var autoProv *api.ConfigSummaryTrustedAutoProvision
+	if cfg.TrustedAutoProvision != "" {
+		v := api.ConfigSummaryTrustedAutoProvision(cfg.TrustedAutoProvision)
+		autoProv = &v
+	}
+
+	var mcpCfg *api.ConfigMCP
+	if cfg.MCP.Mode != "" {
+		mcpCfg = &api.ConfigMCP{Mode: api.ConfigMCPMode(cfg.MCP.Mode)}
+	}
+
+	var budgets *map[string]api.ConfigBudget
+	if len(cfg.Policy.Budgets) > 0 {
+		bm := make(map[string]api.ConfigBudget, len(cfg.Policy.Budgets))
+		for id, b := range cfg.Policy.Budgets {
+			bm[id] = api.ConfigBudget{
+				Window:        b.Window.String(),
+				MaxActiveTime: b.MaxActiveTime.String(),
+			}
+		}
+		budgets = &bm
+	}
+
+	primaryID := ""
+	if strings.TrimSpace(cfg.Upstream.URL) != "" {
+		primaryID = "default"
+	}
+
+	maxKeys := cfg.Policy.MaxUserAPIKeys
+
 	return api.ConfigSummary{
-		ProxyListen:        cfg.ProxyListen,
-		TrustedProxyListen: optional(cfg.TrustedProxyListen),
-		TrustedHeader:      optional(cfg.TrustedHeader),
-		AdminListen:        cfg.AdminListen,
-		StateFile:          cfg.StateFile,
+		ProxyListen:          cfg.ProxyListen,
+		TrustedProxyListen:   optional(cfg.TrustedProxyListen),
+		TrustedHeader:        optional(cfg.TrustedHeader),
+		TrustedNameHeader:    optional(cfg.TrustedNameHeader),
+		TrustedAutoProvision: autoProv,
+		AdminListen:          cfg.AdminListen,
+		StateFile:            cfg.StateFile,
 		Storage: &api.ConfigStorage{
 			Path:      optional(cfg.Storage.Path),
 			Retention: formatRetention(cfg.Storage.Retention),
 		},
+		Mcp:       mcpCfg,
 		Upstreams: apiUpstreams,
 		Upstream: api.ConfigUpstream{
+			Id:                    optional(primaryID),
 			Name:                  optional(cfg.Upstream.Name),
 			Type:                  optional(cfg.Upstream.Type),
-			Url:                   cfg.Upstream.URL,
+			Url:                   config.RedactURL(cfg.Upstream.URL),
 			HasApiKey:             strings.TrimSpace(cfg.Upstream.APIKey) != "",
 			DefaultModelKind:      optional(cfg.Upstream.DefaultModelKind),
 			InjectStreamUsage:     cfg.Upstream.InjectStreamUsage,
@@ -1268,12 +1323,14 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 			MemberAutoReserveMaxDuration:       cfg.Policy.MemberAutoReserveMaxDuration.String(),
 			MemberAutoReserveReacquireCooldown: cfg.Policy.MemberAutoReserveReacquireCooldown.String(),
 			MemberReservationMaxDuration:       cfg.Policy.MemberReservationMaxDuration.String(),
+			MaxUserApiKeys:                     &maxKeys,
 			ActivityBufferSize:                 cfg.Policy.ActivityBufferSize,
+			Budgets:                            budgets,
 		},
 		Ui: api.ConfigUI{
-			DashboardUrl:     optional(cfg.UI.DashboardURL),
-			ProxyUrl:         optional(cfg.UI.ProxyURL),
-			ModelUrlTemplate: optional(cfg.UI.ModelURLTemplate),
+			DashboardUrl:     optional(config.RedactURLKeepQuery(cfg.UI.DashboardURL)),
+			ProxyUrl:         optional(config.RedactURLKeepQuery(cfg.UI.ProxyURL)),
+			ModelUrlTemplate: optional(config.RedactURLKeepQuery(cfg.UI.ModelURLTemplate)),
 		},
 		Users:   users,
 		Clients: clients,

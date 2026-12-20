@@ -292,7 +292,7 @@ var hfRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 
 func resolveModelURL(id, explicitURL, tmpl string) string {
 	if u := strings.TrimSpace(explicitURL); u != "" {
-		return u
+		return config.RedactURLKeepQuery(u)
 	}
 
 	if hfRepoPattern.MatchString(id) && !strings.Contains(id, "..") {
@@ -306,7 +306,7 @@ func resolveModelURL(id, explicitURL, tmpl string) string {
 		if parsed, err := url.Parse(candidate); err == nil &&
 			(parsed.Scheme == "http" || parsed.Scheme == "https") &&
 			parsed.Host != "" {
-			return candidate
+			return config.RedactURLKeepQuery(candidate)
 		}
 	}
 

@@ -5,11 +5,11 @@ A doorway and access control proxy for sharing a personal or homelab AI server w
 ## Language
 
 **User**:
-A person who accesses the **Upstream**, assigned the role `admin` or `member`.
+A person who accesses the **Upstream**, assigned the role `admin` or `member`. Static **Users** live in `config.yaml`, and optional auto-provisioned `member` **Users** created from `trusted_header` persist in `state.yaml` under `runtime_users`.
 _Avoid_: owner, guest, customer, person
 
 **Client**:
-An authenticated caller entry belonging to a **User**, representing a specific tool or device, authenticated by an API key, a trusted proxy identity header, or both. Static **Clients** live in `config.yaml`, and optional self-service API key **Clients** created from the **Member Portal** persist in `state.yaml`.
+An authenticated caller entry belonging to a **User**, representing a specific tool or device, authenticated by an API key, a trusted proxy identity header, or both. Static **Clients** live in `config.yaml`, optional self-service API key **Clients** created from the **Member Portal** persist in `state.yaml` under `runtime_clients`, and auto-provisioned **Users** get a derived `<id>_trusted` **Client** in memory.
 _Avoid_: virtual key, token, account
 
 **Upstream**:
@@ -37,4 +37,4 @@ An optional rolling active-time allowance configured under `policy.budgets.<id>`
 _Avoid_: quota, credit, token cap
 
 **Member Portal**:
-The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, may create or cancel a bounded self-reservation when `policy.member_reservation_max_duration` is greater than `0` and `users.<id>.self_reserve` is enabled, may create personal API keys for `--proxy-listen` when `policy.max_user_api_keys` is greater than `0`, and may revoke existing ones at any time.
+The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, may create or cancel a bounded self-reservation when `policy.member_reservation_max_duration` is greater than `0` and `users.<id>.self_reserve` is enabled, may create personal API keys for `--proxy-listen` when `policy.max_user_api_keys` is greater than `0` and the **User** is not paused, and may revoke existing ones at any time.

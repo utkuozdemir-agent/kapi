@@ -93,6 +93,10 @@ export function revokeClientKey(id: string): Promise<void> {
   return apiRequest<void>('DELETE', `/clients/${encodeURIComponent(id)}`)
 }
 
+export function deleteUser(id: string): Promise<void> {
+  return apiRequest<void>('DELETE', `/users/${encodeURIComponent(id)}`)
+}
+
 export interface ActivityQuery {
   user?: string
   client?: string

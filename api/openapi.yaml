@@ -333,6 +333,23 @@ paths:
           description: The setting is stored.
         "400":
           $ref: "#/components/responses/BadRequest"
+  /users/{user}:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    delete:
+      operationId: deleteUser
+      summary: Remove an auto-provisioned user and its owned runtime state.
+      description: Static users declared in config cannot be removed and return 409.
+      tags: [users]
+      responses:
+        "204":
+          description: The auto-provisioned user is removed.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /users/{user}/pause:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -942,6 +959,9 @@ components:
         self_reserve:
           type: boolean
           description: Whether this user is allowed to place bounded self-reservations when globally enabled.
+        provisioned:
+          type: boolean
+          description: True when this user was auto-provisioned from trusted_header and persisted in state.yaml.
         clients:
           type: array
           items:
@@ -1760,12 +1780,19 @@ components:
           type: string
         trusted_header:
           type: string
+        trusted_name_header:
+          type: string
+        trusted_auto_provision:
+          type: string
+          enum: [disabled, allow, paused]
         admin_listen:
           type: string
         state_file:
           type: string
         storage:
           $ref: "#/components/schemas/ConfigStorage"
+        mcp:
+          $ref: "#/components/schemas/ConfigMCP"
         upstream:
           $ref: "#/components/schemas/ConfigUpstream"
         upstreams:
@@ -1784,6 +1811,21 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ConfigClient"
+    ConfigMCP:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [disabled, read_only, read_write]
+    ConfigBudget:
+      type: object
+      required: [window, max_active_time]
+      properties:
+        window:
+          type: string
+        max_active_time:
+          type: string
     ConfigStorage:
       type: object
       required: [retention]
@@ -1796,6 +1838,8 @@ components:
       type: object
       required: [url, has_api_key, inject_stream_usage, header_timeout, stream_write_timeout, max_body_bytes, max_concurrent_requests]
       properties:
+        id:
+          type: string
         name:
           type: string
         type:
@@ -1841,8 +1885,14 @@ components:
           type: string
         member_reservation_max_duration:
           type: string
+        max_user_api_keys:
+          type: integer
         activity_buffer_size:
           type: integer
+        budgets:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ConfigBudget"
     ConfigUI:
       type: object
       properties:

@@ -983,3 +983,105 @@ policy:
 		})
 	}
 }
+
+func TestRedactURL(t *testing.T) {
+	require.Empty(t, config.RedactURL(""))
+	require.Equal(t, "[invalid-url]", config.RedactURL("http://[::1"))
+	require.Equal(
+		t,
+		"http://redacted@127.0.0.1:8000/v1",
+		config.RedactURL("http://alice:hunter2@127.0.0.1:8000/v1?token=secret#frag"),
+	)
+	require.Equal(
+		t,
+		"http://redacted@127.0.0.1:8000/v1",
+		config.RedactURL("http://sk-token-only@127.0.0.1:8000/v1?token=secret"),
+	)
+	require.Equal(
+		t,
+		"https://redacted@example.com/models/{id}?tab=overview",
+		config.RedactURLKeepQuery("https://user:pass@example.com/models/{id}?tab=overview"),
+	)
+	require.Equal(
+		t,
+		"https://grafana.example/d/kapi?orgId=2&var-user=alice#panel-2",
+		config.RedactURLKeepQuery("https://grafana.example/d/kapi?orgId=2&var-user=alice#panel-2"),
+	)
+	require.NotContains(t, config.RedactURLKeepQuery("https://user:pass@example.com/models/{id}?tab=overview"), "pass")
+}
+
+func TestTrustedAutoProvisionAndNameHeaderConfig(t *testing.T) {
+	base := `
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  alice_cli:
+    user: alice
+    key: sk-alice
+`
+	trusted := base + `
+trusted_proxy_listen: 127.0.0.1:8081
+trusted_header: Tailscale-User-Login
+`
+
+	// Default is disabled.
+	cfg, err := config.LoadBytes([]byte(base))
+	require.NoError(t, err)
+	require.Equal(t, config.TrustedAutoProvisionDisabled, cfg.TrustedAutoProvision)
+
+	// Valid allow and paused with valid name header.
+	for _, mode := range []string{"disabled", "allow", "paused"} {
+		cfg, err = config.LoadBytes(
+			[]byte(trusted + "trusted_auto_provision: " + mode + "\ntrusted_name_header: Tailscale-User-Name\n"),
+		)
+		require.NoError(t, err, "mode=%s", mode)
+		require.Equal(t, mode, cfg.TrustedAutoProvision)
+		require.Equal(t, "Tailscale-User-Name", cfg.TrustedNameHeader)
+	}
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "invalid mode",
+			yaml: trusted + "trusted_auto_provision: auto\n",
+			want: "trusted_auto_provision must be",
+		},
+		{
+			name: "mode without listener",
+			yaml: base + "trusted_auto_provision: allow\n",
+			want: "trusted_auto_provision requires trusted_proxy_listen",
+		},
+		{
+			name: "name header without listener",
+			yaml: base + "trusted_name_header: Tailscale-User-Name\n",
+			want: "trusted_name_header requires trusted_proxy_listen",
+		},
+		{
+			name: "invalid name header",
+			yaml: trusted + "trusted_name_header: \"Bad Header\"\n",
+			want: "not a valid HTTP header name",
+		},
+		{
+			name: "disallowed name header",
+			yaml: trusted + "trusted_name_header: Authorization\n",
+			want: "not allowed as a display name header",
+		},
+		{
+			name: "duplicate name header",
+			yaml: trusted + "trusted_name_header: tailscale-user-login\n",
+			want: "must be distinct",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadBytes([]byte(tc.yaml))
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}

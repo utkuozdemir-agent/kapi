@@ -184,6 +184,8 @@ func FuzzLoadRuntimeClients(f *testing.F) {
 		),
 	)
 	f.Add([]byte("runtime_clients:\n  BAD-ID:\n    user: alice\n    key_sha256: xyz\n"))
+	f.Add([]byte("runtime_users:\n  bob_123456:\n    name: Bob\n    identity: bob@example.com\n"))
+	f.Add([]byte("runtime_users:\n  alice:\n    name: Alice\n    identity: alice@other.example\n"))
 	f.Add([]byte("invalid: [yaml"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {

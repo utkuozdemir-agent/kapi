@@ -543,6 +543,19 @@ func registerUserAndModelTools(
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "delete_user",
+		Description: "Remove an auto-provisioned user and its owned runtime state.",
+		Annotations: destructiveAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userIDInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.DeleteUserWithResponse(ctx, in.User)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return jsonResult(resp.StatusCode(), resp.Body)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "revoke_client_key",
 		Description: "Revoke a runtime-created portal API key client.",
 		Annotations: destructiveAnn,
