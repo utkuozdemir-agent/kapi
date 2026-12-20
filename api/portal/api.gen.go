@@ -358,12 +358,15 @@ type MemberCallerRole string
 
 // MemberModel defines model for MemberModel.
 type MemberModel struct {
-	Id       string       `json:"id"`
-	Kind     *ModelKind   `json:"kind,omitempty"`
-	Scores   *ModelScores `json:"scores,omitempty"`
-	Tags     *[]string    `json:"tags,omitempty"`
-	Upstream *string      `json:"upstream,omitempty"`
-	Url      *string      `json:"url,omitempty"`
+	Capabilities    *ModelCapabilities `json:"capabilities,omitempty"`
+	ContextWindow   *int               `json:"context_window,omitempty"`
+	Id              string             `json:"id"`
+	Kind            *ModelKind         `json:"kind,omitempty"`
+	MaxOutputTokens *int               `json:"max_output_tokens,omitempty"`
+	Scores          *ModelScores       `json:"scores,omitempty"`
+	Tags            *[]string          `json:"tags,omitempty"`
+	Upstream        *string            `json:"upstream,omitempty"`
+	Url             *string            `json:"url,omitempty"`
 }
 
 // MemberReservation defines model for MemberReservation.
@@ -407,6 +410,13 @@ type MemberUpstream struct {
 	ModelCount *int       `json:"model_count,omitempty"`
 	Name       *string    `json:"name,omitempty"`
 	Type       *string    `json:"type,omitempty"`
+}
+
+// ModelCapabilities defines model for ModelCapabilities.
+type ModelCapabilities struct {
+	Reasoning *bool `json:"reasoning,omitempty"`
+	Tools     *bool `json:"tools,omitempty"`
+	Vision    *bool `json:"vision,omitempty"`
 }
 
 // ModelKind defines model for ModelKind.

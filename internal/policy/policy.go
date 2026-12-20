@@ -256,9 +256,10 @@ type UserStatus struct {
 
 // DiscoveredModel describes a model returned by an upstream /v1/models endpoint.
 type DiscoveredModel struct {
-	ID       string
-	Kind     string
-	Upstream string
+	ID            string
+	Kind          string
+	Upstream      string
+	ContextWindow int
 }
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
@@ -284,6 +285,7 @@ type Snapshot struct {
 	StaleModels                  []string
 	ModelMemberEnabled           map[string]bool
 	ModelKinds                   map[string]string
+	ModelContextWindows          map[string]int
 	ModelUpstreams               map[string]string
 	UserModelAccess              []UserModelAccessRule
 	ModelLastUsed                map[string]time.Time
@@ -309,6 +311,7 @@ type Engine struct {
 	memberAutoCooldownUntil map[string]time.Time
 	discoveredModels        []string
 	modelKinds              map[string]string
+	modelContextWindows     map[string]int
 	modelUpstreams          map[string]string
 	nextReqID               uint64
 	active                  map[uint64]*activeReq
@@ -342,6 +345,7 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		userSessionToks:         make(map[string]int64),
 		modelLastUsed:           make(map[string]time.Time),
 		modelKinds:              make(map[string]string),
+		modelContextWindows:     make(map[string]int),
 		modelUpstreams:          make(map[string]string),
 		upstreamHealth:          make(map[string]NamedUpstreamHealth),
 		state: PersistedState{
@@ -1920,6 +1924,7 @@ func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 	out := make([]string, 0, len(models))
 	kinds := make(map[string]string, len(models))
 	upstreams := make(map[string]string, len(models))
+	contextWindows := make(map[string]int, len(models))
 
 	for _, dm := range models {
 		id := strings.TrimSpace(dm.ID)
@@ -1941,12 +1946,17 @@ func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 		if u := strings.TrimSpace(dm.Upstream); u != "" {
 			upstreams[id] = u
 		}
+
+		if dm.ContextWindow > 0 {
+			contextWindows[id] = dm.ContextWindow
+		}
 	}
 
 	slices.Sort(out)
 	e.discoveredModels = out
 	e.modelKinds = kinds
 	e.modelUpstreams = upstreams
+	e.modelContextWindows = contextWindows
 
 	if e.state.ModelMemberEnabled == nil {
 		e.state.ModelMemberEnabled = make(map[string]bool)
@@ -2026,6 +2036,7 @@ func (e *Engine) Snapshot() Snapshot {
 		StaleModels:                  e.staleModelsLocked(),
 		ModelMemberEnabled:           make(map[string]bool, len(e.discoveredModels)),
 		ModelKinds:                   maps.Clone(e.modelKinds),
+		ModelContextWindows:          maps.Clone(e.modelContextWindows),
 		ModelUpstreams:               maps.Clone(e.modelUpstreams),
 		UserModelAccess:              slices.Clone(e.state.UserModelAccess),
 		ModelLastUsed:                maps.Clone(e.modelLastUsed),

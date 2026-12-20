@@ -161,6 +161,7 @@ func (s *Server) Handler() http.Handler {
 		"GET /models",
 		"GET /activity",
 		"GET /usage",
+		"GET /connect",
 		"GET /settings",
 	} {
 		mux.HandleFunc(route, s.handleSPA)

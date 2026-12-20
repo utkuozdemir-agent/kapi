@@ -239,7 +239,7 @@ func TestPortalStructuralIsolation(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, rec.Code, "path %s must not be exposed on trusted listener", p)
 	}
 
-	// Portal routes must return 404 on the admin listener.
+	// Portal API routes must return 404 on the admin listener.
 	for _, p := range []string{"/api/v1/me/status", "/api/v1/me/activity", "/api/v1/me/usage", "/api/v1/me/reservation"} {
 		rec := doReq(f.adminH, http.MethodGet, p, portalBobIdentity, "", nil)
 		require.Equal(t, http.StatusNotFound, rec.Code, "path %s must not be exposed on admin listener", p)
@@ -247,16 +247,19 @@ func TestPortalStructuralIsolation(t *testing.T) {
 
 	// API-key proxy listener must never serve portal or admin routes even with valid key and identity header.
 	proxyHeaders := map[string]string{"Authorization": "Bearer sk-bob"}
-	for _, p := range []string{"/", "/api/v1/me/status", "/api/v1/shared/usage", "/metrics"} {
+	for _, p := range []string{"/", "/connect", "/api/v1/me/status", "/api/v1/shared/usage", "/metrics"} {
 		rec := doReq(f.proxyH, http.MethodGet, p, portalBobIdentity, "", proxyHeaders)
 		require.Equal(t, http.StatusNotFound, rec.Code, "path %s must not be exposed on API-key proxy listener", p)
 	}
 
 	// Portal SPA injects kapi-scope meta tag and X-Frame-Options: DENY on trusted listener, not admin listener.
-	portalHTML := doReq(f.trustedH, http.MethodGet, "/", portalBobIdentity, "", nil)
-	require.Equal(t, http.StatusOK, portalHTML.Code)
-	require.Equal(t, "DENY", portalHTML.Header().Get("X-Frame-Options"))
-	require.Contains(t, portalHTML.Body.String(), `<meta name="kapi-scope" content="portal">`)
+	for _, p := range []string{"/", "/connect"} {
+		portalHTML := doReq(f.trustedH, http.MethodGet, p, portalBobIdentity, "", nil)
+		require.Equal(t, http.StatusOK, portalHTML.Code, "path %s", p)
+		require.Equal(t, "no-store", portalHTML.Header().Get("Cache-Control"), "path %s", p)
+		require.Equal(t, "DENY", portalHTML.Header().Get("X-Frame-Options"), "path %s", p)
+		require.Contains(t, portalHTML.Body.String(), `<meta name="kapi-scope" content="portal">`, "path %s", p)
+	}
 
 	// /openai/* without /v1/ must reach inference instead of the portal mux.
 	openaiModels := doReq(f.trustedH, http.MethodGet, "/openai/models", portalBobIdentity, "", nil)
@@ -274,9 +277,11 @@ func TestPortalStructuralIsolation(t *testing.T) {
 	)
 	require.NotEqual(t, http.StatusNotFound, openaiChat.Code)
 
-	adminHTML := doReq(f.adminH, http.MethodGet, "/", "", "", nil)
-	require.Equal(t, http.StatusOK, adminHTML.Code)
-	require.NotContains(t, adminHTML.Body.String(), `kapi-scope`)
+	for _, p := range []string{"/", "/connect"} {
+		adminHTML := doReq(f.adminH, http.MethodGet, p, "", "", nil)
+		require.Equal(t, http.StatusOK, adminHTML.Code, "path %s", p)
+		require.NotContains(t, adminHTML.Body.String(), `kapi-scope`, "path %s", p)
+	}
 }
 
 func TestPortalAuthAndCSRF(t *testing.T) {
@@ -289,10 +294,12 @@ func TestPortalAuthAndCSRF(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 
-	// Unrecognized identity on HTML path.
-	htmlRec := doReq(f.trustedH, http.MethodGet, "/", "stranger@example.com", "", nil)
-	require.Equal(t, http.StatusUnauthorized, htmlRec.Code)
-	require.Equal(t, "no-store", htmlRec.Header().Get("Cache-Control"))
+	// Unrecognized identity on HTML paths.
+	for _, p := range []string{"/", "/connect"} {
+		htmlRec := doReq(f.trustedH, http.MethodGet, p, "stranger@example.com", "", nil)
+		require.Equal(t, http.StatusUnauthorized, htmlRec.Code, "path %s", p)
+		require.Equal(t, "no-store", htmlRec.Header().Get("Cache-Control"), "path %s", p)
+	}
 
 	// Multiple identity headers.
 	multiReq := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/me/status", nil)

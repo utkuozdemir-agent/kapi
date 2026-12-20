@@ -670,9 +670,11 @@ func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]policy.DiscoveredModel, error) {
 	var list struct {
 		Data []struct {
-			ID        string `json:"id"`
-			ModelType string `json:"model_type"`
-			Type      string `json:"type"`
+			ID            string `json:"id"`
+			ModelType     string `json:"model_type"`
+			Type          string `json:"type"`
+			ContextWindow int    `json:"context_window"`
+			MaxModelLen   int    `json:"max_model_len"`
 		} `json:"data"`
 	}
 
@@ -694,10 +696,19 @@ func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]polic
 			kind = config.NormalizeModelKind(defaultKind)
 		}
 
+		ctxWindow := item.ContextWindow
+		if ctxWindow <= 0 {
+			ctxWindow = item.MaxModelLen
+		}
+		if ctxWindow < 0 {
+			ctxWindow = 0
+		}
+
 		out = append(out, policy.DiscoveredModel{
-			ID:       item.ID,
-			Kind:     kind,
-			Upstream: upstreamID,
+			ID:            item.ID,
+			Kind:          kind,
+			Upstream:      upstreamID,
+			ContextWindow: ctxWindow,
 		})
 	}
 

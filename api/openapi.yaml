@@ -963,6 +963,23 @@ components:
             type: string
         scores:
           $ref: "#/components/schemas/ModelScores"
+        context_window:
+          type: integer
+          minimum: 1
+        max_output_tokens:
+          type: integer
+          minimum: 1
+        capabilities:
+          $ref: "#/components/schemas/ModelCapabilities"
+    ModelCapabilities:
+      type: object
+      properties:
+        tools:
+          type: boolean
+        reasoning:
+          type: boolean
+        vision:
+          type: boolean
     ActiveRequest:
       type: object
       required: [id, user, user_name, client, model, started_at]

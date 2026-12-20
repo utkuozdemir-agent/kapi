@@ -600,6 +600,22 @@ func (s *Server) buildMemberModels(snap policy.Snapshot, allowedModels map[strin
 			pm.Scores = ps
 		}
 
+		if mc.ContextWindow != nil {
+			pm.ContextWindow = mc.ContextWindow
+		} else if cw := snap.ModelContextWindows[m]; cw > 0 {
+			pm.ContextWindow = &cw
+		}
+		if mc.MaxOutputTokens != nil {
+			pm.MaxOutputTokens = mc.MaxOutputTokens
+		}
+		if mc.Capabilities.HasAny() {
+			pm.Capabilities = &portalapi.ModelCapabilities{
+				Tools:     mc.Capabilities.Tools,
+				Reasoning: mc.Capabilities.Reasoning,
+				Vision:    mc.Capabilities.Vision,
+			}
+		}
+
 		models = append(models, pm)
 	}
 

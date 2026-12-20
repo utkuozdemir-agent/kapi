@@ -164,16 +164,21 @@ export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverview
             Available Models
             <span class="tab-count num">{filteredModels.length}</span>
           </h2>
-          <input
-            id="portal-model-search"
-            name="model_search"
-            type="search"
-            class="input sm"
-            aria-label="Filter models or tags"
-            placeholder="Filter models or tags..."
-            value={search}
-            onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
-          />
+          <div class="toolbar-group">
+            <input
+              id="portal-model-search"
+              name="model_search"
+              type="search"
+              class="input sm"
+              aria-label="Filter models or tags"
+              placeholder="Filter models or tags..."
+              value={search}
+              onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+            />
+            <button type="button" class="btn sm" onClick={() => onNavigate('/connect')}>
+              Connect a client
+            </button>
+          </div>
         </div>
         {filteredModels.length === 0 ? (
           <div class="empty-state">No models match your filter.</div>

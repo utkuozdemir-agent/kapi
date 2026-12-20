@@ -18,6 +18,7 @@ import (
 
 	"github.com/utkuozdemir/kapi/api"
 	"github.com/utkuozdemir/kapi/internal/activity"
+	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
@@ -862,6 +863,8 @@ func (s *Server) buildStatus() api.Status {
 			am.Scores = sc
 		}
 
+		applyAdminModelMeta(&am, mc, snap.ModelContextWindows[m])
+
 		st.Models = append(st.Models, am)
 	}
 
@@ -877,6 +880,24 @@ func (s *Server) buildStatus() api.Status {
 	}
 
 	return st
+}
+
+func applyAdminModelMeta(am *api.Model, mc config.ModelConfig, discoveredCtx int) {
+	if mc.ContextWindow != nil {
+		am.ContextWindow = mc.ContextWindow
+	} else if discoveredCtx > 0 {
+		am.ContextWindow = &discoveredCtx
+	}
+	if mc.MaxOutputTokens != nil {
+		am.MaxOutputTokens = mc.MaxOutputTokens
+	}
+	if mc.Capabilities.HasAny() {
+		am.Capabilities = &api.ModelCapabilities{
+			Tools:     mc.Capabilities.Tools,
+			Reasoning: mc.Capabilities.Reasoning,
+			Vision:    mc.Capabilities.Vision,
+		}
+	}
 }
 
 func apiReservation(snap policy.Snapshot) *api.Reservation {

@@ -822,3 +822,68 @@ clients:
 	require.True(t, cfg.Users["alice"].SelfReserve)
 	require.False(t, cfg.Users["bob"].SelfReserve)
 }
+
+func TestModelCapabilitiesAndLimitsConfig(t *testing.T) {
+	base := `
+upstream:
+  url: http://127.0.0.1:8000
+users:
+  alice:
+    name: Alice
+    role: admin
+clients:
+  alice_cli:
+    user: alice
+    key: sk-alice
+`
+	valid := base + `
+models:
+  coder:
+    context_window: 131072
+    max_output_tokens: 32768
+    capabilities:
+      tools: true
+      reasoning: true
+      vision: false
+`
+	cfg, err := config.LoadBytes([]byte(valid))
+	require.NoError(t, err)
+	mc := cfg.Models["coder"]
+	require.NotNil(t, mc.ContextWindow)
+	require.Equal(t, 131072, *mc.ContextWindow)
+	require.NotNil(t, mc.MaxOutputTokens)
+	require.Equal(t, 32768, *mc.MaxOutputTokens)
+	require.NotNil(t, mc.Capabilities.Tools)
+	require.True(t, *mc.Capabilities.Tools)
+	require.NotNil(t, mc.Capabilities.Reasoning)
+	require.True(t, *mc.Capabilities.Reasoning)
+	require.NotNil(t, mc.Capabilities.Vision)
+	require.False(t, *mc.Capabilities.Vision)
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "non-positive context_window",
+			yaml: base + "models:\n  m:\n    context_window: 0\n",
+			want: "context_window must be positive",
+		},
+		{
+			name: "non-positive max_output_tokens",
+			yaml: base + "models:\n  m:\n    max_output_tokens: -1\n",
+			want: "max_output_tokens must be positive",
+		},
+		{
+			name: "output exceeds context",
+			yaml: base + "models:\n  m:\n    context_window: 8192\n    max_output_tokens: 16384\n",
+			want: "must not exceed context_window",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadBytes([]byte(tc.yaml))
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}

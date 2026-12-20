@@ -147,12 +147,22 @@ Optional display metadata for the control UI, keyed by model ID exactly as the u
 | `scores.coding` | none | Score from 0 to 100. |
 | `scores.general` | none | Score from 0 to 100. |
 | `scores.source` | empty | Where the scores come from, at most 60 characters, shown in the tooltip. |
+| `context_window` | discovered | Optional positive token limit override used by the `Connect` tab client configs. When omitted, `kapi` falls back to `context_window` or `max_model_len` reported by upstream `/v1/models`. |
+| `max_output_tokens` | none | Optional positive output token cap emitted in generated OpenCode configs. Must not exceed `context_window` when both are set. |
+| `capabilities.tools` | none | Optional boolean indicating tool-calling support for generated OpenCode configs. |
+| `capabilities.reasoning` | none | Optional boolean indicating reasoning support for generated OpenCode configs. |
+| `capabilities.vision` | none | Optional boolean indicating image input support for generated OpenCode configs. |
 
 ```yaml
 models:
   qwen3-coder-30b:
     url: https://example.com/models/qwen3-coder
     tags: [coding, fast]
+    context_window: 131072
+    max_output_tokens: 32768
+    capabilities:
+      tools: true
+      reasoning: true
     scores:
       overall: 72
       coding: 81

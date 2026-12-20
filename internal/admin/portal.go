@@ -59,6 +59,7 @@ func (s *Server) buildPortalMux() http.Handler {
 		"GET /{$}",
 		"GET /activity",
 		"GET /usage",
+		"GET /connect",
 	} {
 		mux.HandleFunc(route, s.handlePortalSPA)
 	}

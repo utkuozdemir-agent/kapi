@@ -77,6 +77,9 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
       url: m.url,
       tags: m.tags,
       scores: m.scores,
+      context_window: m.context_window,
+      max_output_tokens: m.max_output_tokens,
+      capabilities: m.capabilities,
     })
     if (m.upstream) {
       countsByUpstream.set(m.upstream, (countsByUpstream.get(m.upstream) ?? 0) + 1)

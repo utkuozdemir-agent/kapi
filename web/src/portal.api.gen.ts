@@ -195,6 +195,14 @@ export interface components {
             url?: string;
             tags?: string[];
             scores?: components["schemas"]["ModelScores"];
+            context_window?: number;
+            max_output_tokens?: number;
+            capabilities?: components["schemas"]["ModelCapabilities"];
+        };
+        ModelCapabilities: {
+            tools?: boolean;
+            reasoning?: boolean;
+            vision?: boolean;
         };
         Maintenance: {
             enabled: boolean;

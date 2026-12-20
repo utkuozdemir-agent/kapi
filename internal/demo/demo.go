@@ -156,17 +156,28 @@ func newMockServer(upstreamID string) *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
 		type modelEntry struct {
-			ID        string `json:"id"`
-			Object    string `json:"object"`
-			ModelType string `json:"model_type"`
+			ID          string `json:"id"`
+			Object      string `json:"object"`
+			ModelType   string `json:"model_type"`
+			MaxModelLen int    `json:"max_model_len,omitempty"`
 		}
 		var data []modelEntry
 		for _, m := range demoModels {
 			if m.upstream == upstreamID {
+				var maxLen int
+				switch m.id {
+				case "qwen-coder-32b":
+					maxLen = 262144
+				case "llama-70b-instruct", "gemma-27b-fast":
+					maxLen = 131072
+				case "embed-large-v3":
+					maxLen = 32768
+				}
 				data = append(data, modelEntry{
-					ID:        m.id,
-					Object:    "model",
-					ModelType: m.modelType,
+					ID:          m.id,
+					Object:      "model",
+					ModelType:   m.modelType,
+					MaxModelLen: maxLen,
 				})
 			}
 		}
@@ -261,16 +272,37 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 	}
 	cfg.Models = map[string]config.ModelConfig{
 		"qwen-coder-32b": {
-			Tags:   []string{"coding", "fast"},
-			Scores: config.ModelScores{Overall: new(84), Coding: new(91), General: new(79), Source: "Demo benchmark"},
+			Tags: []string{"coding", "fast"},
+			Scores: config.ModelScores{
+				Overall: new(84),
+				Coding:  new(91),
+				General: new(79),
+				Source:  "Demo benchmark",
+			},
+			MaxOutputTokens: new(32768),
+			Capabilities:    config.ModelCapabilities{Tools: new(true), Reasoning: new(true), Vision: new(true)},
 		},
 		"llama-70b-instruct": {
-			Tags:   []string{"reasoning", "general"},
-			Scores: config.ModelScores{Overall: new(88), Coding: new(85), General: new(90), Source: "Demo benchmark"},
+			Tags: []string{"reasoning", "general"},
+			Scores: config.ModelScores{
+				Overall: new(88),
+				Coding:  new(85),
+				General: new(90),
+				Source:  "Demo benchmark",
+			},
+			MaxOutputTokens: new(32768),
+			Capabilities:    config.ModelCapabilities{Tools: new(true), Reasoning: new(true)},
 		},
 		"gemma-27b-fast": {
-			Tags:   []string{"fast", "vision"},
-			Scores: config.ModelScores{Overall: new(76), Coding: new(74), General: new(78), Source: "Demo benchmark"},
+			Tags: []string{"fast", "vision"},
+			Scores: config.ModelScores{
+				Overall: new(76),
+				Coding:  new(74),
+				General: new(78),
+				Source:  "Demo benchmark",
+			},
+			MaxOutputTokens: new(32768),
+			Capabilities:    config.ModelCapabilities{Tools: new(true), Reasoning: new(true), Vision: new(true)},
 		},
 		"embed-large-v3":      {Kind: "embedding", Tags: []string{"rag"}},
 		"rerank-multilingual": {Kind: "rerank", Tags: []string{"search"}},
@@ -286,10 +318,20 @@ func Seed(store *activity.Store, engine *policy.Engine, now time.Time) {
 	if engine != nil {
 		discovered := make([]policy.DiscoveredModel, 0, len(demoModels))
 		for _, m := range demoModels {
+			var maxLen int
+			switch m.id {
+			case "qwen-coder-32b":
+				maxLen = 262144
+			case "llama-70b-instruct", "gemma-27b-fast":
+				maxLen = 131072
+			case "embed-large-v3":
+				maxLen = 32768
+			}
 			discovered = append(discovered, policy.DiscoveredModel{
-				ID:       m.id,
-				Kind:     string(m.kind),
-				Upstream: m.upstream,
+				ID:            m.id,
+				Kind:          string(m.kind),
+				Upstream:      m.upstream,
+				ContextWindow: maxLen,
 			})
 		}
 		engine.UpdateDiscoveredModelsWithMeta(discovered)

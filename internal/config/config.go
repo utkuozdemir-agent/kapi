@@ -118,12 +118,27 @@ func NormalizeModelKind(raw string) string {
 	}
 }
 
-// ModelConfig holds optional per-model display metadata.
+// ModelCapabilities holds optional model capability flags used by client config generators.
+type ModelCapabilities struct {
+	Tools     *bool `json:"tools,omitempty"     koanf:"tools"`
+	Reasoning *bool `json:"reasoning,omitempty" koanf:"reasoning"`
+	Vision    *bool `json:"vision,omitempty"    koanf:"vision"`
+}
+
+// HasAny reports whether at least one capability flag is configured.
+func (c ModelCapabilities) HasAny() bool {
+	return c.Tools != nil || c.Reasoning != nil || c.Vision != nil
+}
+
+// ModelConfig holds optional per-model display and client-setup metadata.
 type ModelConfig struct {
-	Kind   string      `koanf:"kind"`
-	URL    string      `koanf:"url"`
-	Tags   []string    `koanf:"tags"`
-	Scores ModelScores `koanf:"scores"`
+	Kind            string            `koanf:"kind"`
+	URL             string            `koanf:"url"`
+	Tags            []string          `koanf:"tags"`
+	Scores          ModelScores       `koanf:"scores"`
+	ContextWindow   *int              `koanf:"context_window"`
+	MaxOutputTokens *int              `koanf:"max_output_tokens"`
+	Capabilities    ModelCapabilities `koanf:"capabilities"`
 }
 
 // UIConfig holds optional display links shown in the admin UI header.
@@ -565,6 +580,23 @@ func validateModelMetadata(id string, mc *ModelConfig) error {
 
 	if err := validateOptionalScore(fmt.Sprintf("models.%s.scores.general", id), mc.Scores.General); err != nil {
 		return err
+	}
+
+	if mc.ContextWindow != nil && *mc.ContextWindow <= 0 {
+		return fmt.Errorf("models.%s.context_window must be positive", id)
+	}
+
+	if mc.MaxOutputTokens != nil && *mc.MaxOutputTokens <= 0 {
+		return fmt.Errorf("models.%s.max_output_tokens must be positive", id)
+	}
+
+	if mc.ContextWindow != nil && mc.MaxOutputTokens != nil && *mc.MaxOutputTokens > *mc.ContextWindow {
+		return fmt.Errorf(
+			"models.%s.max_output_tokens (%d) must not exceed context_window (%d)",
+			id,
+			*mc.MaxOutputTokens,
+			*mc.ContextWindow,
+		)
 	}
 
 	mc.Scores.Source = strings.TrimSpace(mc.Scores.Source)

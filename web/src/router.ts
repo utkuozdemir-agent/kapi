@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useState } from 'preact/hooks'
 
-export type RoutePath = '/' | '/users' | '/models' | '/activity' | '/usage' | '/settings'
+export type RoutePath = '/' | '/users' | '/models' | '/activity' | '/usage' | '/settings' | '/connect'
 
 export interface RouteState {
   path: RoutePath
   search: string
 }
 
-function normalizePath(raw: string, isPortal: boolean): RoutePath {
+export function normalizePath(raw: string, isPortal: boolean): RoutePath {
   if (isPortal) {
     switch (raw) {
       case '/activity':
         return '/activity'
       case '/usage':
         return '/usage'
+      case '/connect':
+        return '/connect'
       default:
         return '/'
     }
@@ -27,6 +29,8 @@ function normalizePath(raw: string, isPortal: boolean): RoutePath {
       return '/activity'
     case '/usage':
       return '/usage'
+    case '/connect':
+      return '/connect'
     case '/settings':
       return '/settings'
     default:

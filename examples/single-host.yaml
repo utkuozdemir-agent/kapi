@@ -45,5 +45,14 @@ clients:
   bob_default:
     user: bob
 
+models:
+  qwen3-coder-30b:
+    tags: [coding, fast]
+    context_window: 131072
+    max_output_tokens: 32768
+    capabilities:
+      tools: true
+      reasoning: true
+
 ui:
   proxy_url: http://ai.example.com:8080/v1

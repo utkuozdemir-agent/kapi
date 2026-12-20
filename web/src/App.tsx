@@ -10,10 +10,11 @@ import { Tabs } from './components/Tabs'
 import { ToastStack, type ToastItem } from './components/Toast'
 import type { MemberStatus } from './portalApi'
 import { deriveMemberStatus } from './portalPreview'
-import { useRoute, type RoutePath } from './router'
+import { normalizePath, useRoute, type RoutePath } from './router'
 import { isPortalScope } from './scope'
 import { useNow, usePortalStatusPoller, useStatusPoller } from './state'
 import { ActivityView } from './views/ActivityView'
+import { ConnectView } from './views/ConnectView'
 import { ModelsView } from './views/ModelsView'
 import { OverviewView } from './views/OverviewView'
 import { PortalOverviewView } from './views/PortalOverviewView'
@@ -122,22 +123,14 @@ function PortalApp() {
       {route.path === '/usage' && (
         <LazyUsageView portalStatus={status} search={route.search} onNavigate={navigate} />
       )}
+      {route.path === '/connect' && (
+        <ConnectView status={status} onNotify={notify} />
+      )}
 
       <footer class="footer">kapi {status.version}</footer>
       <ToastStack items={toasts} onDismiss={dismissToast} />
     </main>
   )
-}
-
-function normalizePreviewPath(raw: string): RoutePath {
-  switch (raw) {
-    case '/activity':
-      return '/activity'
-    case '/usage':
-      return '/usage'
-    default:
-      return '/'
-  }
 }
 
 function AdminApp() {
@@ -159,7 +152,7 @@ function AdminApp() {
   const previewNavigate = useCallback((to: string) => {
     const url = new URL(to, window.location.origin)
     setPreviewRoute({
-      path: normalizePreviewPath(url.pathname),
+      path: normalizePath(url.pathname, true),
       search: url.search,
     })
   }, [])
@@ -254,6 +247,9 @@ function AdminApp() {
             onNavigate={previewNavigate}
           />
         )}
+        {previewRoute.path === '/connect' && (
+          <ConnectView status={previewStatus} previewMode onNotify={notify} />
+        )}
 
         <footer class="footer">kapi {status.version}</footer>
         <ToastStack items={toasts} onDismiss={dismissToast} />
@@ -317,6 +313,9 @@ function AdminApp() {
       )}
       {route.path === '/usage' && (
         <LazyUsageView status={status} search={route.search} onNavigate={navigate} />
+      )}
+      {route.path === '/connect' && (
+        <ConnectView adminStatus={status} onNotify={notify} />
       )}
       {route.path === '/settings' && <SettingsView status={status} />}
 

@@ -463,14 +463,17 @@ type MaintenanceRequest struct {
 
 // Model defines model for Model.
 type Model struct {
-	Id            string       `json:"id"`
-	Kind          *ModelKind   `json:"kind,omitempty"`
-	LastUsed      *time.Time   `json:"last_used,omitempty"`
-	MemberEnabled bool         `json:"member_enabled"`
-	Scores        *ModelScores `json:"scores,omitempty"`
-	Tags          *[]string    `json:"tags,omitempty"`
-	Upstream      *string      `json:"upstream,omitempty"`
-	Url           *string      `json:"url,omitempty"`
+	Capabilities    *ModelCapabilities `json:"capabilities,omitempty"`
+	ContextWindow   *int               `json:"context_window,omitempty"`
+	Id              string             `json:"id"`
+	Kind            *ModelKind         `json:"kind,omitempty"`
+	LastUsed        *time.Time         `json:"last_used,omitempty"`
+	MaxOutputTokens *int               `json:"max_output_tokens,omitempty"`
+	MemberEnabled   bool               `json:"member_enabled"`
+	Scores          *ModelScores       `json:"scores,omitempty"`
+	Tags            *[]string          `json:"tags,omitempty"`
+	Upstream        *string            `json:"upstream,omitempty"`
+	Url             *string            `json:"url,omitempty"`
 }
 
 // ModelAccess defines model for ModelAccess.
@@ -487,6 +490,13 @@ type ModelAccessRequest struct {
 
 	// Model A model ID as the upstream lists it, such as `org/model`.
 	Model *ModelID `json:"model,omitempty"`
+}
+
+// ModelCapabilities defines model for ModelCapabilities.
+type ModelCapabilities struct {
+	Reasoning *bool `json:"reasoning,omitempty"`
+	Tools     *bool `json:"tools,omitempty"`
+	Vision    *bool `json:"vision,omitempty"`
 }
 
 // ModelID A model ID as the upstream lists it, such as `org/model`.

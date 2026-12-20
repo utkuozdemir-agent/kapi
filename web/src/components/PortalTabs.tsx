@@ -14,6 +14,7 @@ const PORTAL_TABS: TabDef[] = [
   { path: '/', label: 'Overview' },
   { path: '/activity', label: 'My Activity' },
   { path: '/usage', label: 'Usage & Team' },
+  { path: '/connect', label: 'Connect' },
 ]
 
 export function PortalTabs({ active, onNavigate }: PortalTabsProps) {
