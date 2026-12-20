@@ -344,6 +344,7 @@ func portalMemberReservation(snap policy.Snapshot, callerID string) *portalapi.M
 	return r
 }
 
+// Keep in sync with web/src/portalPreview.ts (admin read-only "View as user" preview).
 func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	snap := s.engine.Snapshot()
 	allowedModels := s.engine.AllowedModelsForUser(caller.UserID)
@@ -353,8 +354,8 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		ver = "dev"
 	}
 
-	me, meAccess := buildMemberCaller(snap, caller)
-	selfRes := buildSelfReservationConfig(snap, caller.UserID, meAccess)
+	me, meAccess, selfReserveAllowed := buildMemberCaller(snap, caller)
+	selfRes := buildSelfReservationConfig(snap, caller.UserID, meAccess, selfReserveAllowed)
 	myReqs, activeUsers := buildMemberActivitySummary(snap.ActiveRequestList, caller.UserID)
 	topUpstream, upstreams := s.buildMemberUpstreams(snap, allowedModels)
 	models := s.buildMemberModels(snap, allowedModels)
@@ -391,7 +392,7 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	}
 }
 
-func buildMemberCaller(snap policy.Snapshot, caller PortalCaller) (portalapi.MemberCaller, policy.AccessState) {
+func buildMemberCaller(snap policy.Snapshot, caller PortalCaller) (portalapi.MemberCaller, policy.AccessState, bool) {
 	var meSnap policy.UserSnapshot
 	foundMe := false
 	for _, u := range snap.Users {
@@ -476,7 +477,7 @@ func buildMemberCaller(snap policy.Snapshot, caller PortalCaller) (portalapi.Mem
 		me.Name = meSnap.Name
 	}
 
-	return me, meSnap.AccessState
+	return me, meSnap.AccessState, meSnap.SelfReserveEnabled
 }
 
 func buildMemberActivitySummary(
@@ -613,15 +614,22 @@ func (s *Server) buildMemberModels(snap policy.Snapshot, allowedModels map[strin
 	return models
 }
 
+// Keep in sync with web/src/portalPreview.ts (admin read-only "View as user" preview).
 func buildSelfReservationConfig(
-	snap policy.Snapshot, callerID string, access policy.AccessState,
+	snap policy.Snapshot, callerID string, access policy.AccessState, selfReserveAllowed bool,
 ) portalapi.SelfReservationConfig {
 	maxDur := snap.MemberReservationMaxDuration
 	cfg := portalapi.SelfReservationConfig{
-		Enabled: maxDur > 0,
+		Enabled: maxDur > 0 && selfReserveAllowed,
 	}
 	if maxDur <= 0 {
 		reason := "Self-reservations are disabled by the administrator."
+		cfg.BlockedReason = &reason
+
+		return cfg
+	}
+	if !selfReserveAllowed {
+		reason := "Self-reservations are not enabled for your account."
 		cfg.BlockedReason = &reason
 
 		return cfg

@@ -793,3 +793,32 @@ func FuzzParseDuration(f *testing.F) {
 		_, _ = config.ParseDuration(raw)
 	})
 }
+
+func TestUserSelfReserveConfig(t *testing.T) {
+	raw := `
+upstream:
+  url: http://127.0.0.1:8000
+policy:
+  member_reservation_max_duration: 2h
+users:
+  alice:
+    name: Alice
+    role: admin
+    self_reserve: true
+  bob:
+    name: Bob
+    role: member
+clients:
+  alice_cli:
+    user: alice
+    key: sk-alice
+  bob_cli:
+    user: bob
+    key: sk-bob
+`
+	cfg, err := config.LoadBytes([]byte(raw))
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Hour, cfg.Policy.MemberReservationMaxDuration)
+	require.True(t, cfg.Users["alice"].SelfReserve)
+	require.False(t, cfg.Users["bob"].SelfReserve)
+}

@@ -621,6 +621,7 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 	require.NotContains(t, tsMap, "series")
 
 	// With ?user=bob, self contains only bob's own rejection code and never alice's or client names.
+	f.do(t, http.MethodPatch, "/api/v1/models", `{"model":"m1","member_enabled":true}`, http.StatusNoContent)
 	var selfRep api.SharedUsageReport
 	selfRaw := f.do(t, http.MethodGet, "/api/v1/shared/usage?range=24h&user=bob", "", http.StatusOK)
 	require.NotContains(t, string(selfRaw), "alice_canary_denial")

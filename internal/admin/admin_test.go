@@ -287,6 +287,8 @@ func FuzzAdminEndpoints(f *testing.F) {
 	f.Add(http.MethodPut, "/api/v1/reservation", `{"user":"alice","duration":"2h"}`)
 	f.Add(http.MethodPut, "/api/v1/users/alice/pause", `{"duration":"30m","reason":"busy"}`)
 	f.Add(http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":true,"cooldown":"20m"}`)
+	f.Add(http.MethodPut, "/api/v1/policy/self-reservation", `{"max_duration":"1h"}`)
+	f.Add(http.MethodPut, "/api/v1/users/alice/self-reserve", `{"enabled":true}`)
 	f.Add(http.MethodPatch, "/api/v1/models", `{"model":"m1","member_enabled":true}`)
 	f.Add(http.MethodPatch, "/api/v1/models/access", `{"rules":[{"user":"alice","model":"m1","access":"allow"}]}`)
 

@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/utkuozdemir/kapi/api"
 	portalapi "github.com/utkuozdemir/kapi/api/portal"
 	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
@@ -69,9 +70,9 @@ func newPortalFixture(t *testing.T, maxSelfRes time.Duration) *portalFixture {
 	cfg.UI.DashboardURL = "https://grafana.internal.example/d/kapi"
 	cfg.UI.ProxyURL = "https://kapi.example/v1"
 	cfg.Users = map[string]config.UserConfig{
-		"alice": {Name: "Alice", Role: config.RoleAdmin},
-		"bob":   {Name: "Bob", Role: config.RoleMember},
-		"carol": {Name: "Carol", Role: config.RoleMember},
+		"alice": {Name: "Alice", Role: config.RoleAdmin, SelfReserve: true},
+		"bob":   {Name: "Bob", Role: config.RoleMember, SelfReserve: true},
+		"carol": {Name: "Carol", Role: config.RoleMember, SelfReserve: true},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
 		portalAliceClientCanary: {User: "alice", Key: "sk-alice", Identity: portalAliceIdentity},
@@ -510,6 +511,65 @@ func TestPortalSelfReservationHTTP(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, rec.Code)
 	require.NoError(t, f.eng.SetUserPause("bob", time.Hour, "1h"))
 	require.Equal(t, policy.ReservationOpen, f.eng.Snapshot().ReservationState)
+	require.NoError(t, f.eng.SetUserPause("bob", 0, "off"))
+
+	// Per-user self-reserve toggle denies Bob even while global cap is enabled.
+	rec = doReq(f.adminH, http.MethodPut, "/api/v1/users/nobody/self-reserve", "", `{"enabled":false}`, nil)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	rec = doReq(f.adminH, http.MethodPut, "/api/v1/users/bob/self-reserve", "", `{"enabled":false}`, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"30m"}`, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	rec = doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var bobStatus portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bobStatus))
+	require.False(t, bobStatus.SelfReservation.Enabled)
+	require.False(t, bobStatus.SelfReservation.CanReserve)
+
+	// Admin global policy endpoint rejects sub-second caps and disables all users when set to 0s/off.
+	rec = doReq(f.adminH, http.MethodPut, "/api/v1/policy/self-reservation", "", `{"max_duration":"500ms"}`, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	rec = doReq(f.adminH, http.MethodPut, "/api/v1/policy/self-reservation", "", `{"max_duration":"0s"}`, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"30m"}`, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Re-enabling globally with a custom cap allows Carol again and exposes fields in admin status.
+	rec = doReq(f.adminH, http.MethodPut, "/api/v1/policy/self-reservation", "", `{"max_duration":"45m"}`, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"1h"}`, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"30m"}`, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+
+	rec = doReq(f.adminH, http.MethodGet, "/api/v1/status", "", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var adminSt api.Status
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &adminSt))
+	require.NotNil(t, adminSt.MemberReservationMaxDuration)
+	require.Equal(t, "45m", *adminSt.MemberReservationMaxDuration)
+	require.NotNil(t, adminSt.Reservation)
+	require.NotNil(t, adminSt.Reservation.SelfReserved)
+	require.True(t, *adminSt.Reservation.SelfReserved)
+	for _, u := range adminSt.Users {
+		if u.Id == "bob" {
+			require.False(t, u.SelfReserve)
+		}
+		if u.Id == "carol" {
+			require.True(t, u.SelfReserve)
+		}
+	}
+
+	rec = doReq(f.adminH, http.MethodPut, "/api/v1/policy/self-reservation", "", `{"max_duration":"off"}`, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalCarolIdentity, "", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+
+	// Admin shared usage preview for Bob filters out admin-only models.
+	rec = doReq(f.adminH, http.MethodGet, "/api/v1/shared/usage?range=24h&user=bob", "", "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotContains(t, rec.Body.String(), portalAdminOnlyModelID)
 }
 
 func FuzzPortalEndpoints(f *testing.F) {
@@ -532,7 +592,7 @@ func FuzzPortalEndpoints(f *testing.F) {
 	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
 	cfg.Users = map[string]config.UserConfig{
 		"alice": {Name: "Alice", Role: config.RoleAdmin},
-		"bob":   {Name: "Bob", Role: config.RoleMember},
+		"bob":   {Name: "Bob", Role: config.RoleMember, SelfReserve: true},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
 		portalAliceClientCanary: {User: "alice", Key: "sk-a", Identity: portalAliceIdentity},

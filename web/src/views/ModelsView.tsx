@@ -389,7 +389,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                           </td>
                           <td title={tip || undefined}>
                             {m.scores ? (
-                              <div class="pill-list">
+                              <div class="pill-list scores">
                                 {m.scores.overall !== undefined && (
                                   <span class={`pill ${scoreTone(m.scores.overall)} num`}>
                                     {m.scores.overall}

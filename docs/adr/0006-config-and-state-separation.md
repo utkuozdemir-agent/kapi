@@ -1,6 +1,6 @@
 # Config and State Separation with Layered koanf
 
-Declarative configuration (upstream URL, **Users**, **Clients**, roles, `auto_reserve`, timeouts, and `default_member_access`) is loaded via standard `koanf/v2` provider layering: built-in defaults, repeatable `--config` YAML files (allowing a non-secret ConfigMap plus an optional mounted secrets YAML), `KAPI_*` environment variables with `__` nesting (using map-keyed `users` and `clients` with underscore-safe IDs), and CLI flags. Runtime UI controls (active manual **Reservation**, **Pauses**, per-**Model** toggles, and **Auto-Reserve** overrides) persist atomically to `--state-file` (`state.yaml`).
+Declarative configuration (upstream URL, **Users**, **Clients**, roles, `auto_reserve`, timeouts, and `default_member_access`) is loaded via standard `koanf/v2` provider layering: built-in defaults, repeatable `--config` YAML files (allowing a non-secret ConfigMap plus an optional mounted secrets YAML), `KAPI_*` environment variables with `__` nesting (using map-keyed `users` and `clients` with underscore-safe IDs), and CLI flags. Runtime UI controls (active manual **Reservation**, **Pauses**, per-**Model** toggles, **Auto-Reserve** overrides, and self-reservation cap and per-user self-reserve overrides) persist atomically to `--state-file` (`state.yaml`).
 
 ## Considered Options
 

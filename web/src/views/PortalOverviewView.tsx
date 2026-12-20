@@ -50,8 +50,8 @@ export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverview
   }, [status.models, search])
 
   return (
-    <div class="stack">
-      <div class="kpi-grid">
+    <div>
+      <div class="kpi-grid cols-4">
         <div class="kpi-card">
           <div class="kpi-label">
             My Access
@@ -92,9 +92,15 @@ export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverview
           </div>
           <div class="kpi-value num">{status.models.length}</div>
           <div class="kpi-sub">
-            <button type="button" class="link-btn" onClick={() => onNavigate('/usage')}>
+            <a
+              href="/usage"
+              onClick={(e) => {
+                e.preventDefault()
+                onNavigate('/usage')
+              }}
+            >
               View Usage &amp; Team
-            </button>
+            </a>
           </div>
         </div>
 
@@ -188,7 +194,7 @@ export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverview
                   <tr key={m.id}>
                     <td>
                       {m.url ? (
-                        <a href={m.url} target="_blank" rel="noopener noreferrer" class="mono model-link">
+                        <a href={m.url} target="_blank" rel="noopener noreferrer" class="mono">
                           {m.id}
                         </a>
                       ) : (
@@ -216,19 +222,23 @@ export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverview
                         <span class="muted">-</span>
                       )}
                     </td>
-                    <td class="right">
+                    <td class="right" title={m.scores ? scoreTooltip(m.scores) : undefined}>
                       {m.scores ? (
-                        <div class="score-cell" title={scoreTooltip(m.scores)}>
+                        <div class="pill-list right scores">
                           {m.scores.overall !== undefined && (
-                            <span class={`badge ${scoreTone(m.scores.overall)} num`}>
+                            <span class={`pill ${scoreTone(m.scores.overall)} num`}>
                               {m.scores.overall}
                             </span>
                           )}
                           {m.scores.coding !== undefined && (
-                            <span class="cell-sub mono num">C {m.scores.coding}</span>
+                            <span class={`pill ${scoreTone(m.scores.coding)} num`}>
+                              C {m.scores.coding}
+                            </span>
                           )}
                           {m.scores.general !== undefined && (
-                            <span class="cell-sub mono num">G {m.scores.general}</span>
+                            <span class={`pill ${scoreTone(m.scores.general)} num`}>
+                              G {m.scores.general}
+                            </span>
                           )}
                         </div>
                       ) : (

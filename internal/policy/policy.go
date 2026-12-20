@@ -81,14 +81,16 @@ type UserModelAccessRule struct {
 
 // PersistedState is atomically written to state.yaml.
 type PersistedState struct {
-	Maintenance             bool                  `yaml:"maintenance,omitempty"`
-	MaintenanceReason       string                `yaml:"maintenance_reason,omitempty"`
-	Reservation             *Reservation          `yaml:"reservation,omitempty"`
-	UserPauses              map[string]*UserPause `yaml:"user_pauses,omitempty"`
-	ModelMemberEnabled      map[string]bool       `yaml:"model_member_enabled,omitempty"`
-	UserModelAccess         []UserModelAccessRule `yaml:"user_model_access,omitempty"`
-	UserAutoReserveEnabled  map[string]bool       `yaml:"user_auto_reserve_enabled,omitempty"`
-	UserAutoReserveCooldown map[string]string     `yaml:"user_auto_reserve_cooldown,omitempty"`
+	Maintenance                  bool                  `yaml:"maintenance,omitempty"`
+	MaintenanceReason            string                `yaml:"maintenance_reason,omitempty"`
+	Reservation                  *Reservation          `yaml:"reservation,omitempty"`
+	UserPauses                   map[string]*UserPause `yaml:"user_pauses,omitempty"`
+	ModelMemberEnabled           map[string]bool       `yaml:"model_member_enabled,omitempty"`
+	UserModelAccess              []UserModelAccessRule `yaml:"user_model_access,omitempty"`
+	UserAutoReserveEnabled       map[string]bool       `yaml:"user_auto_reserve_enabled,omitempty"`
+	UserAutoReserveCooldown      map[string]string     `yaml:"user_auto_reserve_cooldown,omitempty"`
+	MemberReservationMaxDuration string                `yaml:"member_reservation_max_duration,omitempty"`
+	UserSelfReserveEnabled       map[string]bool       `yaml:"user_self_reserve_enabled,omitempty"`
 }
 
 type autoReserveState struct {
@@ -220,6 +222,7 @@ type UserSnapshot struct {
 	AutoReserveEnabled  bool
 	AutoReserveCooldown time.Duration
 	AutoReservePreset   string
+	SelfReserveEnabled  bool
 	ActiveModels        []string
 	Clients             []ClientSummary
 	LastActive          time.Time
@@ -370,6 +373,10 @@ func (e *Engine) ensureDefaults() {
 
 	if e.state.UserAutoReserveCooldown == nil {
 		e.state.UserAutoReserveCooldown = make(map[string]string)
+	}
+
+	if e.state.UserSelfReserveEnabled == nil {
+		e.state.UserSelfReserveEnabled = make(map[string]bool)
 	}
 
 	for id := range e.cfg.Users {
@@ -1235,7 +1242,8 @@ var (
 	ErrUnknownModel = errors.New("unknown model")
 	// ErrModelInUse is returned when pruning a Model that the Upstream still advertises.
 	ErrModelInUse = errors.New("model is currently active upstream")
-	// ErrSelfReservationDisabled is returned when policy.member_reservation_max_duration is 0.
+	// ErrSelfReservationDisabled is returned when the global self-reservation cap is <= 0
+	// or the user does not have self-reservation enabled.
 	ErrSelfReservationDisabled = errors.New("self-reservations are disabled")
 	// ErrSelfReservationDuration is returned when a self-reservation duration is non-positive or exceeds the cap.
 	ErrSelfReservationDuration = errors.New("self-reservation duration out of bounds")
@@ -1261,8 +1269,8 @@ func (e *Engine) SetSelfReservation(userID string, duration time.Duration, reaso
 	now := e.now()
 	e.expireLocked(now)
 
-	maxDur := e.cfg.Policy.MemberReservationMaxDuration
-	if maxDur <= 0 {
+	maxDur := e.effectiveMemberReservationMaxDurationLocked()
+	if maxDur <= 0 || !e.userSelfReserveEnabledLocked(userID) {
 		return ErrSelfReservationDisabled
 	}
 
@@ -1646,6 +1654,75 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 	return nil
 }
 
+func (e *Engine) effectiveMemberReservationMaxDurationLocked() time.Duration {
+	if raw := strings.TrimSpace(e.state.MemberReservationMaxDuration); raw != "" {
+		if strings.EqualFold(raw, "off") || raw == "0s" || raw == "0" {
+			return 0
+		}
+
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+
+	return e.cfg.Policy.MemberReservationMaxDuration
+}
+
+func (e *Engine) userSelfReserveEnabledLocked(userID string) bool {
+	if enabled, ok := e.state.UserSelfReserveEnabled[userID]; ok {
+		return enabled
+	}
+
+	return e.cfg.Users[userID].SelfReserve
+}
+
+// SetMemberReservationMaxDuration overrides the global cap for portal self-reservations.
+// Passing a duration <= 0 disables self-reservations for every user.
+func (e *Engine) SetMemberReservationMaxDuration(d time.Duration) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	prev := e.state.MemberReservationMaxDuration
+	if d <= 0 {
+		e.state.MemberReservationMaxDuration = "off"
+	} else {
+		e.state.MemberReservationMaxDuration = formatDurationPreset(d)
+	}
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.MemberReservationMaxDuration = prev
+
+		return err
+	}
+
+	return nil
+}
+
+// SetUserSelfReserve toggles whether userID may place portal self-reservations when globally enabled.
+func (e *Engine) SetUserSelfReserve(userID string, enabled bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if _, ok := e.cfg.Users[userID]; !ok {
+		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
+	}
+
+	prev, existed := e.state.UserSelfReserveEnabled[userID]
+	e.state.UserSelfReserveEnabled[userID] = enabled
+
+	if err := e.saveStateLocked(); err != nil {
+		if existed {
+			e.state.UserSelfReserveEnabled[userID] = prev
+		} else {
+			delete(e.state.UserSelfReserveEnabled, userID)
+		}
+
+		return err
+	}
+
+	return nil
+}
+
 // SetModelMemberEnabled toggles member access for one discovered Model.
 func (e *Engine) SetModelMemberEnabled(model string, enabled bool) error {
 	return e.SetModelMemberEnabledWithOptions(model, enabled, false)
@@ -1944,7 +2021,7 @@ func (e *Engine) Snapshot() Snapshot {
 	snap := Snapshot{
 		Now:                          now,
 		AutoReserveCooldown:          e.cfg.Policy.AutoReserveCooldown,
-		MemberReservationMaxDuration: e.cfg.Policy.MemberReservationMaxDuration,
+		MemberReservationMaxDuration: e.effectiveMemberReservationMaxDurationLocked(),
 		DiscoveredModels:             slices.Clone(e.discoveredModels),
 		StaleModels:                  e.staleModelsLocked(),
 		ModelMemberEnabled:           make(map[string]bool, len(e.discoveredModels)),
@@ -2182,6 +2259,7 @@ func (e *Engine) populateUsersLocked(
 			AutoReserveEnabled:  cooldown > 0,
 			AutoReserveCooldown: cooldown,
 			AutoReservePreset:   formatDurationPreset(cooldown),
+			SelfReserveEnabled:  e.userSelfReserveEnabledLocked(uid),
 			ActiveModels:        models,
 			Clients:             clientsByUser[uid],
 			LastActive:          e.userLastActive[uid],

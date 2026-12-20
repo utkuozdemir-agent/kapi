@@ -68,7 +68,12 @@ func (c controlAPI) GetSharedUsage(
 		target = *req.Params.User
 	}
 
-	return api.GetSharedUsage200JSONResponse(c.s.buildSharedUsageData(rangeLabel, span, target, nil)), nil
+	var modelFilter func(string) bool
+	if target != "" {
+		modelFilter = c.s.engine.ModelAccessChecker(target)
+	}
+
+	return api.GetSharedUsage200JSONResponse(c.s.buildSharedUsageData(rangeLabel, span, target, modelFilter)), nil
 }
 
 func (s *Server) buildSharedUsageData(

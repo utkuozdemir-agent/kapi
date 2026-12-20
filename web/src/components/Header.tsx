@@ -9,13 +9,14 @@ interface HeaderProps {
   onNavigate: (to: string) => void
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
+  onPreviewUser: (userId: string) => void
 }
 
 function compactURL(raw: string): string {
   return raw.replace(/^https?:\/\//i, '').replace(/\/$/, '')
 }
 
-export function Header({ status, onNavigate, onRefresh, onNotify }: HeaderProps) {
+export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser }: HeaderProps) {
   const [maintOpen, setMaintOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -132,6 +133,29 @@ export function Header({ status, onNavigate, onRefresh, onNotify }: HeaderProps)
       </div>
 
       <div class="header-actions">
+        {status.users.length > 0 && (
+          <select
+            id="admin-view-as"
+            class="select sm"
+            aria-label="View portal as user"
+            value=""
+            onChange={(e) => {
+              const sel = e.currentTarget as HTMLSelectElement
+              if (sel.value) {
+                onPreviewUser(sel.value)
+                sel.value = ''
+              }
+            }}
+          >
+            <option value="">View as...</option>
+            {status.users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name}
+                {u.role === 'admin' ? ' (admin)' : ''}
+              </option>
+            ))}
+          </select>
+        )}
         {status.maintenance.enabled ? (
           <button type="button" class="btn sm danger solid" disabled={busy} onClick={() => void disableMaintenance()}>
             End maintenance

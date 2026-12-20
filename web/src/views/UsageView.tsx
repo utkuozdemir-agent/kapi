@@ -31,6 +31,7 @@ import {
 interface UsageViewProps {
   status?: Status
   portalStatus?: MemberStatus
+  previewMode?: boolean
   search: string
   onNavigate: (to: string, replace?: boolean) => void
 }
@@ -155,8 +156,9 @@ function buildModelLabels(models: { model: string }[]): string[] {
   return models.map((m, i) => ((counts.get(shorts[i]) ?? 0) > 1 ? m.model : shorts[i]))
 }
 
-export function UsageView({ status, portalStatus, search, onNavigate }: UsageViewProps) {
+export function UsageView({ status, portalStatus, previewMode = false, search, onNavigate }: UsageViewProps) {
   const isPortal = Boolean(portalStatus)
+  const portalUserId = portalStatus?.me.id ?? ''
   const availableModels = portalStatus ? portalStatus.models : (status?.models ?? [])
   const params = useMemo(() => parseParams(search, isPortal), [search, isPortal])
   const [adminReport, setAdminReport] = useState<UsageReport | null>(null)
@@ -182,33 +184,39 @@ export function UsageView({ status, portalStatus, search, onNavigate }: UsageVie
       setLoading(true)
       try {
         if (params.shared) {
-          const rep = isPortal
-            ? await getPortalSharedUsage(params.range, signal)
-            : await getSharedUsage(params.range, params.previewUser || undefined, signal)
+          const rep =
+            isPortal && !previewMode
+              ? await getPortalSharedUsage(params.range, signal)
+              : await getSharedUsage(
+                  params.range,
+                  isPortal ? portalUserId : (params.previewUser || undefined),
+                  signal,
+                )
           if (signal?.aborted) return
           setSharedReport(rep)
           setError(null)
         } else {
-          const rep = isPortal
-            ? await getMyUsage(
-                {
-                  range: params.range,
-                  group_by: params.groupBy as PortalUsageGroupBy,
-                  model: params.model || undefined,
-                  kind: params.kind || undefined,
-                },
-                signal,
-              )
-            : await getUsage(
-                {
-                  range: params.range,
-                  group_by: params.groupBy,
-                  user: params.user || undefined,
-                  model: params.model || undefined,
-                  kind: params.kind || undefined,
-                },
-                signal,
-              )
+          const rep =
+            isPortal && !previewMode
+              ? await getMyUsage(
+                  {
+                    range: params.range,
+                    group_by: params.groupBy as PortalUsageGroupBy,
+                    model: params.model || undefined,
+                    kind: params.kind || undefined,
+                  },
+                  signal,
+                )
+              : await getUsage(
+                  {
+                    range: params.range,
+                    group_by: params.groupBy,
+                    user: isPortal ? portalUserId : (params.user || undefined),
+                    model: params.model || undefined,
+                    kind: params.kind || undefined,
+                  },
+                  signal,
+                )
           if (signal?.aborted) return
           setAdminReport(rep)
           setError(null)
@@ -222,7 +230,7 @@ export function UsageView({ status, portalStatus, search, onNavigate }: UsageVie
         }
       }
     },
-    [isPortal, params.shared, params.range, params.groupBy, params.user, params.model, params.kind, params.previewUser],
+    [isPortal, previewMode, portalUserId, params.shared, params.range, params.groupBy, params.user, params.model, params.kind, params.previewUser],
   )
 
   useEffect(() => {

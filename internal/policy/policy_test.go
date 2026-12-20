@@ -115,6 +115,85 @@ func TestWaitForDrainAndAbort(t *testing.T) {
 	require.True(t, eng.WaitForDrain(context.Background(), "alice", time.Second))
 }
 
+func applyFuzzPolicyAction(
+	t *testing.T, eng *policy.Engine, op byte, held *[]*policy.Lease,
+) {
+	t.Helper()
+	dur := time.Duration(int(op)*60) * time.Second
+	switch op % 23 {
+	case 0:
+		_ = eng.SetReservationWithReason("alice", dur, "fuzz\nnote")
+	case 1:
+		_ = eng.CancelReservation()
+	case 2:
+		_ = eng.SetUserPauseWithReason("bob", dur, "2h", "pause note")
+	case 3:
+		_ = eng.SetModelMemberEnabled("m1", op%2 == 0)
+	case 4:
+		dec, lease := eng.Admit("bob", "bob_cli", "m1", nil)
+		if dec.Allowed {
+			*held = append(*held, lease)
+		} else if dec.RetryAfterSeconds > 0 {
+			require.Less(t, dec.RetryAfterSeconds, 60)
+		}
+	case 5:
+		if len(*held) > 0 {
+			(*held)[0].Release()
+			*held = (*held)[1:]
+		}
+	case 6:
+		_ = eng.ExtendReservation(dur)
+	case 7:
+		_ = eng.SetUserAutoReserveCooldown("alice", dur)
+	case 8:
+		_ = eng.StatusForUser("bob", "bob_cli")
+	case 9:
+		_ = eng.SetMaintenance(op%2 == 0, "restarting")
+	case 10:
+		_ = eng.SetUserPauseWithReason("alice", dur, "2h", "admin self-pause")
+	case 11:
+		_ = eng.SetUserAutoReserveCooldown("carol", dur)
+	case 12:
+		_ = eng.AbortRequests()
+	case 13:
+		_ = eng.ExtendReservationAt(
+			dur,
+			eng.Snapshot().ReservationStartAt.Add(-time.Duration(op%2)*time.Second),
+		)
+	case 14:
+		modes := []policy.ModelAccess{
+			policy.ModelAccessInherit,
+			policy.ModelAccessAllow,
+			policy.ModelAccessDeny,
+		}
+		user := "bob"
+		if op%2 == 0 {
+			user = "alice"
+		}
+		_ = eng.SetUserModelAccessBatch([]policy.UserModelAccessRule{
+			{User: user, Model: "m1", Access: modes[int(op)%len(modes)]},
+		})
+	case 15:
+		_ = eng.SetModelMemberEnabledWithOptions("m1", op%2 == 0, op%3 == 0)
+	case 16:
+		eng.UpdateDiscoveredModelsWithMeta([]policy.DiscoveredModel{
+			{ID: "m1", Kind: "chat", Upstream: "llm"},
+		})
+	case 17:
+		eng.RecordNamedUpstreamHealth("llm", "llm", "omlx", "http://127.0.0.1:8000", op%2 == 0, 1, "")
+	case 18:
+		_ = eng.SetSelfReservation("bob", dur, "focus")
+	case 19:
+		_ = eng.CancelSelfReservation("bob")
+	case 20:
+		_ = eng.SetSelfReservation("carol", dur, "bench")
+	case 21:
+		_ = eng.SetMemberReservationMaxDuration(dur)
+	case 22:
+		_ = eng.SetUserSelfReserve("bob", op%2 == 0)
+	}
+}
+
 func FuzzPolicyActions(f *testing.F) {
 	f.Add([]byte{4, 4, 4, 4, 9, 4, 10, 4})
 	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
@@ -141,75 +220,7 @@ func FuzzPolicyActions(f *testing.F) {
 				break
 			}
 
-			dur := time.Duration(int(op)*60) * time.Second
-			switch op % 18 {
-			case 0:
-				_ = eng.SetReservationWithReason("alice", dur, "fuzz\nnote")
-			case 1:
-				_ = eng.CancelReservation()
-			case 2:
-				_ = eng.SetUserPauseWithReason("bob", dur, "2h", "pause note")
-			case 3:
-				_ = eng.SetModelMemberEnabled("m1", op%2 == 0)
-			case 4:
-				dec, lease := eng.Admit("bob", "bob_cli", "m1", nil)
-				if dec.Allowed {
-					held = append(held, lease)
-				} else if dec.RetryAfterSeconds > 0 {
-					require.Less(t, dec.RetryAfterSeconds, 60)
-				}
-			case 5:
-				if len(held) > 0 {
-					held[0].Release()
-					held = held[1:]
-				}
-			case 6:
-				_ = eng.ExtendReservation(dur)
-			case 7:
-				_ = eng.SetUserAutoReserveCooldown("alice", dur)
-			case 8:
-				_ = eng.StatusForUser("bob", "bob_cli")
-			case 9:
-				_ = eng.SetMaintenance(op%2 == 0, "restarting")
-			case 10:
-				_ = eng.SetUserPauseWithReason("alice", dur, "2h", "admin self-pause")
-			case 11:
-				_ = eng.SetUserAutoReserveCooldown("carol", dur)
-			case 12:
-				_ = eng.AbortRequests()
-			case 13:
-				_ = eng.ExtendReservationAt(
-					dur,
-					eng.Snapshot().ReservationStartAt.Add(-time.Duration(op%2)*time.Second),
-				)
-			case 14:
-				modes := []policy.ModelAccess{
-					policy.ModelAccessInherit,
-					policy.ModelAccessAllow,
-					policy.ModelAccessDeny,
-				}
-				user := "bob"
-				if op%2 == 0 {
-					user = "alice"
-				}
-				_ = eng.SetUserModelAccessBatch([]policy.UserModelAccessRule{
-					{User: user, Model: "m1", Access: modes[int(op)%len(modes)]},
-				})
-			case 15:
-				_ = eng.SetModelMemberEnabledWithOptions("m1", op%2 == 0, op%3 == 0)
-			case 16:
-				eng.UpdateDiscoveredModelsWithMeta([]policy.DiscoveredModel{
-					{ID: "m1", Kind: "chat", Upstream: "llm"},
-				})
-			case 17:
-				eng.RecordNamedUpstreamHealth("llm", "llm", "omlx", "http://127.0.0.1:8000", op%2 == 0, 1, "")
-			case 18:
-				_ = eng.SetSelfReservation("bob", dur, "focus")
-			case 19:
-				_ = eng.CancelSelfReservation("bob")
-			case 20:
-				_ = eng.SetSelfReservation("carol", dur, "bench")
-			}
+			applyFuzzPolicyAction(t, eng, op, &held)
 
 			// Core invariants checked on every step.
 			require.True(t, eng.IsModelAllowedForUser("alice", "m1"))
@@ -830,8 +841,19 @@ func TestSelfReservationLifecycleAndPauseInteraction(t *testing.T) {
 	// Disabled when cap is 0.
 	require.ErrorIs(t, eng.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrSelfReservationDisabled)
 
-	// Enable with 2h cap.
+	// Enable globally with 2h cap, but per-user default is still false.
 	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
+	eng, err = policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	require.ErrorIs(t, eng.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrSelfReservationDisabled)
+
+	// Opt in bob and carol via config.
+	bobCfg := cfg.Users["bob"]
+	bobCfg.SelfReserve = true
+	cfg.Users["bob"] = bobCfg
+	carolCfg := cfg.Users["carol"]
+	carolCfg.SelfReserve = true
+	cfg.Users["carol"] = carolCfg
 	eng, err = policy.New(cfg, statePath, func() time.Time { return now })
 	require.NoError(t, err)
 
@@ -909,4 +931,51 @@ func TestSelfReservationLifecycleAndPauseInteraction(t *testing.T) {
 	require.ErrorIs(t, reloaded.CancelSelfReservation("carol"), policy.ErrNoReservation)
 	require.NoError(t, reloaded.CancelReservationForUser("carol"))
 	require.Equal(t, policy.ReservationOpen, reloaded.Snapshot().ReservationState)
+}
+
+func TestSelfReservationGlobalAndPerUserOverrides(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	statePath := t.TempDir() + "/state.yaml"
+
+	cfg := testConfig()
+	cfg.Policy.MemberReservationMaxDuration = 0
+	eng, err := policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+
+	// Enable globally at runtime and opt in bob at runtime.
+	require.NoError(t, eng.SetMemberReservationMaxDuration(2*time.Hour))
+	require.Equal(t, 2*time.Hour, eng.Snapshot().MemberReservationMaxDuration)
+	require.ErrorIs(t, eng.SetUserSelfReserve("nobody", true), policy.ErrUnknownUser)
+	require.NoError(t, eng.SetUserSelfReserve("bob", true))
+	require.NoError(t, eng.SetSelfReservation("bob", 30*time.Minute, "focus"))
+	require.NoError(t, eng.CancelSelfReservation("bob"))
+
+	// Carol remains disabled because her per-user default is false.
+	require.ErrorIs(t, eng.SetSelfReservation("carol", 30*time.Minute, "bench"), policy.ErrSelfReservationDisabled)
+
+	// Persist across reload.
+	reloaded, err := policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Hour, reloaded.Snapshot().MemberReservationMaxDuration)
+	require.NoError(t, reloaded.SetSelfReservation("bob", time.Hour, "persisted"))
+	require.NoError(t, reloaded.CancelSelfReservation("bob"))
+
+	// Runtime disable of global cap blocks even opted-in users.
+	require.NoError(t, reloaded.SetMemberReservationMaxDuration(0))
+	require.Equal(t, time.Duration(0), reloaded.Snapshot().MemberReservationMaxDuration)
+	require.ErrorIs(t, reloaded.SetSelfReservation("bob", 30*time.Minute, "blocked"), policy.ErrSelfReservationDisabled)
+
+	// Save failure rolls back both global cap and per-user override.
+	badPath := t.TempDir() + "/state.yaml"
+	badEng, err := policy.New(cfg, badPath, func() time.Time { return now })
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(badPath, 0o700))
+	require.Error(t, badEng.SetMemberReservationMaxDuration(time.Hour))
+	require.Equal(t, time.Duration(0), badEng.Snapshot().MemberReservationMaxDuration)
+	require.Error(t, badEng.SetUserSelfReserve("bob", true))
+	for _, u := range badEng.Snapshot().Users {
+		if u.ID == "bob" {
+			require.False(t, u.SelfReserveEnabled)
+		}
+	}
 }

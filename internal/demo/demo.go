@@ -238,7 +238,11 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 	}
 	cfg.Users = map[string]config.UserConfig{}
 	for _, u := range demoUsers {
-		cfg.Users[u.id] = config.UserConfig{Name: u.name, Role: u.role}
+		cfg.Users[u.id] = config.UserConfig{
+			Name:        u.name,
+			Role:        u.role,
+			SelfReserve: u.id == "alice" || u.id == "bob",
+		}
 	}
 	cfg.Clients = map[string]config.ClientConfig{}
 	seenPrimary := map[string]bool{}

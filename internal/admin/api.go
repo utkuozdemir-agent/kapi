@@ -589,6 +589,44 @@ func (c controlAPI) SetUserAutoReserve(
 	return api.SetUserAutoReserve204Response{}, nil
 }
 
+func (c controlAPI) SetSelfReservationPolicy(
+	_ context.Context, req api.SetSelfReservationPolicyRequestObject,
+) (api.SetSelfReservationPolicyResponseObject, error) {
+	if req.Body == nil {
+		return nil, badRequest("request body is required")
+	}
+
+	raw := strings.TrimSpace(req.Body.MaxDuration)
+	var dur time.Duration
+	if !strings.EqualFold(raw, "off") && raw != "0" && raw != "0s" {
+		var err error
+		dur, err = time.ParseDuration(raw)
+		if err != nil || dur < time.Second {
+			return nil, badRequest("max_duration must be 0s (disabled) or at least 1s")
+		}
+	}
+
+	if err := c.s.engine.SetMemberReservationMaxDuration(dur); err != nil {
+		return nil, err
+	}
+
+	return api.SetSelfReservationPolicy204Response{}, nil
+}
+
+func (c controlAPI) SetUserSelfReserve(
+	_ context.Context, req api.SetUserSelfReserveRequestObject,
+) (api.SetUserSelfReserveResponseObject, error) {
+	if req.Body == nil {
+		return nil, badRequest("request body is required")
+	}
+
+	if err := c.s.engine.SetUserSelfReserve(req.User, req.Body.Enabled); err != nil {
+		return nil, err
+	}
+
+	return api.SetUserSelfReserve204Response{}, nil
+}
+
 func (c controlAPI) SetModelAccess(
 	_ context.Context, req api.SetModelAccessRequestObject,
 ) (api.SetModelAccessResponseObject, error) {
@@ -703,10 +741,21 @@ func (s *Server) buildStatus() api.Status {
 		ver = "dev"
 	}
 
+	selfResSecs := int(snap.MemberReservationMaxDuration / time.Second)
+	var selfResDur *string
+	if snap.MemberReservationMaxDuration > 0 {
+		if selfResSecs == 0 {
+			selfResSecs = 1
+		}
+		selfResDur = optional(formatDurationLabel(snap.MemberReservationMaxDuration))
+	}
+
 	st := api.Status{
-		Version:             ver,
-		Now:                 snap.Now,
-		AutoReserveCooldown: optional(formatCooldown(snap.AutoReserveCooldown)),
+		Version:                             ver,
+		Now:                                 snap.Now,
+		AutoReserveCooldown:                 optional(formatCooldown(snap.AutoReserveCooldown)),
+		MemberReservationMaxDuration:        selfResDur,
+		MemberReservationMaxDurationSeconds: &selfResSecs,
 		Maintenance: api.Maintenance{
 			Enabled: snap.Maintenance,
 			Reason:  optional(snap.MaintenanceReason),
@@ -834,11 +883,12 @@ func apiReservation(snap policy.Snapshot) *api.Reservation {
 	switch snap.ReservationState {
 	case policy.ReservationManual:
 		res := &api.Reservation{
-			Kind:     api.Manual,
-			User:     snap.ReservationHolderID,
-			UserName: snap.ReservationHolder,
-			Reason:   optional(snap.ReservationReason),
-			StartAt:  optional(snap.ReservationStartAt),
+			Kind:         api.Manual,
+			User:         snap.ReservationHolderID,
+			UserName:     snap.ReservationHolder,
+			Reason:       optional(snap.ReservationReason),
+			StartAt:      optional(snap.ReservationStartAt),
+			SelfReserved: optional(snap.ReservationSelfReserved),
 		}
 		if snap.ReservationUntil > 0 {
 			res.Until = optional(time.Unix(snap.ReservationUntil, 0))
@@ -887,6 +937,7 @@ func apiUser(u policy.UserSnapshot) api.User {
 		Role:            api.UserRole(u.Role),
 		Access:          apiAccess(u.AccessState),
 		AutoReserve:     api.UserAutoReserve{Enabled: u.AutoReserveEnabled},
+		SelfReserve:     u.SelfReserveEnabled,
 		Clients:         make([]api.Client, 0, len(u.Clients)),
 		LastActive:      optional(u.LastActive),
 		SessionRequests: u.SessionRequests,
@@ -1012,6 +1063,7 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 			Name:        u.Name,
 			Role:        api.ConfigUserRole(u.Role),
 			AutoReserve: u.AutoReserve,
+			SelfReserve: u.SelfReserve,
 		})
 	}
 	slices.SortFunc(users, func(a, b api.ConfigUser) int {

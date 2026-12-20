@@ -167,6 +167,7 @@ a:hover {
   border-radius: 999px;
   padding: 0 10px;
   white-space: nowrap;
+  cursor: default;
 }
 
 .proxy-chip {
@@ -252,6 +253,19 @@ a:hover {
   flex-wrap: wrap;
 }
 
+.preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  background: var(--purple-bg);
+  border: 1px solid var(--purple);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+
 /* Status strip */
 .status-strip {
   display: flex;
@@ -320,6 +334,7 @@ a:hover {
   border-radius: 999px;
   padding: 2px 9px;
   white-space: nowrap;
+  cursor: default;
 }
 
 /* Tabs */
@@ -364,6 +379,7 @@ a:hover {
   border-radius: 999px;
   padding: 0 6px;
   line-height: 17px;
+  cursor: default;
 }
 
 .tab.active .tab-count {
@@ -495,6 +511,10 @@ a.btn:hover {
   font-size: 12px;
 }
 
+input[type="search"].input {
+  min-width: 195px;
+}
+
 .select.sm {
   height: 26px;
   padding: 0 26px 0 9px;
@@ -521,6 +541,7 @@ a.btn:hover {
   border: 1px solid currentColor;
   white-space: nowrap;
   line-height: 16px;
+  cursor: default;
 }
 
 .badge.ok {
@@ -565,6 +586,7 @@ a.btn:hover {
   padding: 1px 7px;
   white-space: nowrap;
   line-height: 16px;
+  cursor: default;
 }
 
 .pill.ok {
@@ -598,6 +620,14 @@ a.btn:hover {
   align-items: center;
 }
 
+.pill-list.right {
+  justify-content: flex-end;
+}
+
+.pill-list.scores .pill {
+  cursor: help;
+}
+
 /* Panels & tables */
 .panel {
   background: var(--card);
@@ -626,6 +656,7 @@ a.btn:hover {
   letter-spacing: 0.05em;
   color: var(--muted);
   margin: 0;
+  cursor: default;
 }
 
 .panel-body {
@@ -707,6 +738,7 @@ table.data th {
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
   background: var(--surface);
+  cursor: default;
 }
 
 table.data td {
@@ -721,6 +753,11 @@ table.data tbody tr:last-child td {
 
 table.data tbody tr.clickable {
   cursor: pointer;
+}
+
+table.data tbody tr.clickable .badge,
+table.data tbody tr.clickable .pill {
+  cursor: inherit;
 }
 
 table.data tbody tr.clickable:hover {
@@ -738,7 +775,7 @@ table.data td.right {
 
 table.users-table {
   table-layout: fixed;
-  min-width: 740px;
+  min-width: 820px;
 }
 
 table.users-table tbody td {
@@ -1246,6 +1283,10 @@ table.users-table tbody td {
   cursor: help;
 }
 
+.kind-pill-btn .pill {
+  cursor: help;
+}
+
 .kind-pill-btn:hover .pill,
 .kind-pill-btn:focus-visible .pill,
 .kind-pill-btn.active .pill {
@@ -1284,9 +1325,19 @@ table.users-table tbody td {
   margin-bottom: 14px;
 }
 
+.kpi-grid.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 @media (max-width: 1100px) {
   .kpi-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .kpi-grid.cols-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1317,6 +1368,7 @@ table.users-table tbody td {
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--muted);
+  cursor: default;
 }
 
 .kpi-value-row {
@@ -1347,6 +1399,7 @@ table.users-table tbody td {
   border-radius: 999px;
   background: var(--muted-bg);
   color: var(--muted);
+  cursor: default;
 }
 
 .kpi-delta.up {

@@ -33,4 +33,4 @@ A stop on one **User**'s inference, either until a set end time or indefinitely,
 _Avoid_: block, ban, mute, user access
 
 **Member Portal**:
-The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, and may create or cancel a bounded self-reservation when `policy.member_reservation_max_duration` is greater than `0`.
+The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, and may create or cancel a bounded self-reservation when `policy.member_reservation_max_duration` is greater than `0` and `users.<id>.self_reserve` is enabled.

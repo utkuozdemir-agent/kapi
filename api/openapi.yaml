@@ -204,7 +204,8 @@ paths:
       description: |
         Omits client names, per-request timestamps, pause states and reasons, other users' denials,
         and reference costs. When `user` is supplied and matches a configured user, `self` carries
-        that user's own cache hit rate and denial breakdown.
+        that user's own cache hit rate and denial breakdown, and aggregate totals, leaderboard,
+        models, kinds, and timeseries are scoped to models accessible to that user.
       tags: [usage]
       parameters:
         - name: range
@@ -312,6 +313,26 @@ paths:
           description: No reservation is held by the given user, or by anyone when `user` is absent.
         "400":
           $ref: "#/components/responses/BadRequest"
+  /policy/self-reservation:
+    put:
+      operationId: setSelfReservationPolicy
+      summary: Set or disable the global maximum duration for portal self-reservations.
+      description: |
+        The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+        changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+        every user without canceling an already-active reservation.
+      tags: [policy]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SelfReservationPolicyRequest"
+      responses:
+        "204":
+          description: The setting is stored.
+        "400":
+          $ref: "#/components/responses/BadRequest"
   /users/{user}/pause:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -360,6 +381,30 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/AutoReserveRequest"
+      responses:
+        "204":
+          description: The setting is stored.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /users/{user}/self-reserve:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    put:
+      operationId: setUserSelfReserve
+      summary: Allow or disallow portal self-reservations for one user.
+      description: |
+        The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+        are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+        self-reservations without canceling an already-active reservation.
+      tags: [users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserSelfReserveRequest"
       responses:
         "204":
           description: The setting is stored.
@@ -587,6 +632,25 @@ components:
           allOf:
             - $ref: "#/components/schemas/Duration"
           description: How long the reservation is held after the user's last request. Defaults to the configured cooldown.
+    SelfReservationPolicyRequest:
+      type: object
+      additionalProperties: false
+      required: [max_duration]
+      properties:
+        max_duration:
+          type: string
+          minLength: 1
+          description: |
+            Maximum duration for a portal self-reservation (at least 1s, such as "30m" or "2h"),
+            or "0s" / "off" to disable self-reservations for every user. Does not cancel an
+            already-active reservation.
+    UserSelfReserveRequest:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
     ModelID:
       type: string
       pattern: '\S'
@@ -656,6 +720,11 @@ components:
           format: date-time
         auto_reserve_cooldown:
           $ref: "#/components/schemas/Duration"
+        member_reservation_max_duration:
+          $ref: "#/components/schemas/Duration"
+        member_reservation_max_duration_seconds:
+          type: integer
+          minimum: 0
         ui:
           $ref: "#/components/schemas/StatusUI"
         maintenance:
@@ -769,6 +838,9 @@ components:
           type: string
           format: date-time
           description: Manual reservations only. Send it back as `start_at` when updating the reservation.
+        self_reserved:
+          type: boolean
+          description: Manual reservations only. True when placed by the holder from the member portal.
         in_use:
           type: boolean
           description: Auto-Reserve only. True while a request of the holder is running.
@@ -778,7 +850,7 @@ components:
           description: Auto-Reserve only. How long it is held after the holder's last request ends.
     User:
       type: object
-      required: [id, name, role, access, auto_reserve, clients, session_requests, session_tokens]
+      required: [id, name, role, access, auto_reserve, self_reserve, clients, session_requests, session_tokens]
       properties:
         id:
           $ref: "#/components/schemas/ID"
@@ -804,6 +876,9 @@ components:
           $ref: "#/components/schemas/Pause"
         auto_reserve:
           $ref: "#/components/schemas/UserAutoReserve"
+        self_reserve:
+          type: boolean
+          description: Whether this user is allowed to place bounded self-reservations when globally enabled.
         clients:
           type: array
           items:
@@ -1647,7 +1722,7 @@ components:
           type: string
     ConfigUser:
       type: object
-      required: [id, name, role, auto_reserve]
+      required: [id, name, role, auto_reserve, self_reserve]
       properties:
         id:
           type: string
@@ -1657,6 +1732,8 @@ components:
           type: string
           enum: [admin, member]
         auto_reserve:
+          type: boolean
+        self_reserve:
           type: boolean
     ConfigClient:
       type: object

@@ -253,6 +253,7 @@ type UserConfig struct {
 	Name        string `koanf:"name"`
 	Role        Role   `koanf:"role"`
 	AutoReserve bool   `koanf:"auto_reserve"`
+	SelfReserve bool   `koanf:"self_reserve"`
 }
 
 // ClientConfig declares one authenticated caller belonging to a User.

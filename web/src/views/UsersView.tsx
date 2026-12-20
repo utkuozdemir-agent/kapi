@@ -19,6 +19,7 @@ interface UsersViewProps {
   onNavigate: (to: string) => void
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
+  onPreviewUser: (userId: string) => void
 }
 
 const DURATION_OPTIONS = [
@@ -31,6 +32,7 @@ const DURATION_OPTIONS = [
 ]
 
 const COOLDOWN_PRESETS = ['5m', '10m', '15m', '20m', '30m', '1h']
+const SELF_RESERVE_CAP_PRESETS = ['15m', '30m', '1h', '2h', '4h', '8h']
 
 function userBadgeInfo(user: User, maintenance: boolean): { tone: string; label: string } {
   if (maintenance) {
@@ -50,7 +52,7 @@ function userBadgeInfo(user: User, maintenance: boolean): { tone: string; label:
   }
 }
 
-export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: UsersViewProps) {
+export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPreviewUser }: UsersViewProps) {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<'all' | 'paused' | 'auto'>('all')
   const [openMenu, setOpenMenu] = useState<{ userId: string; kind: 'reserve' | 'pause' } | null>(null)
@@ -61,6 +63,14 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
   const [userEvents, setUserEvents] = useState<ActivityEvent[]>([])
 
   const defaultCooldown = status.auto_reserve_cooldown || '10m'
+  const globalSelfReserveSecs = status.member_reservation_max_duration_seconds ?? 0
+  const globalSelfReserveCap = globalSelfReserveSecs > 0 ? (status.member_reservation_max_duration || '') : 'off'
+  const customSelfReserveCap =
+    globalSelfReserveCap &&
+    globalSelfReserveCap !== 'off' &&
+    !SELF_RESERVE_CAP_PRESETS.includes(globalSelfReserveCap)
+      ? globalSelfReserveCap
+      : null
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -192,6 +202,38 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
     }
   }
 
+  const updateGlobalSelfReserveCap = async (value: string) => {
+    setBusyUser('__policy__')
+    try {
+      if (value === 'off') {
+        await apiRequest('PUT', '/policy/self-reservation', { max_duration: '0s' })
+        onNotify('info', 'Self-reservations disabled for all users')
+      } else {
+        await apiRequest('PUT', '/policy/self-reservation', { max_duration: value })
+        onNotify('ok', `Self-reservation cap set to ${value}`)
+      }
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyUser(null)
+    }
+  }
+
+  const toggleUserSelfReserve = async (user: User) => {
+    setBusyUser(user.id)
+    try {
+      const next = !user.self_reserve
+      await apiRequest('PUT', `/users/${encodeURIComponent(user.id)}/self-reserve`, { enabled: next })
+      onNotify(next ? 'ok' : 'info', `Self-reservation ${next ? 'enabled' : 'disabled'} for ${user.name}`)
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyUser(null)
+    }
+  }
+
   const setUserModelAccess = async (user: User, modelId: string, access: ModelAccess) => {
     setBusyUser(user.id)
     try {
@@ -251,16 +293,43 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
             </button>
           </div>
         </div>
+
+        <div class="toolbar-group">
+          <span class="cell-sub" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: 0 }}>
+            <span>Self-reserve cap</span>
+            <InfoTip
+              text="Global maximum duration for portal self-reservations. Set to Off (all) to block self-reservations for every user regardless of per-user toggles."
+              label="About global self-reservation cap"
+            />
+          </span>
+          <select
+            id="global-self-reserve-cap"
+            class="select sm"
+            aria-label="Global self-reservation cap"
+            disabled={busyUser === '__policy__'}
+            value={globalSelfReserveCap || 'off'}
+            onChange={(e) => void updateGlobalSelfReserveCap((e.currentTarget as HTMLSelectElement).value)}
+          >
+            <option value="off">Off (all)</option>
+            {SELF_RESERVE_CAP_PRESETS.map((cap) => (
+              <option key={cap} value={cap}>
+                {cap}
+              </option>
+            ))}
+            {customSelfReserveCap && <option value={customSelfReserveCap}>{customSelfReserveCap}</option>}
+          </select>
+        </div>
       </div>
 
       <section class="panel">
         <div class="table-wrap">
           <table class="data users-table">
             <colgroup>
-              <col style={{ width: '26%' }} />
-              <col style={{ width: '24%' }} />
+              <col style={{ width: '22%' }} />
+              <col style={{ width: '20%' }} />
+              <col style={{ width: '15%' }} />
+              <col style={{ width: '11%' }} />
               <col style={{ width: '16%' }} />
-              <col style={{ width: '18%' }} />
               <col style={{ width: '16%' }} />
             </colgroup>
             <thead>
@@ -284,6 +353,15 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
                     />
                   </span>
                 </th>
+                <th>
+                  <span class="th-label">
+                    Self-Reserve
+                    <InfoTip
+                      text="Allows this user to place bounded self-reservations from the member portal when the global self-reserve cap is enabled."
+                      label="About per-user self-reserve"
+                    />
+                  </span>
+                </th>
                 <th class="right">
                   <span class="th-label" style={{ justifyContent: 'flex-end' }}>
                     Session
@@ -299,7 +377,7 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
             <tbody>
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={5} class="empty-state">
+                  <td colSpan={6} class="empty-state">
                     No matching users.
                   </td>
                 </tr>
@@ -374,6 +452,29 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
                           ))}
                           {customCooldown && <option value={customCooldown}>{customCooldown}</option>}
                         </select>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          class="switch-btn"
+                          role="switch"
+                          aria-checked={u.self_reserve}
+                          aria-label={`Self-Reserve for ${u.name}`}
+                          title={
+                            globalSelfReserveSecs <= 0
+                              ? 'Global self-reserve cap is currently Off. Toggle to pre-configure this user.'
+                              : undefined
+                          }
+                          disabled={busyUser === u.id}
+                          onClick={() => void toggleUserSelfReserve(u)}
+                        >
+                          <span class="switch-track">
+                            <span class="switch-thumb" />
+                          </span>
+                          <span class={globalSelfReserveSecs <= 0 ? 'muted' : undefined}>
+                            {u.self_reserve ? 'On' : 'Off'}
+                          </span>
+                        </button>
                       </td>
                       <td class="right num">
                         <div class="mono">
@@ -573,6 +674,28 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify }: Us
                 {selectedUser.auto_reserve.enabled
                   ? `Enabled (${selectedUser.auto_reserve.cooldown || defaultCooldown})`
                   : 'Disabled'}
+              </dd>
+              <dt>Self-Reserve</dt>
+              <dd>
+                {selectedUser.self_reserve
+                  ? globalSelfReserveSecs > 0
+                    ? `Enabled (up to ${globalSelfReserveCap})`
+                    : 'Enabled (global cap off)'
+                  : 'Disabled'}
+              </dd>
+              <dt>Portal view</dt>
+              <dd>
+                <button
+                  type="button"
+                  class="btn sm"
+                  onClick={() => {
+                    const id = selectedUser.id
+                    setSelectedUserId(null)
+                    onPreviewUser(id)
+                  }}
+                >
+                  View portal as {selectedUser.name}
+                </button>
               </dd>
               <dt>Session usage</dt>
               <dd class="mono num">

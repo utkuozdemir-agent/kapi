@@ -100,7 +100,8 @@ export interface paths {
          * Return server-redacted usage analytics suitable for peer comparisons.
          * @description Omits client names, per-request timestamps, pause states and reasons, other users' denials,
          *     and reference costs. When `user` is supplied and matches a configured user, `self` carries
-         *     that user's own cache hit rate and denial breakdown.
+         *     that user's own cache hit rate and denial breakdown, and aggregate totals, leaderboard,
+         *     models, kinds, and timeseries are scoped to models accessible to that user.
          */
         get: operations["getSharedUsage"];
         put?: never;
@@ -174,6 +175,28 @@ export interface paths {
         patch: operations["updateReservation"];
         trace?: never;
     };
+    "/policy/self-reservation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set or disable the global maximum duration for portal self-reservations.
+         * @description The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
+         *     changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
+         *     every user without canceling an already-active reservation.
+         */
+        put: operations["setSelfReservationPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users/{user}/pause": {
         parameters: {
             query?: never;
@@ -213,6 +236,30 @@ export interface paths {
          *     releases an active Auto-Reserve held by the user.
          */
         put: operations["setUserAutoReserve"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/{user}/self-reserve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Allow or disallow portal self-reservations for one user.
+         * @description The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
+         *     are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
+         *     self-reservations without canceling an already-active reservation.
+         */
+        put: operations["setUserSelfReserve"];
         post?: never;
         delete?: never;
         options?: never;
@@ -360,6 +407,17 @@ export interface components {
             /** @description How long the reservation is held after the user's last request. Defaults to the configured cooldown. */
             cooldown?: components["schemas"]["Duration"];
         };
+        SelfReservationPolicyRequest: {
+            /**
+             * @description Maximum duration for a portal self-reservation (at least 1s, such as "30m" or "2h"),
+             *     or "0s" / "off" to disable self-reservations for every user. Does not cancel an
+             *     already-active reservation.
+             */
+            max_duration: string;
+        };
+        UserSelfReserveRequest: {
+            enabled: boolean;
+        };
         /** @description A model ID as the upstream lists it, such as `org/model`. */
         ModelID: string;
         /** @enum {string} */
@@ -391,6 +449,8 @@ export interface components {
             /** Format: date-time */
             now: string;
             auto_reserve_cooldown?: components["schemas"]["Duration"];
+            member_reservation_max_duration?: components["schemas"]["Duration"];
+            member_reservation_max_duration_seconds?: number;
             ui?: components["schemas"]["StatusUI"];
             maintenance: components["schemas"]["Maintenance"];
             upstream: components["schemas"]["Upstream"];
@@ -454,6 +514,8 @@ export interface components {
              * @description Manual reservations only. Send it back as `start_at` when updating the reservation.
              */
             start_at?: string;
+            /** @description Manual reservations only. True when placed by the holder from the member portal. */
+            self_reserved?: boolean;
             /** @description Auto-Reserve only. True while a request of the holder is running. */
             in_use?: boolean;
             /** @description Auto-Reserve only. How long it is held after the holder's last request ends. */
@@ -479,6 +541,8 @@ export interface components {
             indefinite?: boolean;
             pause?: components["schemas"]["Pause"];
             auto_reserve: components["schemas"]["UserAutoReserve"];
+            /** @description Whether this user is allowed to place bounded self-reservations when globally enabled. */
+            self_reserve: boolean;
             clients: components["schemas"]["Client"][];
             active_models?: string[];
             /** Format: date-time */
@@ -886,6 +950,7 @@ export interface components {
             /** @enum {string} */
             role: "admin" | "member";
             auto_reserve: boolean;
+            self_reserve: boolean;
         };
         ConfigClient: {
             id: string;
@@ -1225,6 +1290,29 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    setSelfReservationPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelfReservationPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting is stored. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+        };
+    };
     pauseUser: {
         parameters: {
             query?: never;
@@ -1285,6 +1373,32 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AutoReserveRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting is stored. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setUserSelfReserve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserSelfReserveRequest"];
             };
         };
         responses: {

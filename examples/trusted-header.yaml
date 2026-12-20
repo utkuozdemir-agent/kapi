@@ -16,11 +16,15 @@ upstream:
   type: omlx
   url: http://127.0.0.1:8000
 
+policy:
+  member_reservation_max_duration: 2h # optional cap for portal self-reservations (0 disables)
+
 users:
   alice:
     name: Alice
     role: admin
     auto_reserve: true # every request of Alice claims the server, from any of her clients
+    self_reserve: true # allow Alice to place bounded self-reservations in the portal
   bob:
     name: Bob
     role: member

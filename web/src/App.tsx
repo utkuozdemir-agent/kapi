@@ -9,7 +9,8 @@ import { StatusStrip } from './components/StatusStrip'
 import { Tabs } from './components/Tabs'
 import { ToastStack, type ToastItem } from './components/Toast'
 import type { MemberStatus } from './portalApi'
-import { useRoute } from './router'
+import { deriveMemberStatus } from './portalPreview'
+import { useRoute, type RoutePath } from './router'
 import { isPortalScope } from './scope'
 import { useNow, usePortalStatusPoller, useStatusPoller } from './state'
 import { ActivityView } from './views/ActivityView'
@@ -22,6 +23,7 @@ import { UsersView } from './views/UsersView'
 type UsageComp = (props: {
   status?: Status
   portalStatus?: MemberStatus
+  previewMode?: boolean
   search: string
   onNavigate: (to: string, replace?: boolean) => void
 }) => preact.JSX.Element
@@ -29,6 +31,7 @@ type UsageComp = (props: {
 function LazyUsageView(props: {
   status?: Status
   portalStatus?: MemberStatus
+  previewMode?: boolean
   search: string
   onNavigate: (to: string, replace?: boolean) => void
 }) {
@@ -126,11 +129,40 @@ function PortalApp() {
   )
 }
 
+function normalizePreviewPath(raw: string): RoutePath {
+  switch (raw) {
+    case '/activity':
+      return '/activity'
+    case '/usage':
+      return '/usage'
+    default:
+      return '/'
+  }
+}
+
 function AdminApp() {
   const { route, navigate } = useRoute(false)
   const { status, error, version, serverOffsetMs, refresh } = useStatusPoller()
   const nowMs = useNow(1000) + serverOffsetMs
   const { toasts, dismissToast, notify } = useToasts()
+  const [previewUserId, setPreviewUserId] = useState<string | null>(null)
+  const [previewRoute, setPreviewRoute] = useState<{ path: RoutePath; search: string }>({
+    path: '/',
+    search: '',
+  })
+
+  const enterPreview = useCallback((userId: string) => {
+    setPreviewUserId(userId)
+    setPreviewRoute({ path: '/', search: '' })
+  }, [])
+
+  const previewNavigate = useCallback((to: string) => {
+    const url = new URL(to, window.location.origin)
+    setPreviewRoute({
+      path: normalizePreviewPath(url.pathname),
+      search: url.search,
+    })
+  }, [])
 
   if (!status) {
     return (
@@ -148,9 +180,96 @@ function AdminApp() {
     )
   }
 
+  const previewStatus = previewUserId ? deriveMemberStatus(status, previewUserId) : null
+  if (previewUserId && previewStatus) {
+    return (
+      <main class="shell" key={`preview:${previewUserId}`}>
+        <div class="preview-bar" role="region" aria-label="Portal preview banner">
+          <div class="toolbar-group">
+            <span class="badge purple">PREVIEW</span>
+            <span class="cell-main">Viewing portal as</span>
+            <select
+              id="preview-switch-user"
+              class="select sm"
+              aria-label="Switch previewed user"
+              value={previewUserId}
+              onChange={(e) => {
+                const next = (e.currentTarget as HTMLSelectElement).value
+                if (next) {
+                  setPreviewUserId(next)
+                  setPreviewRoute((prev) => ({ path: prev.path, search: '' }))
+                }
+              }}
+            >
+              {status.users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                  {u.role === 'admin' ? ' (admin)' : ''}
+                </option>
+              ))}
+            </select>
+            <span class="muted">Read-only preview</span>
+          </div>
+          <button type="button" class="btn sm" onClick={() => setPreviewUserId(null)}>
+            Back to Admin
+          </button>
+        </div>
+
+        <PortalHeader status={previewStatus} onNavigate={previewNavigate} onNotify={notify} />
+        <PortalStatusStrip
+          status={previewStatus}
+          nowMs={nowMs}
+          readOnly
+          onRefresh={refresh}
+          onNotify={notify}
+        />
+        <PortalTabs active={previewRoute.path} onNavigate={previewNavigate} />
+
+        {error && (
+          <div class="holds-strip" role="alert">
+            <div class="hold-chip">
+              <span class="badge fail">OFFLINE</span>
+              <span>Lost contact with kapi: {error}</span>
+            </div>
+          </div>
+        )}
+
+        {previewRoute.path === '/' && (
+          <PortalOverviewView status={previewStatus} nowMs={nowMs} onNavigate={previewNavigate} />
+        )}
+        {previewRoute.path === '/activity' && (
+          <ActivityView
+            portalStatus={previewStatus}
+            previewMode
+            search={previewRoute.search}
+            nowMs={nowMs}
+            onNavigate={previewNavigate}
+          />
+        )}
+        {previewRoute.path === '/usage' && (
+          <LazyUsageView
+            portalStatus={previewStatus}
+            previewMode
+            search={previewRoute.search}
+            onNavigate={previewNavigate}
+          />
+        )}
+
+        <footer class="footer">kapi {status.version}</footer>
+        <ToastStack items={toasts} onDismiss={dismissToast} />
+      </main>
+    )
+  }
+
   return (
     <main class="shell">
-      <Header status={status} onNavigate={navigate} onRefresh={refresh} onNotify={notify} />
+      <Header
+        status={status}
+        onNavigate={navigate}
+        onRefresh={refresh}
+        onNotify={notify}
+        onPreviewUser={enterPreview}
+      />
       <StatusStrip status={status} nowMs={nowMs} onRefresh={refresh} onNotify={notify} />
       <Tabs
         active={route.path}
@@ -187,6 +306,7 @@ function AdminApp() {
           onNavigate={navigate}
           onRefresh={refresh}
           onNotify={notify}
+          onPreviewUser={enterPreview}
         />
       )}
       {route.path === '/models' && (

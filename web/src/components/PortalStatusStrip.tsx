@@ -8,6 +8,7 @@ import { Popover } from './Popover'
 interface PortalStatusStripProps {
   status: MemberStatus
   nowMs: number
+  readOnly?: boolean
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
 }
@@ -21,7 +22,7 @@ const PRESET_DURATIONS: { value: string; label: string; seconds: number }[] = [
   { value: '8h', label: '8h', seconds: 8 * 60 * 60 },
 ]
 
-export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: PortalStatusStripProps) {
+export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, onNotify }: PortalStatusStripProps) {
   const [reserveOpen, setReserveOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -98,6 +99,11 @@ export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: Portal
       ? `${status.concurrency.counted}/${status.concurrency.max} slots`
       : `${status.concurrency.in_flight} active`
 
+  const slotTip =
+    status.concurrency.max > 0
+      ? 'In-flight inference requests against the configured upstream concurrency cap. Embeddings requests are exempt.'
+      : 'Total inference requests currently in flight against the upstream.'
+
   const submitReserve = async (e: Event) => {
     e.preventDefault()
     if (!selectedDuration) {
@@ -144,21 +150,21 @@ export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: Portal
           text="Current shared server availability. Reservations give one user exclusive access until the timer ends or is canceled."
           label="About current status"
         />
-        <div class="status-text">
-          <span>{detail}</span>
-          {subReason && <span class="status-reason">({subReason})</span>}
-        </div>
+        <span class="status-detail">{detail}</span>
+        {subReason && <span class="status-reason">Note: {subReason}</span>}
       </div>
 
-      <div class="status-controls">
-        <span class="slot-meter mono num" title="Active concurrency slots on the shared hardware">
+      <div class="status-right">
+        <span class="slots-pill num" title={`${status.concurrency.in_flight} total in-flight requests`}>
           {slotLabel}
         </span>
+        <InfoTip text={slotTip} label="About concurrency slots" />
         {showCancelButton && (
           <button
             type="button"
             class="btn sm danger"
-            disabled={busy}
+            disabled={busy || readOnly}
+            title={readOnly ? 'Preview mode: use Admin controls to place or cancel reservations.' : undefined}
             onClick={() => void handleCancel()}
           >
             Cancel my reservation
@@ -176,15 +182,20 @@ export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: Portal
         )}
         {showReserveButton && (
           <Popover
-            open={reserveOpen}
+            open={!readOnly && reserveOpen}
             onClose={() => setReserveOpen(false)}
             trigger={
               <button
                 type="button"
                 class="btn sm primary"
-                disabled={busy}
-                aria-expanded={reserveOpen}
-                onClick={() => setReserveOpen((v) => !v)}
+                disabled={busy || readOnly}
+                title={readOnly ? 'Preview mode: use Admin controls to place or cancel reservations.' : undefined}
+                aria-expanded={!readOnly && reserveOpen}
+                onClick={() => {
+                  if (!readOnly) {
+                    setReserveOpen((v) => !v)
+                  }
+                }}
               >
                 Reserve server
               </button>

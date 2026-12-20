@@ -414,6 +414,7 @@ type ConfigUser struct {
 	Id          string         `json:"id"`
 	Name        string         `json:"name"`
 	Role        ConfigUserRole `json:"role"`
+	SelfReserve bool           `json:"self_reserve"`
 }
 
 // ConfigUserRole defines model for ConfigUser.Role.
@@ -556,6 +557,9 @@ type Reservation struct {
 	Kind   ReservationKind `json:"kind"`
 	Reason *string         `json:"reason,omitempty"`
 
+	// SelfReserved Manual reservations only. True when placed by the holder from the member portal.
+	SelfReserved *bool `json:"self_reserved,omitempty"`
+
 	// StartAt Manual reservations only. Send it back as `start_at` when updating the reservation.
 	StartAt *time.Time `json:"start_at,omitempty"`
 
@@ -588,6 +592,14 @@ type ReservationUpdate struct {
 	// StartAt The `start_at` of the reservation this change is meant for. When it does not match the active
 	// reservation, the change is rejected with 409 so it never applies to a newer reservation.
 	StartAt *time.Time `json:"start_at,omitempty"`
+}
+
+// SelfReservationPolicyRequest defines model for SelfReservationPolicyRequest.
+type SelfReservationPolicyRequest struct {
+	// MaxDuration Maximum duration for a portal self-reservation (at least 1s, such as "30m" or "2h"),
+	// or "0s" / "off" to disable self-reservations for every user. Does not cancel an
+	// already-active reservation.
+	MaxDuration string `json:"max_duration"`
 }
 
 // SharedModelUsage defines model for SharedModelUsage.
@@ -681,12 +693,16 @@ type SharedUserEntry struct {
 // Status defines model for Status.
 type Status struct {
 	// AutoReserveCooldown A Go duration string such as `30m` or `2h`, greater than zero.
-	AutoReserveCooldown *Duration       `json:"auto_reserve_cooldown,omitempty"`
-	Concurrency         Concurrency     `json:"concurrency"`
-	Maintenance         Maintenance     `json:"maintenance"`
-	Models              []Model         `json:"models"`
-	Now                 time.Time       `json:"now"`
-	Requests            []ActiveRequest `json:"requests"`
+	AutoReserveCooldown *Duration   `json:"auto_reserve_cooldown,omitempty"`
+	Concurrency         Concurrency `json:"concurrency"`
+	Maintenance         Maintenance `json:"maintenance"`
+
+	// MemberReservationMaxDuration A Go duration string such as `30m` or `2h`, greater than zero.
+	MemberReservationMaxDuration        *Duration       `json:"member_reservation_max_duration,omitempty"`
+	MemberReservationMaxDurationSeconds *int            `json:"member_reservation_max_duration_seconds,omitempty"`
+	Models                              []Model         `json:"models"`
+	Now                                 time.Time       `json:"now"`
+	Requests                            []ActiveRequest `json:"requests"`
 
 	// Reservation The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone.
 	Reservation *Reservation `json:"reservation"`
@@ -802,13 +818,16 @@ type User struct {
 	Id          ID         `json:"id"`
 
 	// Indefinite True when the user is unavailable indefinitely (manual reservation, pause, or maintenance).
-	Indefinite      *bool      `json:"indefinite,omitempty"`
-	LastActive      *time.Time `json:"last_active,omitempty"`
-	Name            string     `json:"name"`
-	Pause           *Pause     `json:"pause,omitempty"`
-	Role            UserRole   `json:"role"`
-	SessionRequests int64      `json:"session_requests"`
-	SessionTokens   int64      `json:"session_tokens"`
+	Indefinite *bool      `json:"indefinite,omitempty"`
+	LastActive *time.Time `json:"last_active,omitempty"`
+	Name       string     `json:"name"`
+	Pause      *Pause     `json:"pause,omitempty"`
+	Role       UserRole   `json:"role"`
+
+	// SelfReserve Whether this user is allowed to place bounded self-reservations when globally enabled.
+	SelfReserve     bool  `json:"self_reserve"`
+	SessionRequests int64 `json:"session_requests"`
+	SessionTokens   int64 `json:"session_tokens"`
 }
 
 // UserAccess The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
@@ -837,6 +856,11 @@ type UserModelAccessRule struct {
 	// Model A model ID as the upstream lists it, such as `org/model`.
 	Model ModelID `json:"model"`
 	User  ID      `json:"user"`
+}
+
+// UserSelfReserveRequest defines model for UserSelfReserveRequest.
+type UserSelfReserveRequest struct {
+	Enabled bool `json:"enabled"`
 }
 
 // UserUsage defines model for UserUsage.
@@ -930,6 +954,9 @@ type SetModelAccessJSONRequestBody = ModelAccessRequest
 // SetUserModelAccessJSONRequestBody defines body for SetUserModelAccess for application/json ContentType.
 type SetUserModelAccessJSONRequestBody = UserModelAccessRequest
 
+// SetSelfReservationPolicyJSONRequestBody defines body for SetSelfReservationPolicy for application/json ContentType.
+type SetSelfReservationPolicyJSONRequestBody = SelfReservationPolicyRequest
+
 // UpdateReservationJSONRequestBody defines body for UpdateReservation for application/json ContentType.
 type UpdateReservationJSONRequestBody = ReservationUpdate
 
@@ -941,6 +968,9 @@ type SetUserAutoReserveJSONRequestBody = AutoReserveRequest
 
 // PauseUserJSONRequestBody defines body for PauseUser for application/json ContentType.
 type PauseUserJSONRequestBody = PauseRequest
+
+// SetUserSelfReserveJSONRequestBody defines body for SetUserSelfReserve for application/json ContentType.
+type SetUserSelfReserveJSONRequestBody = UserSelfReserveRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -974,6 +1004,9 @@ type ServerInterface interface {
 	// GetOpenAPISpec This OpenAPI document.
 	// (GET /openapi.yaml)
 	GetOpenAPISpec(w http.ResponseWriter, r *http.Request)
+	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
+	// (PUT /policy/self-reservation)
+	SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request)
 	// AbortRequests Cancel in-flight requests.
 	// (DELETE /requests)
 	AbortRequests(w http.ResponseWriter, r *http.Request)
@@ -1007,6 +1040,9 @@ type ServerInterface interface {
 	// PauseUser Pause a user's inference.
 	// (PUT /users/{user}/pause)
 	PauseUser(w http.ResponseWriter, r *http.Request, user UserID)
+	// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
+	// (PUT /users/{user}/self-reserve)
+	SetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -1364,6 +1400,20 @@ func (siw *ServerInterfaceWrapper) GetOpenAPISpec(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// SetSelfReservationPolicy operation middleware
+func (siw *ServerInterfaceWrapper) SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetSelfReservationPolicy(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // AbortRequests operation middleware
 func (siw *ServerInterfaceWrapper) AbortRequests(w http.ResponseWriter, r *http.Request) {
 
@@ -1701,6 +1751,32 @@ func (siw *ServerInterfaceWrapper) PauseUser(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// SetUserSelfReserve operation middleware
+func (siw *ServerInterfaceWrapper) SetUserSelfReserve(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user UserID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetUserSelfReserve(w, r, user)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -1833,9 +1909,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/reservation", wrapper.CancelReservation)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/reservation", wrapper.UpdateReservation)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/reservation", wrapper.SetReservation)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/policy/self-reservation", wrapper.SetSelfReservationPolicy)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/pause", wrapper.ResumeUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/pause", wrapper.PauseUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve", wrapper.SetUserAutoReserve)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/self-reserve", wrapper.SetUserSelfReserve)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/models", wrapper.PruneModel)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models", wrapper.SetModelAccess)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models/access", wrapper.SetUserModelAccess)
@@ -2211,6 +2289,36 @@ func (response GetOpenAPISpec200ApplicationyamlResponse) VisitGetOpenAPISpecResp
 		defer closer.Close()
 	}
 	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type SetSelfReservationPolicyRequestObject struct {
+	Body *SetSelfReservationPolicyJSONRequestBody
+}
+
+type SetSelfReservationPolicyResponseObject interface {
+	VisitSetSelfReservationPolicyResponse(w http.ResponseWriter) error
+}
+
+type SetSelfReservationPolicy204Response struct {
+}
+
+func (response SetSelfReservationPolicy204Response) VisitSetSelfReservationPolicyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type SetSelfReservationPolicy400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetSelfReservationPolicy400JSONResponse) VisitSetSelfReservationPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
 	return err
 }
 
@@ -2652,6 +2760,51 @@ func (response PauseUser404JSONResponse) VisitPauseUserResponse(w http.ResponseW
 	return err
 }
 
+type SetUserSelfReserveRequestObject struct {
+	User UserID `json:"user"`
+	Body *SetUserSelfReserveJSONRequestBody
+}
+
+type SetUserSelfReserveResponseObject interface {
+	VisitSetUserSelfReserveResponse(w http.ResponseWriter) error
+}
+
+type SetUserSelfReserve204Response struct {
+}
+
+func (response SetUserSelfReserve204Response) VisitSetUserSelfReserveResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type SetUserSelfReserve400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetUserSelfReserve400JSONResponse) VisitSetUserSelfReserveResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetUserSelfReserve404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetUserSelfReserve404JSONResponse) VisitSetUserSelfReserveResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
@@ -2684,6 +2837,9 @@ type StrictServerInterface interface {
 	// GetOpenAPISpec This OpenAPI document.
 	// (GET /openapi.yaml)
 	GetOpenAPISpec(ctx context.Context, request GetOpenAPISpecRequestObject) (GetOpenAPISpecResponseObject, error)
+	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
+	// (PUT /policy/self-reservation)
+	SetSelfReservationPolicy(ctx context.Context, request SetSelfReservationPolicyRequestObject) (SetSelfReservationPolicyResponseObject, error)
 	// AbortRequests Cancel in-flight requests.
 	// (DELETE /requests)
 	AbortRequests(ctx context.Context, request AbortRequestsRequestObject) (AbortRequestsResponseObject, error)
@@ -2717,6 +2873,9 @@ type StrictServerInterface interface {
 	// PauseUser Pause a user's inference.
 	// (PUT /users/{user}/pause)
 	PauseUser(ctx context.Context, request PauseUserRequestObject) (PauseUserResponseObject, error)
+	// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
+	// (PUT /users/{user}/self-reserve)
+	SetUserSelfReserve(ctx context.Context, request SetUserSelfReserveRequestObject) (SetUserSelfReserveResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -3031,6 +3190,37 @@ func (sh *strictHandler) GetOpenAPISpec(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+// SetSelfReservationPolicy operation middleware
+func (sh *strictHandler) SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request) {
+	var request SetSelfReservationPolicyRequestObject
+
+	var body SetSelfReservationPolicyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetSelfReservationPolicy(ctx, request.(SetSelfReservationPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetSelfReservationPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetSelfReservationPolicyResponseObject); ok {
+		if err := validResponse.VisitSetSelfReservationPolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // AbortRequests operation middleware
 func (sh *strictHandler) AbortRequests(w http.ResponseWriter, r *http.Request) {
 	var request AbortRequestsRequestObject
@@ -3333,6 +3523,39 @@ func (sh *strictHandler) PauseUser(w http.ResponseWriter, r *http.Request, user 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PauseUserResponseObject); ok {
 		if err := validResponse.VisitPauseUserResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetUserSelfReserve operation middleware
+func (sh *strictHandler) SetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request SetUserSelfReserveRequestObject
+
+	request.User = user
+
+	var body SetUserSelfReserveJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetUserSelfReserve(ctx, request.(SetUserSelfReserveRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetUserSelfReserve")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetUserSelfReserveResponseObject); ok {
+		if err := validResponse.VisitSetUserSelfReserveResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

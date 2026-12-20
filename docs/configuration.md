@@ -107,7 +107,7 @@ Optional map of additional upstreams sharing the same hardware, reservations, pa
 | `drain_retry_timeout` | `60s` | Longest wait for other users' requests to finish before the retry described under `upstream.retry_on_status`. |
 | `member_auto_reserve_max_duration` | `1h` | Longest a `member` can hold the server through Auto-Reserve in one stretch, `0` for no limit. Admins are exempt. |
 | `member_auto_reserve_reacquire_cooldown` | `15m` | After a `member`'s Auto-Reserve hits `member_auto_reserve_max_duration`, how long before that member can start a new one, `0` for no wait. |
-| `member_reservation_max_duration` | `0` | Longest immediate self-reservation a portal caller can create on `--trusted-proxy-listen`. `0` disables self-reservations. |
+| `member_reservation_max_duration` | `0` | Longest immediate self-reservation a portal caller can create on `--trusted-proxy-listen`. `0` disables self-reservations. The control UI and Control API can override it at runtime. |
 | `activity_buffer_size` | `1000` | Maximum recent requests kept when `storage.path` is empty (in-memory mode), up to `10000`. `0` means the default. Disk-backed deployments use `storage.retention` instead. |
 
 ## `users`
@@ -119,6 +119,7 @@ A map from user ID to user. IDs are lowercase letters and digits, with single un
 | `name` | required | Display name, unique across users. |
 | `role` | required | `admin` or `member`. Admins can use every model and are exempt from the member Auto-Reserve limits. Members see only the models enabled for them. |
 | `auto_reserve` | `false` | Turns Auto-Reserve on for this user: while their requests run, and for `policy.auto_reserve_cooldown` after, other users are refused. The control UI and Control API can switch it at runtime. |
+| `self_reserve` | `false` | Allows this user to place bounded immediate self-reservations from the member portal when `policy.member_reservation_max_duration` is greater than `0`. The control UI and Control API can switch it at runtime. |
 
 ## `clients`
 
@@ -168,4 +169,4 @@ models:
 
 ## State file
 
-The state file holds what changes at runtime: the manual Reservation, maintenance mode, user Pauses, per-model member toggles, per-user per-model access overrides (`user_model_access`), and Auto-Reserve overrides. `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.
+The state file holds what changes at runtime: the manual Reservation, maintenance mode, user Pauses, per-model member toggles, per-user per-model access overrides (`user_model_access`), Auto-Reserve overrides, and self-reservation cap (`member_reservation_max_duration`) and per-user self-reserve overrides (`user_self_reserve_enabled`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.

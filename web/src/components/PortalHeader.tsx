@@ -92,7 +92,7 @@ export function PortalHeader({ status, onNavigate, onNotify }: PortalHeaderProps
       </div>
 
       <div class="header-actions">
-        <span class="pill" title={`Client: ${status.me.client}`}>
+        <span class="pill" title={status.me.client ? `Client: ${status.me.client}` : undefined}>
           You · {status.me.name}
         </span>
       </div>
