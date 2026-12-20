@@ -82,6 +82,7 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
       context_window: m.context_window,
       max_output_tokens: m.max_output_tokens,
       capabilities: m.capabilities,
+      runtime: m.runtime ? { state: m.runtime.state } : undefined,
     })
     if (m.upstream) {
       countsByUpstream.set(m.upstream, (countsByUpstream.get(m.upstream) ?? 0) + 1)

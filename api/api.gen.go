@@ -104,6 +104,27 @@ func (e ModelKind) Valid() bool {
 	}
 }
 
+// Defines values for ModelLoadState.
+const (
+	Loaded   ModelLoadState = "loaded"
+	Loading  ModelLoadState = "loading"
+	Unloaded ModelLoadState = "unloaded"
+)
+
+// Valid indicates whether the value is a known member of the ModelLoadState enum.
+func (e ModelLoadState) Valid() bool {
+	switch e {
+	case Loaded:
+		return true
+	case Loading:
+		return true
+	case Unloaded:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReservationKind.
 const (
 	Auto   ReservationKind = "auto"
@@ -469,6 +490,7 @@ type Model struct {
 	LastUsed        *time.Time         `json:"last_used,omitempty"`
 	MaxOutputTokens *int               `json:"max_output_tokens,omitempty"`
 	MemberEnabled   bool               `json:"member_enabled"`
+	Runtime         *ModelRuntime      `json:"runtime,omitempty"`
 	Scores          *ModelScores       `json:"scores,omitempty"`
 	Tags            *[]string          `json:"tags,omitempty"`
 	Upstream        *string            `json:"upstream,omitempty"`
@@ -503,6 +525,15 @@ type ModelID = string
 
 // ModelKind defines model for ModelKind.
 type ModelKind string
+
+// ModelLoadState defines model for ModelLoadState.
+type ModelLoadState string
+
+// ModelRuntime defines model for ModelRuntime.
+type ModelRuntime struct {
+	MemoryBytes *int64         `json:"memory_bytes,omitempty"`
+	State       ModelLoadState `json:"state"`
+}
 
 // ModelScores defines model for ModelScores.
 type ModelScores struct {
@@ -745,8 +776,18 @@ type Upstream struct {
 	Id         *string    `json:"id,omitempty"`
 	ModelCount *int       `json:"model_count,omitempty"`
 	Name       *string    `json:"name,omitempty"`
-	Type       *string    `json:"type,omitempty"`
-	Url        *string    `json:"url,omitempty"`
+
+	// Runtime Optional read-only runtime telemetry reported by a backend-specific adapter.
+	Runtime *UpstreamRuntime `json:"runtime,omitempty"`
+	Type    *string          `json:"type,omitempty"`
+	Url     *string          `json:"url,omitempty"`
+}
+
+// UpstreamRuntime Optional read-only runtime telemetry reported by a backend-specific adapter.
+type UpstreamRuntime struct {
+	Error            *string `json:"error,omitempty"`
+	MemoryLimitBytes *int64  `json:"memory_limit_bytes,omitempty"`
+	MemoryUsedBytes  *int64  `json:"memory_used_bytes,omitempty"`
 }
 
 // UsageGroupBy defines model for UsageGroupBy.

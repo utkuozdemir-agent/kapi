@@ -127,6 +127,27 @@ func (e ModelKind) Valid() bool {
 	}
 }
 
+// Defines values for ModelLoadState.
+const (
+	Loaded   ModelLoadState = "loaded"
+	Loading  ModelLoadState = "loading"
+	Unloaded ModelLoadState = "unloaded"
+)
+
+// Valid indicates whether the value is a known member of the ModelLoadState enum.
+func (e ModelLoadState) Valid() bool {
+	switch e {
+	case Loaded:
+		return true
+	case Loading:
+		return true
+	case Unloaded:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PortalUsageGroupBy.
 const (
 	PortalUsageGroupByClient PortalUsageGroupBy = "client"
@@ -360,15 +381,21 @@ type MemberCallerRole string
 
 // MemberModel defines model for MemberModel.
 type MemberModel struct {
-	Capabilities    *ModelCapabilities `json:"capabilities,omitempty"`
-	ContextWindow   *int               `json:"context_window,omitempty"`
-	Id              string             `json:"id"`
-	Kind            *ModelKind         `json:"kind,omitempty"`
-	MaxOutputTokens *int               `json:"max_output_tokens,omitempty"`
-	Scores          *ModelScores       `json:"scores,omitempty"`
-	Tags            *[]string          `json:"tags,omitempty"`
-	Upstream        *string            `json:"upstream,omitempty"`
-	Url             *string            `json:"url,omitempty"`
+	Capabilities    *ModelCapabilities  `json:"capabilities,omitempty"`
+	ContextWindow   *int                `json:"context_window,omitempty"`
+	Id              string              `json:"id"`
+	Kind            *ModelKind          `json:"kind,omitempty"`
+	MaxOutputTokens *int                `json:"max_output_tokens,omitempty"`
+	Runtime         *MemberModelRuntime `json:"runtime,omitempty"`
+	Scores          *ModelScores        `json:"scores,omitempty"`
+	Tags            *[]string           `json:"tags,omitempty"`
+	Upstream        *string             `json:"upstream,omitempty"`
+	Url             *string             `json:"url,omitempty"`
+}
+
+// MemberModelRuntime defines model for MemberModelRuntime.
+type MemberModelRuntime struct {
+	State ModelLoadState `json:"state"`
 }
 
 // MemberReservation defines model for MemberReservation.
@@ -426,6 +453,9 @@ type ModelCapabilities struct {
 
 // ModelKind defines model for ModelKind.
 type ModelKind string
+
+// ModelLoadState defines model for ModelLoadState.
+type ModelLoadState string
 
 // ModelScores defines model for ModelScores.
 type ModelScores struct {

@@ -13,7 +13,7 @@ An authenticated caller entry belonging to a **User**, representing a specific t
 _Avoid_: virtual key, token, account
 
 **Upstream**:
-An OpenAI-compatible AI inference server sitting behind `kapi`. One or more **Upstreams** may share the same hardware, reservations, pauses, and concurrency cap, routed by discovered **Model** ID.
+An OpenAI-compatible AI inference server sitting behind `kapi`. One or more **Upstreams** may share the same hardware, reservations, pauses, and concurrency cap, routed by discovered **Model** ID. Supported local types (`omlx`, `ollama`, `lmstudio`, `llamacpp`) also report optional read-only model residency and memory telemetry.
 _Avoid_: backend, provider, host
 
 **Model**:

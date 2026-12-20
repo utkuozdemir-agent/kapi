@@ -513,6 +513,22 @@ export interface components {
             checked_at?: string;
             error?: string;
             model_count?: number;
+            runtime?: components["schemas"]["UpstreamRuntime"];
+        };
+        /** @description Optional read-only runtime telemetry reported by a backend-specific adapter. */
+        UpstreamRuntime: {
+            /** Format: int64 */
+            memory_used_bytes?: number;
+            /** Format: int64 */
+            memory_limit_bytes?: number;
+            error?: string;
+        };
+        /** @enum {string} */
+        ModelLoadState: "loaded" | "loading" | "unloaded";
+        ModelRuntime: {
+            state: components["schemas"]["ModelLoadState"];
+            /** Format: int64 */
+            memory_bytes?: number;
         };
         Concurrency: {
             /** @description All in-flight requests. */
@@ -642,6 +658,7 @@ export interface components {
             context_window?: number;
             max_output_tokens?: number;
             capabilities?: components["schemas"]["ModelCapabilities"];
+            runtime?: components["schemas"]["ModelRuntime"];
         };
         ModelCapabilities: {
             tools?: boolean;

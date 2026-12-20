@@ -2,17 +2,16 @@ package demo
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"math/rand/v2"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/fakebackend"
 	"github.com/utkuozdemir/kapi/internal/metrics"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
@@ -123,10 +122,12 @@ var denialReasons = []struct {
 	{reason: "paused", weight: 0.06},
 }
 
+const gib = int64(1024 * 1024 * 1024)
+
 // MockUpstreams hosts local in-process mock OpenAI-compatible servers for --demo mode.
 type MockUpstreams struct {
-	Primary *httptest.Server
-	Images  *httptest.Server
+	Primary *fakebackend.Server
+	Images  *fakebackend.Server
 }
 
 // Close shuts down the mock upstream HTTP servers.
@@ -144,70 +145,56 @@ func (m *MockUpstreams) Close() {
 
 // StartMockUpstreams launches in-process mock upstream servers advertising all demo models.
 func StartMockUpstreams() *MockUpstreams {
-	primary := newMockServer("default")
-	images := newMockServer("images")
+	primaryModels := make([]fakebackend.Model, 0, len(demoModels))
+	imageModels := make([]fakebackend.Model, 0, 1)
+	for _, m := range demoModels {
+		var maxLen int
+		switch m.id {
+		case "qwen-coder-32b":
+			maxLen = 262144
+		case "llama-70b-instruct", "gemma-27b-fast":
+			maxLen = 131072
+		case "embed-large-v3":
+			maxLen = 32768
+		}
+		entry := fakebackend.Model{
+			ID:          m.id,
+			ModelType:   m.modelType,
+			MaxModelLen: maxLen,
+			LoadState:   "unloaded",
+		}
+		switch m.id {
+		case "qwen-coder-32b":
+			entry.LoadState = "loaded"
+			entry.MemoryBytes = 384 * gib / 10
+		case "llama-70b-instruct":
+			entry.LoadState = "loaded"
+			entry.MemoryBytes = 426 * gib / 10
+		case "gemma-27b-fast":
+			entry.LoadState = "loading"
+		}
+		if m.upstream == "images" {
+			imageModels = append(imageModels, entry)
+		} else {
+			primaryModels = append(primaryModels, entry)
+		}
+	}
+
+	primary := fakebackend.New(fakebackend.Config{
+		Type:             "omlx",
+		MemoryUsedBytes:  81 * gib,
+		MemoryLimitBytes: 112 * gib,
+		Models:           primaryModels,
+	})
+	images := fakebackend.New(fakebackend.Config{
+		Type:   "generic",
+		Models: imageModels,
+	})
+
 	return &MockUpstreams{
 		Primary: primary,
 		Images:  images,
 	}
-}
-
-func newMockServer(upstreamID string) *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
-		type modelEntry struct {
-			ID          string `json:"id"`
-			Object      string `json:"object"`
-			ModelType   string `json:"model_type"`
-			MaxModelLen int    `json:"max_model_len,omitempty"`
-		}
-		var data []modelEntry
-		for _, m := range demoModels {
-			if m.upstream == upstreamID {
-				var maxLen int
-				switch m.id {
-				case "qwen-coder-32b":
-					maxLen = 262144
-				case "llama-70b-instruct", "gemma-27b-fast":
-					maxLen = 131072
-				case "embed-large-v3":
-					maxLen = 32768
-				}
-				data = append(data, modelEntry{
-					ID:          m.id,
-					Object:      "model",
-					ModelType:   m.modelType,
-					MaxModelLen: maxLen,
-				})
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"object":"list","data":[`))
-		for i, m := range data {
-			if i > 0 {
-				_, _ = w.Write([]byte(","))
-			}
-			_ = json.NewEncoder(w).Encode(m) //nolint:errchkjson // concrete struct always marshals
-		}
-		_, _ = w.Write([]byte(`]}`))
-	})
-	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(
-			`{"id":"chatcmpl-demo","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Demo response from kapi."}}],"usage":{"prompt_tokens":120,"completion_tokens":24,"total_tokens":144}}`,
-		))
-	})
-	mux.HandleFunc("POST /v1/embeddings", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(
-			`{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3]}],"usage":{"prompt_tokens":42,"total_tokens":42}}`,
-		))
-	})
-	mux.HandleFunc("POST /v1/images/generations", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"created":1,"data":[{"revised_prompt":"demo image"}]}`))
-	})
-	return httptest.NewServer(mux)
 }
 
 // BuildConfig creates a self-contained in-memory config wired to the provided mock upstreams.
@@ -372,38 +359,32 @@ func Seed(store *activity.Store, engine *policy.Engine, now time.Time) {
 	store.Flush()
 }
 
-// StartTrafficLoop emits one synthetic request every few seconds so Live Activity, Usage, and budgets stay dynamic.
-func StartTrafficLoop(ctx context.Context, store *activity.Store, engine *policy.Engine, col *metrics.Collector) {
+// StartTrafficLoop emits one synthetic request every few seconds so Live Activity, Usage, budgets,
+// and fake backend model residency stay dynamic.
+func StartTrafficLoop(
+	ctx context.Context,
+	store *activity.Store,
+	engine *policy.Engine,
+	col *metrics.Collector,
+	primary *fakebackend.Server,
+) {
 	go func() {
 		rng := rand.New(rand.NewPCG(demoSeed, uint64(time.Now().UnixNano()))) //nolint:gosec // demo PRNG seed
 		ticker := time.NewTicker(liveInterval)
 		defer ticker.Stop()
 
+		ticks := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				rec := synthesizeEvent(rng, now.UTC())
-				if engine != nil && !rec.Denied {
-					st := engine.StatusForUser(rec.UserID, rec.ClientID)
-					for _, b := range st.Budgets {
-						if b.Exhausted {
-							rec.Status = http.StatusTooManyRequests
-							rec.Denied = true
-							rec.Reason = "budget_exceeded"
-							rec.Duration = 0
-							rec.TTFT = 0
-							rec.DecodeSeconds = 0
-							rec.HasUsage = false
-							rec.InputTokens = 0
-							rec.CacheReadTokens = 0
-							rec.OutputTokens = 0
-
-							break
-						}
-					}
+				ticks++
+				if primary != nil && ticks == 3 {
+					primary.SetModelState("gemma-27b-fast", "loaded", 17*gib)
+					primary.SetMemory(98*gib, 112*gib)
 				}
+				rec := applyDemoBudgetDenial(engine, synthesizeEvent(rng, now.UTC()))
 				rec = store.Record(rec)
 				if engine != nil && !rec.Denied && rec.Duration > 0 {
 					engine.RecordBudgetUsage(rec.UserID, rec.At, rec.Duration)
@@ -414,6 +395,32 @@ func StartTrafficLoop(ctx context.Context, store *activity.Store, engine *policy
 			}
 		}
 	}()
+}
+
+func applyDemoBudgetDenial(engine *policy.Engine, rec activity.Record) activity.Record {
+	if engine == nil || rec.Denied {
+		return rec
+	}
+	st := engine.StatusForUser(rec.UserID, rec.ClientID)
+	for _, b := range st.Budgets {
+		if !b.Exhausted {
+			continue
+		}
+		rec.Status = http.StatusTooManyRequests
+		rec.Denied = true
+		rec.Reason = "budget_exceeded"
+		rec.Duration = 0
+		rec.TTFT = 0
+		rec.DecodeSeconds = 0
+		rec.HasUsage = false
+		rec.InputTokens = 0
+		rec.CacheReadTokens = 0
+		rec.OutputTokens = 0
+
+		break
+	}
+
+	return rec
 }
 
 func sampleDiurnalTime(rng *rand.Rand, start, end time.Time) time.Time {

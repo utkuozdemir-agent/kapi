@@ -353,6 +353,18 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	t.Parallel()
 
 	f := newPortalFixture(t, 2*time.Hour)
+	// Attach runtime telemetry including an admin-only loaded model and aggregate memory.
+	// Neither aggregate memory nor the hidden model should leak in Bob's /me/status response.
+	portalUsed := int64(81 << 30)
+	portalLimit := int64(112 << 30)
+	f.eng.RecordUpstreamRuntime("default", policy.UpstreamRuntime{
+		MemoryUsedBytes:  &portalUsed,
+		MemoryLimitBytes: &portalLimit,
+		Models: map[string]policy.ModelRuntime{
+			portalMemberModelID:    {State: policy.ModelStateLoaded},
+			portalAdminOnlyModelID: {State: policy.ModelStateLoaded},
+		},
+	})
 	// Put an active request in flight for Alice before pausing her so Bob sees her name in active_users
 	// without seeing her request details or her pause reason canary.
 	dec, lease := f.eng.Admit("alice", portalAliceClientCanary, portalAdminOnlyModelID, func() {})
@@ -385,6 +397,11 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	require.Equal(t, []string{"Alice"}, st.ActiveUsers)
 	require.Len(t, st.Models, 1)
 	require.Equal(t, portalMemberModelID, st.Models[0].Id)
+	require.NotNil(t, st.Models[0].Runtime)
+	require.Equal(t, portalapi.Loaded, st.Models[0].Runtime.State)
+	require.NotContains(t, body, "memory_used_bytes")
+	require.NotContains(t, body, "memory_limit_bytes")
+	require.NotContains(t, body, "memory_bytes")
 	require.NotNil(t, st.Upstream.ModelCount)
 	require.Equal(t, 1, *st.Upstream.ModelCount)
 	require.NotNil(t, st.SelfReservation.MaxDurationSeconds)

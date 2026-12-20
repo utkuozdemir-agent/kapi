@@ -266,6 +266,7 @@ type DiscoveredModel struct {
 	Kind          string
 	Upstream      string
 	ContextWindow int
+	LoadState     ModelLoadState
 }
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
@@ -303,6 +304,8 @@ type Snapshot struct {
 	MaxConcurrentRequests        int
 	Upstream                     UpstreamHealth
 	Upstreams                    []NamedUpstreamHealth
+	UpstreamRuntime              map[string]UpstreamRuntime
+	ModelRuntime                 map[string]ModelRuntime
 }
 
 // Engine enforces all kapi access policies, persists runtime state, and tracks in-flight requests.
@@ -330,6 +333,7 @@ type Engine struct {
 	modelLastUsed   map[string]time.Time
 	upstream        UpstreamHealth
 	upstreamHealth  map[string]NamedUpstreamHealth
+	upstreamRuntime map[string]UpstreamRuntime
 	budgetDefs      []budgetDef
 	budgetBuckets   map[string][]budgetBucket
 }
@@ -356,6 +360,7 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		modelContextWindows:     make(map[string]int),
 		modelUpstreams:          make(map[string]string),
 		upstreamHealth:          make(map[string]NamedUpstreamHealth),
+		upstreamRuntime:         make(map[string]UpstreamRuntime),
 		budgetDefs:              buildBudgetDefs(cfg),
 		budgetBuckets:           make(map[string][]budgetBucket),
 		state: PersistedState{
@@ -2184,6 +2189,7 @@ func (e *Engine) Snapshot() Snapshot {
 	e.populateReservationLocked(&snap, now)
 	e.populateUsersLocked(&snap, activeByUser, now)
 	e.populateUpstreamsLocked(&snap)
+	e.populateRuntimeLocked(&snap)
 
 	return snap
 }

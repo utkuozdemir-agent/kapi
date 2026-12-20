@@ -497,6 +497,17 @@ components:
           minimum: 1
         capabilities:
           $ref: "#/components/schemas/ModelCapabilities"
+        runtime:
+          $ref: "#/components/schemas/MemberModelRuntime"
+    ModelLoadState:
+      type: string
+      enum: [loaded, loading, unloaded]
+    MemberModelRuntime:
+      type: object
+      required: [state]
+      properties:
+        state:
+          $ref: "#/components/schemas/ModelLoadState"
     ModelCapabilities:
       type: object
       properties:

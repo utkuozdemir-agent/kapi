@@ -213,8 +213,9 @@ func run() error {
 		logger.Info("discovered upstream models", "count", len(ids))
 	}
 	initCancel()
+	proxySrv.StartRuntimePolling(ctx)
 	if demoMode {
-		demo.StartTrafficLoop(ctx, actStore, engine, col)
+		demo.StartTrafficLoop(ctx, actStore, engine, col, mocks.Primary)
 	} else {
 		startModelRefreshLoop(ctx, proxySrv, logger)
 	}

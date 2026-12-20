@@ -592,6 +592,9 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 				0,
 				res.err.Error(),
 			)
+			if res.target.upType == "llamacpp" {
+				s.engine.ClearUpstreamRuntime(res.target.id)
+			}
 			// Preserve last-known models for failed upstreams so traffic never misroutes.
 			modelsForTarget = s.lastModels[res.target.id]
 		} else {
@@ -607,6 +610,9 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 			)
 			modelsForTarget = res.models
 			s.lastModels[res.target.id] = res.models
+			if res.target.upType == "llamacpp" {
+				recordLlamaCPPRuntime(s.engine, res.target.id, res.models)
+			}
 		}
 
 		for _, dm := range modelsForTarget {
@@ -668,11 +674,12 @@ func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]policy.DiscoveredModel, error) {
 	var list struct {
 		Data []struct {
-			ID            string `json:"id"`
-			ModelType     string `json:"model_type"`
-			Type          string `json:"type"`
-			ContextWindow int    `json:"context_window"`
-			MaxModelLen   int    `json:"max_model_len"`
+			ID            string          `json:"id"`
+			ModelType     string          `json:"model_type"`
+			Type          string          `json:"type"`
+			ContextWindow int             `json:"context_window"`
+			MaxModelLen   int             `json:"max_model_len"`
+			Status        json.RawMessage `json:"status"`
 		} `json:"data"`
 	}
 
@@ -707,10 +714,51 @@ func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]polic
 			Kind:          kind,
 			Upstream:      upstreamID,
 			ContextWindow: ctxWindow,
+			LoadState:     parseLlamaCPPStatus(item.Status),
 		})
 	}
 
 	return out, nil
+}
+
+func parseLlamaCPPStatus(raw json.RawMessage) policy.ModelLoadState {
+	if len(raw) == 0 {
+		return ""
+	}
+
+	var status struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return ""
+	}
+
+	switch strings.ToLower(strings.TrimSpace(status.Value)) {
+	case "loaded":
+		return policy.ModelStateLoaded
+	case "loading":
+		return policy.ModelStateLoading
+	case "unloaded":
+		return policy.ModelStateUnloaded
+	default:
+		return ""
+	}
+}
+
+func recordLlamaCPPRuntime(engine *policy.Engine, upstreamID string, models []policy.DiscoveredModel) {
+	states := make(map[string]policy.ModelRuntime)
+	for _, m := range models {
+		if m.LoadState != "" {
+			states[m.ID] = policy.ModelRuntime{State: m.LoadState}
+		}
+	}
+	if len(states) == 0 {
+		engine.ClearUpstreamRuntime(upstreamID)
+
+		return
+	}
+
+	engine.RecordUpstreamRuntime(upstreamID, policy.UpstreamRuntime{Models: states})
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientEntry) {

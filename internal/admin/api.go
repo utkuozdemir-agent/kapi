@@ -762,6 +762,7 @@ func (s *Server) buildStatus() api.Status {
 		selfResDur = optional(formatDurationLabel(snap.MemberReservationMaxDuration))
 	}
 
+	topID := defaultUpstreamID(s.meta.UpstreamURL, snap.Upstreams)
 	st := api.Status{
 		Version:                             ver,
 		Now:                                 snap.Now,
@@ -773,7 +774,7 @@ func (s *Server) buildStatus() api.Status {
 			Reason:  optional(snap.MaintenanceReason),
 		},
 		Upstream: api.Upstream{
-			Id:         optional(defaultUpstreamID(s.meta.UpstreamURL, snap.Upstreams)),
+			Id:         optional(topID),
 			Name:       optional(s.meta.UpstreamName),
 			Type:       optional(s.meta.UpstreamType),
 			Url:        optional(s.meta.UpstreamURL),
@@ -781,6 +782,7 @@ func (s *Server) buildStatus() api.Status {
 			CheckedAt:  optional(snap.Upstream.LastCheck),
 			Error:      optional(snap.Upstream.LastError),
 			ModelCount: modelCount(snap.Upstream),
+			Runtime:    apiUpstreamRuntime(snap.UpstreamRuntime, topID),
 		},
 		Concurrency: api.Concurrency{
 			InFlight: snap.TotalActiveInFlight,
@@ -826,6 +828,7 @@ func (s *Server) buildStatus() api.Status {
 				CheckedAt:  optional(u.LastCheck),
 				Error:      optional(u.LastError),
 				ModelCount: modelCount(u.UpstreamHealth),
+				Runtime:    apiUpstreamRuntime(snap.UpstreamRuntime, u.ID),
 			})
 		}
 		st.Upstreams = &ups
@@ -847,6 +850,7 @@ func (s *Server) buildStatus() api.Status {
 			MemberEnabled: snap.ModelMemberEnabled[m],
 			LastUsed:      optional(snap.ModelLastUsed[m]),
 			Url:           optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
+			Runtime:       apiModelRuntime(snap.ModelRuntime, m),
 		}
 
 		tags := make([]string, 0, len(mc.Tags))
@@ -951,6 +955,34 @@ func apiReservation(snap policy.Snapshot) *api.Reservation {
 	}
 
 	return nil
+}
+
+func apiUpstreamRuntime(m map[string]policy.UpstreamRuntime, upstreamID string) *api.UpstreamRuntime {
+	rt, ok := m[upstreamID]
+	if !ok {
+		return nil
+	}
+	if rt.Error == "" && rt.MemoryUsedBytes == nil && rt.MemoryLimitBytes == nil {
+		return nil
+	}
+
+	return &api.UpstreamRuntime{
+		MemoryUsedBytes:  rt.MemoryUsedBytes,
+		MemoryLimitBytes: rt.MemoryLimitBytes,
+		Error:            optional(rt.Error),
+	}
+}
+
+func apiModelRuntime(m map[string]policy.ModelRuntime, modelID string) *api.ModelRuntime {
+	mr, ok := m[modelID]
+	if !ok || mr.State == "" {
+		return nil
+	}
+
+	return &api.ModelRuntime{
+		State:       api.ModelLoadState(mr.State),
+		MemoryBytes: mr.MemoryBytes,
+	}
 }
 
 // modelCount is absent until the first health check, so a checked upstream serving no models reports 0.

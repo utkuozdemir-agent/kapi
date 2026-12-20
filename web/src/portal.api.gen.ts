@@ -218,6 +218,12 @@ export interface components {
             context_window?: number;
             max_output_tokens?: number;
             capabilities?: components["schemas"]["ModelCapabilities"];
+            runtime?: components["schemas"]["MemberModelRuntime"];
+        };
+        /** @enum {string} */
+        ModelLoadState: "loaded" | "loading" | "unloaded";
+        MemberModelRuntime: {
+            state: components["schemas"]["ModelLoadState"];
         };
         ModelCapabilities: {
             tools?: boolean;

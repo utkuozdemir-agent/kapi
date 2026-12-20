@@ -643,6 +643,11 @@ func (s *Server) buildMemberModels(snap policy.Snapshot, allowedModels map[strin
 				Vision:    mc.Capabilities.Vision,
 			}
 		}
+		if mr, ok := snap.ModelRuntime[m]; ok && mr.State != "" {
+			pm.Runtime = &portalapi.MemberModelRuntime{
+				State: portalapi.ModelLoadState(mr.State),
+			}
+		}
 
 		models = append(models, pm)
 	}

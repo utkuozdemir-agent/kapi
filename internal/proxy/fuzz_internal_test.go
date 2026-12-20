@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
 func FuzzParseDiscoveredModels(f *testing.F) {
@@ -14,6 +15,7 @@ func FuzzParseDiscoveredModels(f *testing.F) {
 	f.Add([]byte(`{"data":[{"id":"m3","context_window":-1,"max_model_len":-5}]}`), "llm", "")
 	f.Add([]byte(`{"data":[{"id":"s1","model_type":"audio_stt"},{"id":"d1","type":"decision"}]}`), "llm", "chat")
 	f.Add([]byte(`{"data":[{"id":"i1"}]}`), "images", "image")
+	f.Add([]byte(`{"data":[{"id":"r1","status":{"value":"loaded"}},{"id":"r2","status":"ready"}]}`), "llama", "")
 	f.Add([]byte(`{invalid`), "llm", "")
 	f.Add([]byte(`null`), "llm", "")
 
@@ -38,6 +40,11 @@ func FuzzParseDiscoveredModels(f *testing.F) {
 			require.NotEmpty(t, m.ID)
 			require.True(t, validKinds[m.Kind], "unexpected kind %q", m.Kind)
 			require.GreaterOrEqual(t, m.ContextWindow, 0)
+			switch m.LoadState {
+			case "", policy.ModelStateLoaded, policy.ModelStateLoading, policy.ModelStateUnloaded:
+			default:
+				t.Fatalf("unexpected load state %q", m.LoadState)
+			}
 		}
 	})
 }

@@ -1,0 +1,85 @@
+package policy
+
+// ModelLoadState reports whether a model is currently resident in upstream memory.
+type ModelLoadState string
+
+const (
+	ModelStateLoaded   ModelLoadState = "loaded"
+	ModelStateLoading  ModelLoadState = "loading"
+	ModelStateUnloaded ModelLoadState = "unloaded"
+)
+
+// ModelRuntime holds ephemeral per-model runtime telemetry reported by an upstream adapter.
+type ModelRuntime struct {
+	State       ModelLoadState
+	MemoryBytes *int64
+}
+
+// UpstreamRuntime holds ephemeral runtime telemetry for one upstream.
+// Values are treated as immutable once recorded and never persisted to state.yaml.
+type UpstreamRuntime struct {
+	MemoryUsedBytes  *int64
+	MemoryLimitBytes *int64
+	Error            string
+	Models           map[string]ModelRuntime
+	DefaultUnloaded  bool
+}
+
+// RecordUpstreamRuntime stores the latest successful runtime telemetry snapshot for upstreamID.
+func (e *Engine) RecordUpstreamRuntime(upstreamID string, rt UpstreamRuntime) {
+	rt.Error = ""
+
+	e.mu.Lock()
+	e.upstreamRuntime[upstreamID] = rt
+	e.mu.Unlock()
+}
+
+// RecordUpstreamRuntimeError replaces upstreamID's runtime snapshot with an error marker,
+// dropping stale memory and model residency values immediately.
+func (e *Engine) RecordUpstreamRuntimeError(upstreamID, errMsg string) {
+	e.mu.Lock()
+	e.upstreamRuntime[upstreamID] = UpstreamRuntime{Error: errMsg}
+	e.mu.Unlock()
+}
+
+// ClearUpstreamRuntime removes any cached runtime telemetry for upstreamID.
+func (e *Engine) ClearUpstreamRuntime(upstreamID string) {
+	e.mu.Lock()
+	delete(e.upstreamRuntime, upstreamID)
+	e.mu.Unlock()
+}
+
+func (e *Engine) populateRuntimeLocked(snap *Snapshot) {
+	if len(e.upstreamRuntime) == 0 {
+		return
+	}
+
+	snap.UpstreamRuntime = make(map[string]UpstreamRuntime, len(e.upstreamRuntime))
+	for uid, rt := range e.upstreamRuntime {
+		// Only aggregate fields are copied; callers read per-model state via snap.ModelRuntime.
+		snap.UpstreamRuntime[uid] = UpstreamRuntime{
+			MemoryUsedBytes:  rt.MemoryUsedBytes,
+			MemoryLimitBytes: rt.MemoryLimitBytes,
+			Error:            rt.Error,
+			DefaultUnloaded:  rt.DefaultUnloaded,
+		}
+	}
+
+	snap.ModelRuntime = make(map[string]ModelRuntime, len(snap.DiscoveredModels))
+	for _, m := range snap.DiscoveredModels {
+		uid := snap.ModelUpstreams[m]
+		rt, ok := e.upstreamRuntime[uid]
+		if !ok || rt.Error != "" {
+			continue
+		}
+		if mr, found := rt.Models[m]; found {
+			snap.ModelRuntime[m] = mr
+		} else if rt.DefaultUnloaded {
+			snap.ModelRuntime[m] = ModelRuntime{State: ModelStateUnloaded}
+		}
+	}
+
+	if len(snap.ModelRuntime) == 0 {
+		snap.ModelRuntime = nil
+	}
+}

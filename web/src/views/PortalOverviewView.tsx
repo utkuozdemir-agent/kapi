@@ -10,6 +10,7 @@ import {
 import type { MemberStatus } from '../portalApi'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
+import { ModelRuntimeBadge } from '../components/ModelRuntimeBadge'
 import { OverviewPulse } from '../components/OverviewPulse'
 import { exhaustedBudgetSummary, UsageLimitsCard } from '../components/UsageLimitsCard'
 
@@ -123,6 +124,12 @@ export function PortalOverviewView({
           </div>
           <div class="kpi-value num">{status.models.length}</div>
           <div class="kpi-sub">
+            {(() => {
+              const allKnown =
+                status.models.length > 0 && status.models.every((m) => Boolean(m.runtime))
+              const loadedCount = status.models.filter((m) => m.runtime?.state === 'loaded').length
+              return allKnown ? `${loadedCount} loaded · ` : ''
+            })()}
             <a
               href="/usage"
               onClick={(e) => {
@@ -238,13 +245,16 @@ export function PortalOverviewView({
                 {filteredModels.map((m) => (
                   <tr key={m.id}>
                     <td>
-                      {m.url ? (
-                        <a href={m.url} target="_blank" rel="noopener noreferrer" class="mono">
-                          {m.id}
-                        </a>
-                      ) : (
-                        <span class="mono">{m.id}</span>
-                      )}
+                      <div class="model-cell">
+                        {m.url ? (
+                          <a href={m.url} target="_blank" rel="noopener noreferrer" class="mono">
+                            {m.id}
+                          </a>
+                        ) : (
+                          <span class="mono">{m.id}</span>
+                        )}
+                        <ModelRuntimeBadge runtime={m.runtime} />
+                      </div>
                     </td>
                     <td>
                       <KindPill kind={m.kind} />

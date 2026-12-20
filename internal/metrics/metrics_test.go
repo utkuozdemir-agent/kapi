@@ -84,4 +84,36 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 			require.InDelta(t, 8.0, mf.GetMetric()[0].GetGauge().GetValue(), 0.001)
 		}
 	}
+
+	// Runtime telemetry gauges appear on success and vanish on poll error.
+	eng.RecordNamedUpstreamHealth("default", "omlx-main", "omlx", "http://127.0.0.1:8000", true, 1, "")
+	eng.UpdateDiscoveredModelsWithMeta([]policy.DiscoveredModel{{ID: "m1", Upstream: "default"}})
+	used := int64(40 << 30)
+	limit := int64(100 << 30)
+	eng.RecordUpstreamRuntime("default", policy.UpstreamRuntime{
+		MemoryUsedBytes:  &used,
+		MemoryLimitBytes: &limit,
+		Models:           map[string]policy.ModelRuntime{"m1": {State: policy.ModelStateLoaded}},
+	})
+
+	mfs, err = reg.Gather()
+	require.NoError(t, err)
+	gaugeVals := make(map[string]float64)
+	for _, mf := range mfs {
+		if len(mf.GetMetric()) > 0 && mf.GetMetric()[0].GetGauge() != nil {
+			gaugeVals[mf.GetName()] = mf.GetMetric()[0].GetGauge().GetValue()
+		}
+	}
+	require.InDelta(t, float64(used), gaugeVals["kapi_upstream_memory_used_bytes"], 0.001)
+	require.InDelta(t, float64(limit), gaugeVals["kapi_upstream_memory_limit_bytes"], 0.001)
+	require.InDelta(t, 1.0, gaugeVals["kapi_model_loaded"], 0.001)
+
+	eng.RecordUpstreamRuntimeError("default", "status 503")
+	mfs, err = reg.Gather()
+	require.NoError(t, err)
+	for _, mf := range mfs {
+		require.NotEqual(t, "kapi_upstream_memory_used_bytes", mf.GetName())
+		require.NotEqual(t, "kapi_upstream_memory_limit_bytes", mf.GetName())
+		require.NotEqual(t, "kapi_model_loaded", mf.GetName())
+	}
 }

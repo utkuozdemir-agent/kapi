@@ -10,6 +10,7 @@ import {
 } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
+import { ModelRuntimeBadge } from '../components/ModelRuntimeBadge'
 import { Popover } from '../components/Popover'
 import { formatAge, scoreTone, scoreTooltip, upstreamDisplayName } from '../format'
 
@@ -352,19 +353,22 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                       return (
                         <tr key={m.id}>
                           <td>
-                            {m.url ? (
-                              <a
-                                class="mono"
-                                href={m.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={m.url}
-                              >
-                                {m.id}
-                              </a>
-                            ) : (
-                              <span class="mono">{m.id}</span>
-                            )}
+                            <div class="model-cell">
+                              {m.url ? (
+                                <a
+                                  class="mono"
+                                  href={m.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={m.url}
+                                >
+                                  {m.id}
+                                </a>
+                              ) : (
+                                <span class="mono">{m.id}</span>
+                              )}
+                              <ModelRuntimeBadge runtime={m.runtime} />
+                            </div>
                           </td>
                           <td>
                             <KindPill kind={m.kind} />

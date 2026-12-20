@@ -117,6 +117,14 @@ export function formatBytes(bytes: number): string {
   return `${bytes} B`
 }
 
+export function formatGiB(bytes: number): string {
+  const gib = 1024 * 1024 * 1024
+  if (bytes >= gib) {
+    return `${(bytes / gib).toFixed(1)} GiB`
+  }
+  return formatBytes(bytes)
+}
+
 export function upstreamTypeLabel(t: string | undefined): string {
   switch (t) {
     case 'omlx':

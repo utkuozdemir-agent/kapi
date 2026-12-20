@@ -41,6 +41,9 @@ type Collector struct {
 	userBudgetUsedDesc        *prometheus.Desc
 	userBudgetLimitDesc       *prometheus.Desc
 	userBudgetAvailDesc       *prometheus.Desc
+	upstreamMemoryUsedDesc    *prometheus.Desc
+	upstreamMemoryLimitDesc   *prometheus.Desc
+	modelLoadedDesc           *prometheus.Desc
 }
 
 // New constructs a Collector and registers it with reg.
@@ -150,6 +153,21 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			"Unix timestamp when an exhausted user budget becomes available again (0=not exhausted).",
 			[]string{"user", "budget"}, nil,
 		),
+		upstreamMemoryUsedDesc: prometheus.NewDesc(
+			"kapi_upstream_memory_used_bytes",
+			"Current model memory usage reported by the upstream backend, in bytes.",
+			[]string{"upstream"}, nil,
+		),
+		upstreamMemoryLimitDesc: prometheus.NewDesc(
+			"kapi_upstream_memory_limit_bytes",
+			"Configured model memory ceiling reported by the upstream backend, in bytes.",
+			[]string{"upstream"}, nil,
+		),
+		modelLoadedDesc: prometheus.NewDesc(
+			"kapi_model_loaded",
+			"Whether a model is currently loaded on its routed upstream (1=loaded, 0=loading or unloaded).",
+			[]string{"upstream", "model"}, nil,
+		),
 	}
 
 	if reg != nil {
@@ -185,6 +203,9 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.userBudgetUsedDesc
 	ch <- c.userBudgetLimitDesc
 	ch <- c.userBudgetAvailDesc
+	ch <- c.upstreamMemoryUsedDesc
+	ch <- c.upstreamMemoryLimitDesc
+	ch <- c.modelLoadedDesc
 }
 
 // Collect emits fresh policy and active-request metrics on every Prometheus scrape.
@@ -230,6 +251,33 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(
 			c.modelMemberEnabledDesc, prometheus.GaugeValue, v, m,
 		)
+
+		if mr, ok := snap.ModelRuntime[m]; ok {
+			lv := 0.0
+			if mr.State == policy.ModelStateLoaded {
+				lv = 1.0
+			}
+			ch <- prometheus.MustNewConstMetric(
+				c.modelLoadedDesc, prometheus.GaugeValue, lv, snap.ModelUpstreams[m], m,
+			)
+		}
+	}
+
+	for _, u := range snap.Upstreams {
+		rt, ok := snap.UpstreamRuntime[u.ID]
+		if !ok || rt.Error != "" {
+			continue
+		}
+		if rt.MemoryUsedBytes != nil {
+			ch <- prometheus.MustNewConstMetric(
+				c.upstreamMemoryUsedDesc, prometheus.GaugeValue, float64(*rt.MemoryUsedBytes), u.ID,
+			)
+		}
+		if rt.MemoryLimitBytes != nil && *rt.MemoryLimitBytes > 0 {
+			ch <- prometheus.MustNewConstMetric(
+				c.upstreamMemoryLimitDesc, prometheus.GaugeValue, float64(*rt.MemoryLimitBytes), u.ID,
+			)
+		}
 	}
 
 	for k, count := range snap.ActiveRequests {

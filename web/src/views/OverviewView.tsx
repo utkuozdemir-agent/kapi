@@ -3,6 +3,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { OverviewPulse } from '../components/OverviewPulse'
+import { UpstreamRuntimePanel } from '../components/UpstreamRuntimePanel'
 import { denialReasonLabel, formatAge, formatElapsedMs, formatElapsedSince, formatTokens } from '../format'
 
 interface OverviewViewProps {
@@ -102,6 +103,8 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
           )}
         </div>
       )}
+
+      <UpstreamRuntimePanel status={status} />
 
       <section class="panel" aria-label="Live requests">
         <div class="panel-head">

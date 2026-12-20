@@ -821,6 +821,32 @@ components:
           type: string
         model_count:
           type: integer
+        runtime:
+          $ref: "#/components/schemas/UpstreamRuntime"
+    UpstreamRuntime:
+      type: object
+      description: Optional read-only runtime telemetry reported by a backend-specific adapter.
+      properties:
+        memory_used_bytes:
+          type: integer
+          format: int64
+        memory_limit_bytes:
+          type: integer
+          format: int64
+        error:
+          type: string
+    ModelLoadState:
+      type: string
+      enum: [loaded, loading, unloaded]
+    ModelRuntime:
+      type: object
+      required: [state]
+      properties:
+        state:
+          $ref: "#/components/schemas/ModelLoadState"
+        memory_bytes:
+          type: integer
+          format: int64
     Concurrency:
       type: object
       required: [in_flight, counted, max]
@@ -1026,6 +1052,8 @@ components:
           minimum: 1
         capabilities:
           $ref: "#/components/schemas/ModelCapabilities"
+        runtime:
+          $ref: "#/components/schemas/ModelRuntime"
     ModelCapabilities:
       type: object
       properties:
