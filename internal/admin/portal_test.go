@@ -900,3 +900,86 @@ func FuzzPortalEndpoints(f *testing.F) {
 		}
 	})
 }
+
+func TestPortalModelMetadataAndPrivacy(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t, 2*time.Hour)
+
+	// Disabled model must not leak live residency via runtime-derived context_window.
+	f.eng.RecordUpstreamRuntime("default", policy.UpstreamRuntime{
+		Models: map[string]policy.ModelRuntime{
+			portalMemberModelID:    {State: policy.ModelStateLoaded, ContextWindow: 4096},
+			portalAdminOnlyModelID: {State: policy.ModelStateUnloaded, ContextWindow: 8192},
+		},
+	})
+	beforeRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, beforeRec.Code)
+	var beforeSt portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(beforeRec.Body.Bytes(), &beforeSt))
+	var beforeDisabled portalapi.MemberModel
+	for _, m := range beforeSt.Models {
+		if m.Id == portalMemberModelID {
+			require.NotNil(t, m.ContextWindow)
+			require.Equal(t, 4096, *m.ContextWindow)
+		}
+		if m.Id == portalAdminOnlyModelID {
+			beforeDisabled = m
+		}
+	}
+	require.Nil(t, beforeDisabled.ContextWindow)
+
+	f.eng.RecordUpstreamRuntime("default", policy.UpstreamRuntime{
+		Models: map[string]policy.ModelRuntime{
+			portalMemberModelID:    {State: policy.ModelStateLoaded, ContextWindow: 4096},
+			portalAdminOnlyModelID: {State: policy.ModelStateLoaded, ContextWindow: 2048},
+		},
+	})
+	afterRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, afterRec.Code)
+	var afterSt portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(afterRec.Body.Bytes(), &afterSt))
+	var afterDisabled portalapi.MemberModel
+	for _, m := range afterSt.Models {
+		if m.Id == portalAdminOnlyModelID {
+			afterDisabled = m
+		}
+	}
+	require.Equal(t, beforeDisabled, afterDisabled)
+
+	// Discovered capabilities appear in portal status and preserve explicit config false overrides.
+	f.adminSrv.SetMeta(admin.Meta{
+		Models: map[string]config.ModelConfig{
+			portalMemberModelID: {
+				Capabilities: config.ModelCapabilities{Vision: new(false)},
+			},
+		},
+	})
+	f.eng.UpdateDiscoveredModelsWithMeta([]policy.DiscoveredModel{
+		{
+			ID:           portalMemberModelID,
+			Kind:         "chat",
+			Upstream:     "default",
+			Capabilities: config.ModelCapabilities{Vision: new(true), Tools: new(true)},
+		},
+		{
+			ID:           portalAdminOnlyModelID,
+			Kind:         "chat",
+			Upstream:     "default",
+			Capabilities: config.ModelCapabilities{Vision: new(true)},
+		},
+	})
+	capRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, capRec.Code)
+	var capSt portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(capRec.Body.Bytes(), &capSt))
+	for _, m := range capSt.Models {
+		if m.Id == portalMemberModelID {
+			require.NotNil(t, m.Capabilities)
+			require.NotNil(t, m.Capabilities.Vision)
+			require.False(t, *m.Capabilities.Vision)
+			require.NotNil(t, m.Capabilities.Tools)
+			require.True(t, *m.Capabilities.Tools)
+		}
+	}
+}

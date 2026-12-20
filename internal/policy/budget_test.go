@@ -282,8 +282,8 @@ func TestBuildBudgetReleases(t *testing.T) {
 		wantExact int
 	}{
 		{name: "under cap", window: 5 * time.Hour, numMin: 10, stepMin: 1, wantExact: 10},
-		{name: "clustered 60m", window: 7 * 24 * time.Hour, numMin: 60, stepMin: 1, wantExact: 0},
-		{name: "dense 24h", window: 24 * time.Hour, numMin: 1440, stepMin: 1, wantExact: 0},
+		{name: "clustered 60m", window: 7 * 24 * time.Hour, numMin: 60, stepMin: 1, wantExact: 24},
+		{name: "dense 24h", window: 24 * time.Hour, numMin: 1440, stepMin: 1, wantExact: 24},
 	}
 
 	for _, tc := range tests {
@@ -313,21 +313,20 @@ func TestBuildBudgetReleases(t *testing.T) {
 				at := start.Add(time.Duration(i*tc.stepMin) * time.Minute)
 				dur := time.Duration(5+i%10) * time.Second
 				eng.RecordBudgetUsage("bob", at, dur)
-				wantTotal += dur.Seconds()
+				if i < 24 {
+					wantTotal += dur.Seconds()
+				}
 			}
 
 			st := eng.StatusForUser("bob", "bob_cli")
 			require.Len(t, st.Budgets, 1)
 			rels := st.Budgets[0].Releases
 			require.NotEmpty(t, rels)
-			require.LessOrEqual(t, len(rels), 24)
-			if tc.wantExact > 0 {
-				require.Len(t, rels, tc.wantExact)
-			}
+			require.Len(t, rels, tc.wantExact)
 
 			var gotTotal float64
 			for i, r := range rels {
-				require.Greater(t, r.Seconds, 0.0)
+				require.InDelta(t, float64(5+i%10), r.Seconds, 0.001)
 				gotTotal += r.Seconds
 				if i > 0 {
 					require.Greater(t, r.At, rels[i-1].At)

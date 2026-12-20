@@ -51,6 +51,11 @@ func (c clientEntry) metricsClient() string {
 	return c.id
 }
 
+type ollamaCacheEntry struct {
+	meta      policy.ModelRuntime
+	expiresAt time.Time
+}
+
 type upstreamTarget struct {
 	id                 string
 	name               string
@@ -63,6 +68,8 @@ type upstreamTarget struct {
 	retryOnStatus      []int
 	streamWriteTimeout time.Duration
 	httpClient         *http.Client
+	ollamaMeta         map[string]ollamaCacheEntry
+	ollamaShowCursor   int
 }
 
 // TrustedIdentity identifies the caller resolved from --trusted-header on --trusted-proxy-listen.
@@ -149,6 +156,9 @@ func New(
 				Timeout:   0, // Never cap long streaming responses; per-chunk write deadlines apply.
 			},
 		})
+		if nu.Config.Type == "ollama" {
+			targets[len(targets)-1].ollamaMeta = make(map[string]ollamaCacheEntry)
+		}
 	}
 
 	if logger == nil {
@@ -710,7 +720,7 @@ func (s *Server) fetchOneUpstreamModels(ctx context.Context, target *upstreamTar
 		return res
 	}
 
-	models, err := parseDiscoveredModels(body, target.id, target.defaultModelKind)
+	models, err := parseDiscoveredModels(body, target.id)
 	if err != nil {
 		res.err = err
 		return res
@@ -839,7 +849,21 @@ func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
-func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]policy.DiscoveredModel, error) {
+func (s *Server) discoveredModelIDs(upstreamID string) []string {
+	s.routeMu.RLock()
+	var ids []string
+	for id, target := range s.modelRoutes {
+		if target.id == upstreamID {
+			ids = append(ids, id)
+		}
+	}
+	s.routeMu.RUnlock()
+	slices.Sort(ids)
+
+	return ids
+}
+
+func parseDiscoveredModels(body []byte, upstreamID string) ([]policy.DiscoveredModel, error) {
 	var list struct {
 		Data []struct {
 			ID            string          `json:"id"`
@@ -847,6 +871,9 @@ func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]polic
 			Type          string          `json:"type"`
 			ContextWindow int             `json:"context_window"`
 			MaxModelLen   int             `json:"max_model_len"`
+			ContextLength json.RawMessage `json:"context_length"`
+			Meta          json.RawMessage `json:"meta"`
+			Architecture  json.RawMessage `json:"architecture"`
 			Status        json.RawMessage `json:"status"`
 		} `json:"data"`
 	}
@@ -865,13 +892,23 @@ func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]polic
 		if kind == "" {
 			kind = config.NormalizeModelKind(item.Type)
 		}
-		if kind == "" {
-			kind = config.NormalizeModelKind(defaultKind)
+
+		var caps config.ModelCapabilities
+		if strings.EqualFold(strings.TrimSpace(item.ModelType), "vlm") ||
+			strings.EqualFold(strings.TrimSpace(item.Type), "vlm") ||
+			parseArchitectureVision(item.Architecture) {
+			caps.Vision = new(true)
 		}
 
 		ctxWindow := item.ContextWindow
 		if ctxWindow <= 0 {
 			ctxWindow = item.MaxModelLen
+		}
+		if ctxWindow <= 0 {
+			ctxWindow = parseOptionalPositiveInt(item.ContextLength)
+		}
+		if ctxWindow <= 0 {
+			ctxWindow = parseLlamaCPPMetaNCtx(item.Meta)
 		}
 		if ctxWindow < 0 {
 			ctxWindow = 0
@@ -882,11 +919,57 @@ func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]polic
 			Kind:          kind,
 			Upstream:      upstreamID,
 			ContextWindow: ctxWindow,
+			Capabilities:  caps,
 			LoadState:     parseLlamaCPPStatus(item.Status),
 		})
 	}
 
 	return out, nil
+}
+
+func parseOptionalPositiveInt(raw json.RawMessage) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil && n > 0 {
+		return n
+	}
+
+	return 0
+}
+
+func parseLlamaCPPMetaNCtx(raw json.RawMessage) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var meta struct {
+		NCtx int `json:"n_ctx"`
+	}
+	if err := json.Unmarshal(raw, &meta); err == nil && meta.NCtx > 0 {
+		return meta.NCtx
+	}
+
+	return 0
+}
+
+func parseArchitectureVision(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var arch struct {
+		InputModalities []string `json:"input_modalities"`
+	}
+	if err := json.Unmarshal(raw, &arch); err != nil {
+		return false
+	}
+	for _, mod := range arch.InputModalities {
+		if strings.EqualFold(strings.TrimSpace(mod), "image") {
+			return true
+		}
+	}
+
+	return false
 }
 
 func parseLlamaCPPStatus(raw json.RawMessage) policy.ModelLoadState {
@@ -1094,6 +1177,7 @@ func (s *Server) handleInference(
 			listener,
 			spec,
 			meta.Model,
+			meta.Stream,
 			forwardBody,
 			forwardContentType,
 			startedAt,
@@ -1196,6 +1280,7 @@ func (s *Server) runInferenceAttempt(
 	listener activity.Listener,
 	spec routeSpec,
 	model string,
+	stream bool,
 	forwardBody []byte,
 	forwardContentType string,
 	startedAt time.Time,
@@ -1229,6 +1314,7 @@ func (s *Server) runInferenceAttempt(
 			Model:        model,
 			Endpoint:     string(endpoint),
 			Kind:         spec.Kind,
+			Stream:       stream,
 			Status:       dec.HTTPStatus,
 			Denied:       true,
 			Reason:       dec.Reason,
@@ -1262,7 +1348,7 @@ func (s *Server) runInferenceAttempt(
 
 	resp, upErr := s.doUpstream(reqCtx, r, target, endpoint, forwardBody, forwardContentType)
 	if upErr != nil {
-		s.handleUpstreamError(w, r, target, cl, listener, spec, model, runtimeState, startedAt, upErr)
+		s.handleUpstreamError(w, r, target, cl, listener, spec, model, stream, runtimeState, startedAt, upErr)
 
 		return false
 	}
@@ -1306,6 +1392,7 @@ func (s *Server) handleUpstreamError(
 	listener activity.Listener,
 	spec routeSpec,
 	model string,
+	stream bool,
 	runtimeState string,
 	startedAt time.Time,
 	upErr error,
@@ -1335,6 +1422,7 @@ func (s *Server) handleUpstreamError(
 		Model:        model,
 		Endpoint:     string(endpoint),
 		Kind:         spec.Kind,
+		Stream:       stream,
 		Status:       status,
 		Reason:       code,
 		RuntimeState: runtimeState,

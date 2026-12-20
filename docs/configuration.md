@@ -86,8 +86,8 @@ The OpenAI-compatible server `kapi` proxies to.
 | `url` | required unless `upstreams` is set | Base URL without `/v1`, for example `http://127.0.0.1:8000`. Must be `http` or `https`. |
 | `api_key` | empty | Sent to the upstream as `Authorization: Bearer <api_key>` on every request, including model discovery. Only for upstreams that require a key. |
 | `name` | empty | Display name in the control UI header. |
-| `type` | empty | One of `omlx`, `ollama`, `vllm`, `llamacpp`, `lmstudio`, `sglang`, `generic`. Display label in the control UI, and enables optional read-only runtime telemetry (loaded models and memory) for `omlx` (`GET /v1/models/status`), `ollama` (`GET /api/ps`), `lmstudio` (`GET /api/v0/models`), and `llamacpp` (router `status.value` in `/v1/models`). `generic`, `vllm`, `sglang`, and empty make no extra calls. |
-| `default_model_kind` | empty | Fallback workload kind (`chat`, `embedding`, `image`, `audio`, `rerank`, `decision`) for models discovered from this upstream when `/v1/models` omits `model_type` and `type`. |
+| `type` | empty | One of `omlx`, `ollama`, `vllm`, `llamacpp`, `lmstudio`, `sglang`, `generic`. Display label in the control UI, and enables optional read-only runtime telemetry for `omlx` (`GET /v1/models/status`), `ollama` (`GET /api/ps`, plus cached background `POST /api/show`), `lmstudio` (`GET /api/v0/models`), and `llamacpp` (router `status.value` in `/v1/models`). `generic`, `vllm`, `sglang`, and empty make no extra calls. |
+| `default_model_kind` | empty | Fallback workload kind (`chat`, `embedding`, `image`, `audio`, `rerank`, `decision`) for models discovered from this upstream when neither `/v1/models` nor a backend adapter reports a kind. |
 | `max_concurrent_requests` | `0` | Most inference requests in flight at once, `0` for no limit. Set it to the upstream's own limit (for example `--max-concurrent-requests` of oMLX) so excess requests get a clean `503` with `Retry-After` instead of piling up in the upstream queue. `/v1/embeddings` is exempt. |
 | `inject_stream_usage` | `true` | Adds `"stream_options": {"include_usage": true}` to streaming `/v1/chat/completions` and `/v1/completions` requests that do not set `stream_options`, so token usage can be counted. The rest of the request body is forwarded untouched. |
 | `strip_model_prefixes` | `[]` | Prefixes removed from the requested `model` before forwarding, for clients that insist on a provider prefix such as `openai/`. The first matching prefix is removed and metrics use the stripped name. |
@@ -152,18 +152,18 @@ Optional display metadata for the control UI, keyed by model ID exactly as the u
 
 | Key | Default | Meaning |
 |---|---|---|
-| `kind` | auto-detected | Optional workload kind override: `chat`, `embedding`, `image`, `audio`, `rerank`, or `decision`. When omitted, `kapi` reads `model_type` or `type` from upstream `/v1/models` and falls back to the upstream's `default_model_kind` or `chat`. |
+| `kind` | auto-detected | Optional workload kind override: `chat`, `embedding`, `image`, `audio`, `rerank`, or `decision`. Precedence: `models.<id>.kind`, then `model_type`/`type` from `/v1/models`, then backend adapter kind (Ollama `/api/show`, LM Studio `/api/v0/models`), then `default_model_kind`, then `chat`. |
 | `url` | empty | Link for the model's name. Without it, an ID shaped like `org/name` links to Hugging Face, and other IDs use `ui.model_url_template`. |
 | `tags` | `[]` | Short labels shown next to the model, at most 6 of at most 24 characters each. |
 | `scores.overall` | none | Score from 0 to 100. The tooltip also shows the model's rank among the scored models. |
 | `scores.coding` | none | Score from 0 to 100. |
 | `scores.general` | none | Score from 0 to 100. |
 | `scores.source` | empty | Where the scores come from, at most 60 characters, shown in the tooltip. |
-| `context_window` | discovered | Optional positive token limit override used by the `Connect` tab client configs. When omitted, `kapi` falls back to `context_window` or `max_model_len` reported by upstream `/v1/models`. |
+| `context_window` | discovered | Optional positive token limit override used by the `Connect` tab client configs. When omitted, `kapi` uses only served context lengths from `/v1/models` (`context_window`, `max_model_len`, `context_length`, `meta.n_ctx`) and backend adapters (Ollama `/api/ps` `context_length` or Modelfile `num_ctx`, LM Studio `loaded_context_length`), never training or maximum limits. |
 | `max_output_tokens` | none | Optional positive output token cap emitted in generated OpenCode configs. Must not exceed `context_window` when both are set. |
-| `capabilities.tools` | none | Optional boolean indicating tool-calling support for generated OpenCode configs. |
-| `capabilities.reasoning` | none | Optional boolean indicating reasoning support for generated OpenCode configs. |
-| `capabilities.vision` | none | Optional boolean indicating image input support for generated OpenCode configs. |
+| `capabilities.tools` | auto-detected | Optional boolean indicating tool-calling support for generated OpenCode configs. Auto-detected from Ollama `/api/show` and LM Studio `/api/v0/models` when omitted. Explicit `true` or `false` overrides detection. |
+| `capabilities.reasoning` | auto-detected | Optional boolean indicating reasoning support for generated OpenCode configs. Auto-detected from Ollama `/api/show` and LM Studio `/api/v0/models` when omitted. Explicit `true` or `false` overrides detection. |
+| `capabilities.vision` | auto-detected | Optional boolean indicating image input support for generated OpenCode configs. Auto-detected from `oMLX` `model_type: "vlm"`, `llama.cpp` `architecture.input_modalities`, Ollama `/api/show`, and LM Studio `/api/v0/models` when omitted. Explicit `true` or `false` overrides detection. |
 
 ```yaml
 models:

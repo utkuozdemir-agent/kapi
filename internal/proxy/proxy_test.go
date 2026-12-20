@@ -1338,12 +1338,12 @@ func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
 	h.ServeHTTP(recAlice, reqAlice)
 	require.Equal(t, http.StatusOK, recAlice.Code)
 
-	// Bob is denied and his activity record captures Alice's name.
+	// Bob is denied and his activity record captures Alice's name and stream flag.
 	reqBob := httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodPost,
 		"/v1/chat/completions",
-		strings.NewReader(`{"model":"m1"}`),
+		strings.NewReader(`{"model":"m1","stream":true}`),
 	)
 	reqBob.Header.Set("Authorization", "Bearer sk-bob")
 	recBob := httptest.NewRecorder()
@@ -1355,6 +1355,7 @@ func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
 	require.NotEmpty(t, recent)
 	require.Equal(t, "auto_reserve", recent[0].Reason)
 	require.Contains(t, recent[0].ReasonDetail, "Alice")
+	require.True(t, recent[0].Stream)
 }
 
 func TestProxyJSONErrorReasonAndCancelWhileReadingBody(t *testing.T) {

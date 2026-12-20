@@ -44,6 +44,9 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
   const prevBlockedRef = useRef(isBlockedNow)
 
   useEffect(() => {
+    if (readOnly) {
+      return
+    }
     const wasBlocked = prevBlockedRef.current
     prevBlockedRef.current = isBlockedNow
 
@@ -70,7 +73,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
         }
       }
     }
-  }, [isBlockedNow, watchOpen, onNotify])
+  }, [isBlockedNow, watchOpen, onNotify, readOnly])
 
   useEffect(() => {
     if (readOnly) {

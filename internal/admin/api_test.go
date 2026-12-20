@@ -25,6 +25,7 @@ import (
 type apiFixture struct {
 	eng      *policy.Engine
 	activity *activity.Store
+	srv      *admin.Server
 	h        http.Handler
 	logs     *bytes.Buffer
 	now      time.Time
@@ -78,6 +79,7 @@ func newAPIFixture(t *testing.T) *apiFixture {
 
 	f.eng = eng
 	f.activity = actStore
+	f.srv = srv
 	f.h = srv.Handler()
 
 	return f
@@ -308,6 +310,52 @@ func TestAPIModels(t *testing.T) {
 		json.Unmarshal(f.do(t, http.MethodPost, "/api/v1/models/refresh", "", http.StatusOK), &refreshed),
 	)
 	require.Equal(t, []string{"m1", "org/m2"}, refreshed.Models)
+}
+
+func TestAPIModelCapabilitiesMerge(t *testing.T) {
+	t.Parallel()
+
+	f := newAPIFixture(t)
+	f.srv.SetMeta(admin.Meta{
+		Models: map[string]config.ModelConfig{
+			"vision-override": {
+				Capabilities: config.ModelCapabilities{Vision: new(false)},
+			},
+		},
+	})
+	f.eng.UpdateDiscoveredModelsWithMeta([]policy.DiscoveredModel{
+		{
+			ID:           "auto-model",
+			Kind:         "chat",
+			Capabilities: config.ModelCapabilities{Vision: new(true), Tools: new(true)},
+		},
+		{
+			ID:           "vision-override",
+			Kind:         "chat",
+			Capabilities: config.ModelCapabilities{Vision: new(true), Tools: new(true)},
+		},
+	})
+
+	st := f.status(t)
+	byID := make(map[string]api.Model, len(st.Models))
+	for _, m := range st.Models {
+		byID[m.Id] = m
+	}
+
+	auto := byID["auto-model"]
+	require.NotNil(t, auto.Capabilities)
+	require.NotNil(t, auto.Capabilities.Vision)
+	require.True(t, *auto.Capabilities.Vision)
+	require.NotNil(t, auto.Capabilities.Tools)
+	require.True(t, *auto.Capabilities.Tools)
+	require.Nil(t, auto.Capabilities.Reasoning)
+
+	override := byID["vision-override"]
+	require.NotNil(t, override.Capabilities)
+	require.NotNil(t, override.Capabilities.Vision)
+	require.False(t, *override.Capabilities.Vision)
+	require.NotNil(t, override.Capabilities.Tools)
+	require.True(t, *override.Capabilities.Tools)
 }
 
 func TestAPIRequests(t *testing.T) {

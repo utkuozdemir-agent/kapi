@@ -291,6 +291,7 @@ type DiscoveredModel struct {
 	Kind          string
 	Upstream      string
 	ContextWindow int
+	Capabilities  config.ModelCapabilities
 	LoadState     ModelLoadState
 }
 
@@ -318,6 +319,7 @@ type Snapshot struct {
 	ModelMemberEnabled           map[string]bool
 	ModelKinds                   map[string]string
 	ModelContextWindows          map[string]int
+	ModelCapabilities            map[string]config.ModelCapabilities
 	ModelUpstreams               map[string]string
 	UserModelAccess              []UserModelAccessRule
 	ModelLastUsed                map[string]time.Time
@@ -348,7 +350,9 @@ type Engine struct {
 	discoveredModels        []string
 	modelKinds              map[string]string
 	modelContextWindows     map[string]int
+	modelCapabilities       map[string]config.ModelCapabilities
 	modelUpstreams          map[string]string
+	upstreamDefaultKinds    map[string]string
 	nextReqID               uint64
 	active                  map[uint64]*activeReq
 	completedSeconds        map[ActiveKey]float64
@@ -387,6 +391,13 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		cfg.Clients = make(map[string]config.ClientConfig)
 	}
 
+	upstreamDefaultKinds := make(map[string]string)
+	for _, nu := range cfg.ResolvedUpstreams() {
+		if k := config.NormalizeModelKind(nu.Config.DefaultModelKind); k != "" {
+			upstreamDefaultKinds[nu.ID] = k
+		}
+	}
+
 	e := &Engine{
 		cfg:                     cfg,
 		stateFile:               stateFile,
@@ -402,6 +413,7 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		modelKinds:              make(map[string]string),
 		modelContextWindows:     make(map[string]int),
 		modelUpstreams:          make(map[string]string),
+		upstreamDefaultKinds:    upstreamDefaultKinds,
 		upstreamHealth:          make(map[string]NamedUpstreamHealth),
 		upstreamRuntime:         make(map[string]UpstreamRuntime),
 		budgetDefs:              buildBudgetDefs(cfg),
@@ -2123,6 +2135,7 @@ func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 	kinds := make(map[string]string, len(models))
 	upstreams := make(map[string]string, len(models))
 	contextWindows := make(map[string]int, len(models))
+	capabilities := make(map[string]config.ModelCapabilities)
 
 	for _, dm := range models {
 		id := strings.TrimSpace(dm.ID)
@@ -2148,6 +2161,10 @@ func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 		if dm.ContextWindow > 0 {
 			contextWindows[id] = dm.ContextWindow
 		}
+
+		if dm.Capabilities.HasAny() {
+			capabilities[id] = dm.Capabilities
+		}
 	}
 
 	slices.Sort(out)
@@ -2155,6 +2172,7 @@ func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 	e.modelKinds = kinds
 	e.modelUpstreams = upstreams
 	e.modelContextWindows = contextWindows
+	e.modelCapabilities = capabilities
 
 	if e.state.ModelMemberEnabled == nil {
 		e.state.ModelMemberEnabled = make(map[string]bool)
@@ -2235,6 +2253,7 @@ func (e *Engine) Snapshot() Snapshot {
 		ModelMemberEnabled:           make(map[string]bool, len(e.discoveredModels)),
 		ModelKinds:                   maps.Clone(e.modelKinds),
 		ModelContextWindows:          maps.Clone(e.modelContextWindows),
+		ModelCapabilities:            maps.Clone(e.modelCapabilities),
 		ModelUpstreams:               maps.Clone(e.modelUpstreams),
 		UserModelAccess:              slices.Clone(e.state.UserModelAccess),
 		ModelLastUsed:                maps.Clone(e.modelLastUsed),
@@ -2256,6 +2275,19 @@ func (e *Engine) Snapshot() Snapshot {
 	e.populateUsersLocked(&snap, activeByUser, now)
 	e.populateUpstreamsLocked(&snap)
 	e.populateRuntimeLocked(&snap)
+	if len(e.upstreamDefaultKinds) > 0 {
+		for _, m := range snap.DiscoveredModels {
+			if snap.ModelKinds[m] != "" {
+				continue
+			}
+			if dk := e.upstreamDefaultKinds[snap.ModelUpstreams[m]]; dk != "" {
+				if snap.ModelKinds == nil {
+					snap.ModelKinds = make(map[string]string)
+				}
+				snap.ModelKinds[m] = dk
+			}
+		}
+	}
 
 	return snap
 }

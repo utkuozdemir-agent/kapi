@@ -1,5 +1,7 @@
 package policy
 
+import "github.com/utkuozdemir/kapi/internal/config"
+
 // ModelLoadState reports whether a model is currently resident in upstream memory.
 type ModelLoadState string
 
@@ -11,8 +13,11 @@ const (
 
 // ModelRuntime holds ephemeral per-model runtime telemetry reported by an upstream adapter.
 type ModelRuntime struct {
-	State       ModelLoadState
-	MemoryBytes *int64
+	State         ModelLoadState
+	MemoryBytes   *int64
+	Kind          string
+	ContextWindow int
+	Capabilities  config.ModelCapabilities
 }
 
 // UpstreamRuntime holds ephemeral runtime telemetry for one upstream.
@@ -100,6 +105,7 @@ func (e *Engine) populateRuntimeLocked(snap *Snapshot) {
 		}
 		if mr, found := rt.Models[m]; found {
 			snap.ModelRuntime[m] = mr
+			applyRuntimeMetadata(snap, m, mr)
 		} else if rt.DefaultUnloaded {
 			snap.ModelRuntime[m] = ModelRuntime{State: ModelStateUnloaded}
 		}
@@ -107,5 +113,26 @@ func (e *Engine) populateRuntimeLocked(snap *Snapshot) {
 
 	if len(snap.ModelRuntime) == 0 {
 		snap.ModelRuntime = nil
+	}
+}
+
+func applyRuntimeMetadata(snap *Snapshot, modelID string, mr ModelRuntime) {
+	if mr.Kind != "" && snap.ModelKinds[modelID] == "" {
+		if snap.ModelKinds == nil {
+			snap.ModelKinds = make(map[string]string)
+		}
+		snap.ModelKinds[modelID] = mr.Kind
+	}
+	if mr.ContextWindow > 0 && snap.ModelContextWindows[modelID] == 0 {
+		if snap.ModelContextWindows == nil {
+			snap.ModelContextWindows = make(map[string]int)
+		}
+		snap.ModelContextWindows[modelID] = mr.ContextWindow
+	}
+	if mr.Capabilities.HasAny() {
+		if snap.ModelCapabilities == nil {
+			snap.ModelCapabilities = make(map[string]config.ModelCapabilities)
+		}
+		snap.ModelCapabilities[modelID] = snap.ModelCapabilities[modelID].MergeDefaults(mr.Capabilities)
 	}
 }

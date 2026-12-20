@@ -888,6 +888,27 @@ models:
 	require.NotNil(t, mc.Capabilities.Vision)
 	require.False(t, *mc.Capabilities.Vision)
 
+	merged := mc.Capabilities.MergeDefaults(config.ModelCapabilities{
+		Tools:     new(false),
+		Reasoning: new(true),
+		Vision:    new(true),
+	})
+	require.True(t, *merged.Tools)
+	require.True(t, *merged.Reasoning)
+	require.False(t, *merged.Vision)
+
+	filled := (config.ModelCapabilities{Vision: new(false)}).MergeDefaults(config.ModelCapabilities{
+		Tools:     new(true),
+		Reasoning: new(true),
+		Vision:    new(true),
+	})
+	require.NotNil(t, filled.Tools)
+	require.True(t, *filled.Tools)
+	require.NotNil(t, filled.Reasoning)
+	require.True(t, *filled.Reasoning)
+	require.NotNil(t, filled.Vision)
+	require.False(t, *filled.Vision)
+
 	for _, tc := range []struct {
 		name string
 		yaml string

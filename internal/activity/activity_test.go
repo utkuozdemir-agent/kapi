@@ -526,4 +526,21 @@ func TestStoreRichUsage(t *testing.T) {
 	require.Len(t, rep.Models, 1)
 	require.Equal(t, int64(4000), rep.Models[0].InputMax)
 	require.Equal(t, int64(1), rep.Models[0].ColdStarts)
+
+	// Synthetic reason filter matches legacy HTTP 502 events with empty stored reason.
+	s.Record(activity.Record{
+		At:       now.Add(-15 * time.Minute),
+		Upstream: "mac-studio",
+		UserID:   "bob",
+		UserName: "Bob",
+		ClientID: "bob_cli",
+		Model:    "qwen",
+		Endpoint: "/v1/chat/completions",
+		Kind:     activity.KindChat,
+		Status:   502,
+		Duration: 200 * time.Millisecond,
+	})
+	s.Flush()
+	filtered := s.Query(activity.Query{Reason: "upstream_error"})
+	require.Equal(t, 2, filtered.Matched)
 }

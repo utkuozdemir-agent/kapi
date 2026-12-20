@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,15 +9,20 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
 const (
-	runtimePollInterval = 10 * time.Second
-	runtimePollTimeout  = 5 * time.Second
+	runtimePollInterval  = 10 * time.Second
+	runtimePollTimeout   = 5 * time.Second
+	maxOllamaShowPerTick = 8
+	ollamaShowRefreshTTL = 10 * time.Minute
+	ollamaShowRetryTTL   = 1 * time.Minute
 )
 
 func runtimeEndpointPath(upType string) string {
@@ -84,6 +90,11 @@ func (s *Server) pollRuntimeOnce(ctx context.Context, target *upstreamTarget, la
 	}
 	if lastErr != "" {
 		s.logger.Info("runtime telemetry poll recovered", "upstream", target.id, "type", target.upType)
+	}
+	if target.upType == "ollama" {
+		s.publishAndEnrichOllamaRuntime(ctx, target, rt)
+
+		return ""
 	}
 	s.engine.RecordUpstreamRuntime(target.id, rt)
 
@@ -197,9 +208,10 @@ func parseOMLXStatus(body []byte) (policy.UpstreamRuntime, error) {
 func parseOllamaPS(body []byte) (policy.UpstreamRuntime, error) {
 	var payload struct {
 		Models *[]struct {
-			Name     string `json:"name"`
-			Model    string `json:"model"`
-			SizeVRAM *int64 `json:"size_vram"`
+			Name          string `json:"name"`
+			Model         string `json:"model"`
+			SizeVRAM      *int64 `json:"size_vram"`
+			ContextLength int    `json:"context_length"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -229,6 +241,9 @@ func parseOllamaPS(body []byte) (policy.UpstreamRuntime, error) {
 		}
 
 		mr := policy.ModelRuntime{State: policy.ModelStateLoaded}
+		if m.ContextLength > 0 {
+			mr.ContextWindow = m.ContextLength
+		}
 		if m.SizeVRAM != nil && *m.SizeVRAM >= 0 {
 			v := *m.SizeVRAM
 			mr.MemoryBytes = &v
@@ -261,8 +276,12 @@ func parseOllamaPS(body []byte) (policy.UpstreamRuntime, error) {
 func parseLMStudioModels(body []byte) (policy.UpstreamRuntime, error) {
 	var payload struct {
 		Data []struct {
-			ID    string `json:"id"`
-			State string `json:"state"`
+			ID                  string   `json:"id"`
+			State               string   `json:"state"`
+			Type                string   `json:"type"`
+			Capabilities        []string `json:"capabilities"`
+			MaxContextLength    int      `json:"max_context_length"`
+			LoadedContextLength int      `json:"loaded_context_length"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -277,13 +296,276 @@ func parseLMStudioModels(body []byte) (policy.UpstreamRuntime, error) {
 		if id == "" {
 			continue
 		}
+		var caps config.ModelCapabilities
+		if strings.EqualFold(strings.TrimSpace(m.Type), "vlm") {
+			caps.Vision = new(true)
+		}
+		for _, raw := range m.Capabilities {
+			switch strings.ToLower(strings.TrimSpace(raw)) {
+			case "tool_use", "tools":
+				caps.Tools = new(true)
+			case "vision":
+				caps.Vision = new(true)
+			case "reasoning", "thinking":
+				caps.Reasoning = new(true)
+			}
+		}
+		mr := policy.ModelRuntime{
+			Kind:          config.NormalizeModelKind(m.Type),
+			ContextWindow: max(m.LoadedContextLength, 0),
+			Capabilities:  caps,
+		}
 		switch strings.ToLower(strings.TrimSpace(m.State)) {
 		case "loaded":
-			rt.Models[id] = policy.ModelRuntime{State: policy.ModelStateLoaded}
+			mr.State = policy.ModelStateLoaded
+			rt.Models[id] = mr
 		case "not-loaded":
-			rt.Models[id] = policy.ModelRuntime{State: policy.ModelStateUnloaded}
+			mr.State = policy.ModelStateUnloaded
+			rt.Models[id] = mr
 		}
 	}
 
 	return rt, nil
+}
+
+func (s *Server) publishAndEnrichOllamaRuntime(ctx context.Context, target *upstreamTarget, rt policy.UpstreamRuntime) {
+	now := time.Now()
+	discoveredIDs := s.discoveredModelIDs(target.id)
+	missing := planOllamaShowFetch(target, discoveredIDs, now)
+
+	// Publish live /api/ps residency merged with already-cached metadata immediately so slow /api/show calls never stall updates.
+	applyOllamaMeta(target, discoveredIDs, &rt)
+	s.engine.RecordUpstreamRuntime(target.id, rt)
+
+	if len(missing) == 0 || ctx.Err() != nil {
+		return
+	}
+
+	if s.fetchMissingOllamaShow(ctx, target, missing, now) && ctx.Err() == nil {
+		applyOllamaMeta(target, discoveredIDs, &rt)
+		s.engine.RecordUpstreamRuntime(target.id, rt)
+	}
+}
+
+func planOllamaShowFetch(target *upstreamTarget, discoveredIDs []string, now time.Time) []string {
+	if target.ollamaMeta == nil {
+		target.ollamaMeta = make(map[string]ollamaCacheEntry)
+	}
+
+	present := make(map[string]struct{}, len(discoveredIDs))
+	for _, id := range discoveredIDs {
+		present[id] = struct{}{}
+	}
+	for id := range target.ollamaMeta {
+		if _, ok := present[id]; !ok {
+			delete(target.ollamaMeta, id)
+		}
+	}
+
+	n := len(discoveredIDs)
+	if n == 0 {
+		target.ollamaShowCursor = 0
+
+		return nil
+	}
+	start := target.ollamaShowCursor % n
+	var missing []string
+	nextCursor := start
+	for offset := range n {
+		idx := (start + offset) % n
+		id := discoveredIDs[idx]
+		entry, ok := target.ollamaMeta[id]
+		if ok && now.Before(entry.expiresAt) {
+			continue
+		}
+		missing = append(missing, id)
+		nextCursor = (idx + 1) % n
+		if len(missing) >= maxOllamaShowPerTick {
+			break
+		}
+	}
+	target.ollamaShowCursor = nextCursor
+
+	return missing
+}
+
+func (s *Server) fetchMissingOllamaShow(
+	ctx context.Context,
+	target *upstreamTarget,
+	missing []string,
+	now time.Time,
+) bool {
+	batchCtx, cancel := context.WithTimeout(ctx, runtimePollTimeout)
+	defer cancel()
+
+	updated := false
+	for _, id := range missing {
+		if batchCtx.Err() != nil {
+			if ctx.Err() == nil {
+				// Record short retry backoff for unfetched IDs so the next tick advances past stalled models.
+				for _, remID := range missing {
+					if _, seen := target.ollamaMeta[remID]; !seen || !now.Before(target.ollamaMeta[remID].expiresAt) {
+						prev := target.ollamaMeta[remID].meta
+						target.ollamaMeta[remID] = ollamaCacheEntry{meta: prev, expiresAt: now.Add(ollamaShowRetryTTL)}
+					}
+				}
+			}
+
+			return updated
+		}
+
+		meta, err := fetchOllamaShow(batchCtx, target, id)
+		if ctx.Err() != nil {
+			return updated
+		}
+		if err != nil {
+			prev := target.ollamaMeta[id].meta
+			target.ollamaMeta[id] = ollamaCacheEntry{
+				meta:      prev,
+				expiresAt: now.Add(ollamaShowRetryTTL),
+			}
+			s.logger.Debug(
+				"ollama /api/show metadata fetch failed",
+				"upstream", target.id,
+				"model", id,
+				"error", sanitizeTransportError(err).Error(),
+			)
+
+			continue
+		}
+
+		target.ollamaMeta[id] = ollamaCacheEntry{
+			meta:      meta,
+			expiresAt: now.Add(ollamaShowRefreshTTL),
+		}
+		updated = true
+	}
+
+	return updated
+}
+
+func applyOllamaMeta(target *upstreamTarget, discoveredIDs []string, rt *policy.UpstreamRuntime) {
+	if rt.Models == nil {
+		rt.Models = make(map[string]policy.ModelRuntime, len(discoveredIDs))
+	}
+	for _, id := range discoveredIDs {
+		entry, ok := target.ollamaMeta[id]
+		meta := entry.meta
+		if !ok || (meta.Kind == "" && meta.ContextWindow <= 0 && !meta.Capabilities.HasAny()) {
+			continue
+		}
+		mr, loaded := rt.Models[id]
+		if !loaded {
+			rt.Models[id] = policy.ModelRuntime{
+				State:         policy.ModelStateUnloaded,
+				Kind:          meta.Kind,
+				ContextWindow: meta.ContextWindow,
+				Capabilities:  meta.Capabilities,
+			}
+
+			continue
+		}
+		if mr.Kind == "" && meta.Kind != "" {
+			mr.Kind = meta.Kind
+		}
+		// Keep live /api/ps context_length over static Modelfile num_ctx when loaded.
+		if mr.ContextWindow <= 0 && meta.ContextWindow > 0 {
+			mr.ContextWindow = meta.ContextWindow
+		}
+		mr.Capabilities = mr.Capabilities.MergeDefaults(meta.Capabilities)
+		rt.Models[id] = mr
+	}
+}
+
+func fetchOllamaShow(ctx context.Context, target *upstreamTarget, modelID string) (policy.ModelRuntime, error) {
+	reqBody, err := json.Marshal(struct {
+		Model string `json:"model"`
+	}{Model: modelID})
+	if err != nil {
+		return policy.ModelRuntime{}, err
+	}
+
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		target.url.String()+"/api/show",
+		bytes.NewReader(reqBody),
+	)
+	if err != nil {
+		return policy.ModelRuntime{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if target.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+target.apiKey)
+	}
+
+	resp, err := target.httpClient.Do(req)
+	if err != nil {
+		return policy.ModelRuntime{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return policy.ModelRuntime{}, fmt.Errorf("upstream /api/show returned HTTP %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsMaxBodyBytes))
+	if err != nil {
+		return policy.ModelRuntime{}, err
+	}
+
+	return parseOllamaShow(body)
+}
+
+func parseOllamaShow(body []byte) (policy.ModelRuntime, error) {
+	var payload struct {
+		Capabilities []string `json:"capabilities"`
+		Parameters   string   `json:"parameters"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return policy.ModelRuntime{}, fmt.Errorf("decode ollama show: %w", err)
+	}
+
+	var meta policy.ModelRuntime
+	hasEmbedding := false
+	hasCompletion := false
+	for _, raw := range payload.Capabilities {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "embedding":
+			hasEmbedding = true
+		case "completion", "chat", "insert":
+			hasCompletion = true
+		case "tools":
+			meta.Capabilities.Tools = new(true)
+		case "vision":
+			meta.Capabilities.Vision = new(true)
+		case "thinking", "reasoning":
+			meta.Capabilities.Reasoning = new(true)
+		}
+	}
+	if hasEmbedding && !hasCompletion {
+		meta.Kind = string(config.ModelKindEmbedding)
+	} else if hasCompletion {
+		meta.Kind = string(config.ModelKindChat)
+	}
+
+	if n := parseOllamaParametersNumCtx(payload.Parameters); n > 0 {
+		meta.ContextWindow = n
+	}
+
+	return meta, nil
+}
+
+func parseOllamaParametersNumCtx(parameters string) int {
+	ctxLen := 0
+	for line := range strings.SplitSeq(parameters, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "num_ctx") {
+			if n, err := strconv.Atoi(fields[1]); err == nil && n > 0 {
+				ctxLen = n
+			}
+		}
+	}
+
+	return ctxLen
 }

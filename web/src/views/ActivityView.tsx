@@ -512,6 +512,9 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
               onChange={(e) => updateFilters({ client: (e.currentTarget as HTMLSelectElement).value })}
             >
               <option value="">All clients</option>
+              {filters.client && !portalStatus.me.clients.some((c) => c.id === filters.client) && (
+                <option value={filters.client}>{filters.client}</option>
+              )}
               {portalStatus.me.clients.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.key ? `${c.key.name} (${c.id})` : c.id}

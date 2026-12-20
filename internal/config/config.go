@@ -141,6 +141,23 @@ func (c ModelCapabilities) HasAny() bool {
 	return c.Tools != nil || c.Reasoning != nil || c.Vision != nil
 }
 
+// MergeDefaults returns a copy of c with any nil capability flags filled from fallback.
+// Explicit false values in c are preserved because they are non-nil pointers.
+func (c ModelCapabilities) MergeDefaults(fallback ModelCapabilities) ModelCapabilities {
+	out := c
+	if out.Tools == nil && fallback.Tools != nil {
+		out.Tools = fallback.Tools
+	}
+	if out.Reasoning == nil && fallback.Reasoning != nil {
+		out.Reasoning = fallback.Reasoning
+	}
+	if out.Vision == nil && fallback.Vision != nil {
+		out.Vision = fallback.Vision
+	}
+
+	return out
+}
+
 // ModelConfig holds optional per-model display and client-setup metadata.
 type ModelConfig struct {
 	Kind            string            `koanf:"kind"`

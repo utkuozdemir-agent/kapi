@@ -466,9 +466,9 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
       const isTtft = timelineMetric === 'ttft'
       const isDecode = timelineMetric === 'decode'
       const rawData = isTtft
-        ? (timeseries.bucket_ttft_p50_ms ?? [])
+        ? (timeseries.bucket_ttft_p50_ms ?? []).map((v) => (v > 0 ? v : null))
         : isDecode
-          ? (timeseries.bucket_decode_tps ?? [])
+          ? (timeseries.bucket_decode_tps ?? []).map((v) => (v > 0 ? v : null))
           : (timeseries.bucket_active_seconds ?? [])
       const color = isTtft ? theme.warn : isDecode ? theme.purple : theme.info
       return {
@@ -477,6 +477,7 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
           ...tip,
           trigger: 'axis',
           valueFormatter: (v) => {
+            if (v == null || Number.isNaN(Number(v))) return '-'
             const n = Number(v)
             if (isTtft) return `${Math.round(n)}ms`
             if (isDecode) return `${n.toFixed(1)} tok/s`
@@ -505,6 +506,7 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
             name: isTtft ? 'TTFT p50' : isDecode ? 'Decode tok/s' : 'Active compute',
             type: isTtft || isDecode ? 'line' : 'bar',
             barMaxWidth: 28,
+            connectNulls: false,
             smooth: 0.3,
             showSymbol: false,
             lineStyle: { width: 2.5, color },

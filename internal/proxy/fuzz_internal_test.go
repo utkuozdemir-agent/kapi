@@ -10,14 +10,14 @@ import (
 )
 
 func FuzzParseDiscoveredModels(f *testing.F) {
-	f.Add([]byte(`{"object":"list","data":[{"id":"m1","model_type":"vlm","max_model_len":131072}]}`), "llm", "")
-	f.Add([]byte(`{"data":[{"id":"m2","context_window":65536,"max_model_len":131072}]}`), "llm", "")
-	f.Add([]byte(`{"data":[{"id":"m3","context_window":-1,"max_model_len":-5}]}`), "llm", "")
-	f.Add([]byte(`{"data":[{"id":"s1","model_type":"audio_stt"},{"id":"d1","type":"decision"}]}`), "llm", "chat")
-	f.Add([]byte(`{"data":[{"id":"i1"}]}`), "images", "image")
-	f.Add([]byte(`{"data":[{"id":"r1","status":{"value":"loaded"}},{"id":"r2","status":"ready"}]}`), "llama", "")
-	f.Add([]byte(`{invalid`), "llm", "")
-	f.Add([]byte(`null`), "llm", "")
+	f.Add([]byte(`{"object":"list","data":[{"id":"m1","model_type":"vlm","max_model_len":131072}]}`), "llm")
+	f.Add([]byte(`{"data":[{"id":"m2","context_window":65536,"max_model_len":131072}]}`), "llm")
+	f.Add([]byte(`{"data":[{"id":"m3","context_window":-1,"max_model_len":-5}]}`), "llm")
+	f.Add([]byte(`{"data":[{"id":"s1","model_type":"audio_stt"},{"id":"d1","type":"decision"}]}`), "llm")
+	f.Add([]byte(`{"data":[{"id":"i1"}]}`), "images")
+	f.Add([]byte(`{"data":[{"id":"r1","status":{"value":"loaded"}},{"id":"r2","status":"ready"}]}`), "llama")
+	f.Add([]byte(`{invalid`), "llm")
+	f.Add([]byte(`null`), "llm")
 
 	validKinds := map[string]bool{
 		"":                                true,
@@ -29,9 +29,9 @@ func FuzzParseDiscoveredModels(f *testing.F) {
 		string(config.ModelKindDecision):  true,
 	}
 
-	f.Fuzz(func(t *testing.T, data []byte, upstreamName, defaultKind string) {
+	f.Fuzz(func(t *testing.T, data []byte, upstreamName string) {
 		_ = parseRawModelItems(data)
-		models, err := parseDiscoveredModels(data, upstreamName, defaultKind)
+		models, err := parseDiscoveredModels(data, upstreamName)
 		if err != nil {
 			return
 		}
@@ -59,7 +59,7 @@ func TestParseDiscoveredModelsContextWindow(t *testing.T) {
 		{"id":"absent","model_type":"embedding"}
 	]}`)
 
-	got, err := parseDiscoveredModels(raw, "default", "")
+	got, err := parseDiscoveredModels(raw, "default")
 	require.NoError(t, err)
 	require.Len(t, got, 4)
 	require.Equal(t, 65536, got[0].ContextWindow)

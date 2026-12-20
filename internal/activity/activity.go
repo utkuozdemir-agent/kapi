@@ -920,7 +920,21 @@ func buildWhere(q Query, includeCursors bool) (string, []any) {
 	}
 
 	if q.Reason != "" {
-		clauses = append(clauses, "reason = ?")
+		switch q.Reason {
+		case "client_canceled":
+			clauses = append(clauses, "(reason = ? OR (reason = '' AND status = 499))")
+		case "upstream_capacity":
+			clauses = append(clauses, "(reason = ? OR (reason = '' AND status = 429))")
+		case "upstream_error":
+			clauses = append(clauses, "(reason = ? OR (reason = '' AND status >= 500))")
+		case "request_error":
+			clauses = append(
+				clauses,
+				"(reason = ? OR (reason = '' AND (status < 200 OR (status >= 400 AND status < 500 AND status != 429 AND status != 499))))",
+			)
+		default:
+			clauses = append(clauses, "reason = ?")
+		}
 		args = append(args, q.Reason)
 	}
 

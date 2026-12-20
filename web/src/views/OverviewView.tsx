@@ -175,7 +175,7 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                               )}
                             </>
                           ) : (
-                            <span class="warn">Waiting for first token</span>
+                            <span class="warn">In progress</span>
                           )}
                         </span>
                       </td>

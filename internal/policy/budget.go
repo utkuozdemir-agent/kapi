@@ -438,24 +438,7 @@ func buildBudgetReleases(
 		return raw
 	}
 
-	firstAt := raw[0].At
-	lastAt := raw[len(raw)-1].At
-	span := max(lastAt-firstAt, 1)
-	step := max((span+maxBudgetReleaseSteps-1)/maxBudgetReleaseSteps, 60)
-
-	merged := make([]BudgetRelease, 0, maxBudgetReleaseSteps)
-	lastIdx := int64(-1)
-	for _, r := range raw {
-		idx := min((r.At-firstAt)/step, maxBudgetReleaseSteps-1)
-		if idx == lastIdx && len(merged) > 0 {
-			merged[len(merged)-1].Seconds += r.Seconds
-		} else {
-			merged = append(merged, BudgetRelease{At: r.At, Seconds: r.Seconds})
-			lastIdx = idx
-		}
-	}
-
-	return merged
+	return raw[:maxBudgetReleaseSteps]
 }
 
 func budgetAvailableAt(

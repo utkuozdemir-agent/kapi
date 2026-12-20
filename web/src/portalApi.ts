@@ -67,8 +67,6 @@ export interface PortalUsageQuery {
   kind?: string
   endpoint?: string
   stream?: boolean
-  since?: string
-  until?: string
   tz_offset_minutes?: number
 }
 

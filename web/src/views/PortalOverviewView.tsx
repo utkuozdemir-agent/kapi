@@ -453,7 +453,7 @@ export function PortalOverviewView({
                               )}
                             </>
                           ) : (
-                            <span class="warn">Waiting for first token</span>
+                            <span class="warn">In progress</span>
                           )}
                         </span>
                       </td>
@@ -575,7 +575,7 @@ export function PortalOverviewView({
             >
               Enabled ({enabledModels.length})
             </button>
-            {loadedModels.length > 0 && (
+            {(loadedModels.length > 0 || statusFilter === 'loaded') && (
               <button
                 type="button"
                 class={`seg${statusFilter === 'loaded' ? ' active' : ''}`}
@@ -584,7 +584,7 @@ export function PortalOverviewView({
                 Loaded ({loadedModels.length})
               </button>
             )}
-            {disabledCount > 0 && (
+            {(disabledCount > 0 || statusFilter === 'disabled') && (
               <button
                 type="button"
                 class={`seg${statusFilter === 'disabled' ? ' active' : ''}`}

@@ -919,7 +919,7 @@ func (s *Server) buildAdminModel(snap policy.Snapshot, m string, ranks map[strin
 		am.Scores = sc
 	}
 
-	applyAdminModelMeta(&am, mc, snap.ModelContextWindows[m])
+	applyAdminModelMeta(&am, mc, snap.ModelContextWindows[m], snap.ModelCapabilities[m])
 
 	return am
 }
@@ -946,7 +946,12 @@ func buildAdminActiveRequests(list []policy.ActiveRequestSnapshot) []api.ActiveR
 	return out
 }
 
-func applyAdminModelMeta(am *api.Model, mc config.ModelConfig, discoveredCtx int) {
+func applyAdminModelMeta(
+	am *api.Model,
+	mc config.ModelConfig,
+	discoveredCtx int,
+	discoveredCaps config.ModelCapabilities,
+) {
 	if mc.ContextWindow != nil {
 		am.ContextWindow = mc.ContextWindow
 	} else if discoveredCtx > 0 {
@@ -955,11 +960,12 @@ func applyAdminModelMeta(am *api.Model, mc config.ModelConfig, discoveredCtx int
 	if mc.MaxOutputTokens != nil {
 		am.MaxOutputTokens = mc.MaxOutputTokens
 	}
-	if mc.Capabilities.HasAny() {
+	caps := mc.Capabilities.MergeDefaults(discoveredCaps)
+	if caps.HasAny() {
 		am.Capabilities = &api.ModelCapabilities{
-			Tools:     mc.Capabilities.Tools,
-			Reasoning: mc.Capabilities.Reasoning,
-			Vision:    mc.Capabilities.Vision,
+			Tools:     caps.Tools,
+			Reasoning: caps.Reasoning,
+			Vision:    caps.Vision,
 		}
 	}
 }

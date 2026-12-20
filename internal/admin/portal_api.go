@@ -789,17 +789,20 @@ func (s *Server) buildMemberModel(
 
 	if mc.ContextWindow != nil {
 		pm.ContextWindow = mc.ContextWindow
-	} else if cw := snap.ModelContextWindows[modelID]; cw > 0 {
-		pm.ContextWindow = &cw
+	} else if allowed {
+		if cw := snap.ModelContextWindows[modelID]; cw > 0 {
+			pm.ContextWindow = &cw
+		}
 	}
 	if mc.MaxOutputTokens != nil {
 		pm.MaxOutputTokens = mc.MaxOutputTokens
 	}
-	if mc.Capabilities.HasAny() {
+	caps := mc.Capabilities.MergeDefaults(snap.ModelCapabilities[modelID])
+	if caps.HasAny() {
 		pm.Capabilities = &portalapi.ModelCapabilities{
-			Tools:     mc.Capabilities.Tools,
-			Reasoning: mc.Capabilities.Reasoning,
-			Vision:    mc.Capabilities.Vision,
+			Tools:     caps.Tools,
+			Reasoning: caps.Reasoning,
+			Vision:    caps.Vision,
 		}
 	}
 	if allowed {
