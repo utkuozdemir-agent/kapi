@@ -251,6 +251,10 @@ export interface components {
         };
         MemberModel: {
             id: string;
+            /** @description Whether the authenticated caller is currently allowed to call this model. False when disabled by admin. */
+            enabled: boolean;
+            /** @description Present and true only for admin callers when the model is turned off for members. */
+            admin_only?: boolean;
             kind?: components["schemas"]["ModelKind"];
             upstream?: string;
             url?: string;
@@ -359,6 +363,8 @@ export interface components {
             status: number;
             denied: boolean;
             reason?: string;
+            /** @description Optional human-readable denial detail, such as which user held a blocking reservation. */
+            reason_detail?: string;
             /** Format: int64 */
             duration_ms?: number;
             /** Format: int64 */

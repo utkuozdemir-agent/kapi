@@ -362,12 +362,15 @@ type ActivityEvent struct {
 	Model           string                 `json:"model"`
 	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
 	Reason          *string                `json:"reason,omitempty"`
-	Status          int                    `json:"status"`
-	Stream          bool                   `json:"stream"`
-	TtftMs          *int64                 `json:"ttft_ms,omitempty"`
-	Upstream        string                 `json:"upstream"`
-	User            string                 `json:"user"`
-	UserName        string                 `json:"user_name"`
+
+	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking reservation.
+	ReasonDetail *string `json:"reason_detail,omitempty"`
+	Status       int     `json:"status"`
+	Stream       bool    `json:"stream"`
+	TtftMs       *int64  `json:"ttft_ms,omitempty"`
+	Upstream     string  `json:"upstream"`
+	User         string  `json:"user"`
+	UserName     string  `json:"user_name"`
 }
 
 // ActivityEventListener defines model for ActivityEvent.Listener.

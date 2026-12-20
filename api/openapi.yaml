@@ -1194,6 +1194,9 @@ components:
           type: boolean
         reason:
           type: string
+        reason_detail:
+          type: string
+          description: Optional human-readable denial detail, such as which user held a blocking reservation.
         duration_ms:
           type: integer
           format: int64

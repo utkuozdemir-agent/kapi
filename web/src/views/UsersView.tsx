@@ -13,8 +13,9 @@ import {
 import { Drawer } from '../components/Drawer'
 import { InfoTip } from '../components/InfoTip'
 import { Popover } from '../components/Popover'
+import { ReasonPill } from '../components/ReasonPill'
 import { budgetPercentLabel, budgetTone } from '../components/UsageLimitsCard'
-import { denialReasonLabel, formatAge, formatClockWithRemaining, formatElapsedMs, formatTokens } from '../format'
+import { formatAge, formatClockWithRemaining, formatElapsedMs, formatTokens } from '../format'
 
 interface UsersViewProps {
   status: Status
@@ -1012,7 +1013,7 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                           <span class={`badge ${ev.denied ? 'warn' : ev.status >= 400 ? 'fail' : 'ok'} num`}>
                             {ev.status}
                           </span>{' '}
-                          {ev.reason && <span class="cell-sub">{denialReasonLabel(ev.reason)}</span>}
+                          {ev.reason && <ReasonPill reason={ev.reason} detail={ev.reason_detail} />}
                         </td>
                         <td class="right mono num">
                           {ev.duration_ms ? formatElapsedMs(ev.duration_ms) : '-'}

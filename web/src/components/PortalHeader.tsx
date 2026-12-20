@@ -35,7 +35,7 @@ export function PortalHeader({ status, previewMode, onNavigate, onNotify }: Port
           })
           .join('\n')
       : status.upstream.healthy
-        ? `${status.upstream.model_count ?? status.models.length} models`
+        ? `${status.upstream.model_count ?? status.models.filter((m) => m.enabled).length} models`
         : 'Upstream unavailable'
 
   const copyProxyURL = async () => {

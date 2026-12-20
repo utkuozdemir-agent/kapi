@@ -54,6 +54,12 @@ export function PortalOverviewView({
   const [search, setSearch] = useState('')
   const showUpstreamCol = (status.upstreams?.length ?? 0) > 1
   const badge = accessLabel(status.me.access, Boolean(exhaustedBudgetSummary(status.me.budgets)))
+  const enabledModels = useMemo(() => status.models.filter((m) => m.enabled), [status.models])
+  const disabledCount = status.models.length - enabledModels.length
+  const adminOnlyCount = useMemo(
+    () => status.models.filter((m) => m.enabled && m.admin_only).length,
+    [status.models],
+  )
 
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -63,6 +69,8 @@ export function PortalOverviewView({
     return status.models.filter((m) => {
       if (m.id.toLowerCase().includes(q)) return true
       if (m.kind?.toLowerCase().includes(q)) return true
+      if (!m.enabled && ('disabled'.includes(q) || 'admin'.includes(q))) return true
+      if (m.admin_only && 'admin'.includes(q)) return true
       return Boolean(m.tags?.some((t) => t.toLowerCase().includes(q)))
     })
   }, [status.models, search])
@@ -122,13 +130,22 @@ export function PortalOverviewView({
               label="About available models"
             />
           </div>
-          <div class="kpi-value num">{status.models.length}</div>
+          <div class="kpi-value num">{enabledModels.length}</div>
           <div class="kpi-sub">
             {(() => {
+              const parts: string[] = []
               const allKnown =
-                status.models.length > 0 && status.models.every((m) => Boolean(m.runtime))
-              const loadedCount = status.models.filter((m) => m.runtime?.state === 'loaded').length
-              return allKnown ? `${loadedCount} loaded · ` : ''
+                enabledModels.length > 0 && enabledModels.every((m) => Boolean(m.runtime))
+              if (allKnown) {
+                const loadedCount = enabledModels.filter((m) => m.runtime?.state === 'loaded').length
+                parts.push(`${loadedCount} loaded`)
+              }
+              if (disabledCount > 0) {
+                parts.push(`${disabledCount} disabled`)
+              } else if (adminOnlyCount > 0) {
+                parts.push(`${adminOnlyCount} admin only`)
+              }
+              return parts.length > 0 ? `${parts.join(' · ')} · ` : ''
             })()}
             <a
               href="/usage"
@@ -243,15 +260,38 @@ export function PortalOverviewView({
               </thead>
               <tbody>
                 {filteredModels.map((m) => (
-                  <tr key={m.id}>
+                  <tr key={m.id} class={m.enabled ? undefined : 'row-disabled'}>
                     <td>
                       <div class="model-cell">
                         {m.url ? (
-                          <a href={m.url} target="_blank" rel="noopener noreferrer" class="mono">
+                          <a
+                            href={m.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class={m.enabled ? 'mono' : 'mono muted'}
+                          >
                             {m.id}
                           </a>
                         ) : (
-                          <span class="mono">{m.id}</span>
+                          <span class={m.enabled ? 'mono' : 'mono muted'}>{m.id}</span>
+                        )}
+                        {!m.enabled && (
+                          <>
+                            <span class="pill">Disabled by admin</span>
+                            <InfoTip
+                              text="This model is turned off for your account by the administrator."
+                              label="Model disabled by admin"
+                            />
+                          </>
+                        )}
+                        {m.enabled && m.admin_only && (
+                          <>
+                            <span class="pill purple">Admin only</span>
+                            <InfoTip
+                              text="Turned off for members. Available to your account because you are an admin."
+                              label="Admin only model"
+                            />
+                          </>
                         )}
                         <ModelRuntimeBadge runtime={m.runtime} />
                       </div>

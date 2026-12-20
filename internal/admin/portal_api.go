@@ -336,20 +336,21 @@ func toPortalActivityEvent(rec activity.Record) portalapi.ActivityEvent {
 	}
 
 	ev := portalapi.ActivityEvent{
-		Id:       int64(rec.ID), //nolint:gosec // monotonic ID fits in int64
-		At:       rec.At,
-		Upstream: rec.Upstream,
-		Listener: listener,
-		User:     rec.UserID,
-		UserName: rec.UserName,
-		Client:   rec.ClientID,
-		Model:    rec.Model,
-		Endpoint: rec.Endpoint,
-		Kind:     kind,
-		Stream:   rec.Stream,
-		Status:   rec.Status,
-		Denied:   rec.Denied,
-		Reason:   optional(rec.Reason),
+		Id:           int64(rec.ID), //nolint:gosec // monotonic ID fits in int64
+		At:           rec.At,
+		Upstream:     rec.Upstream,
+		Listener:     listener,
+		User:         rec.UserID,
+		UserName:     rec.UserName,
+		Client:       rec.ClientID,
+		Model:        rec.Model,
+		Endpoint:     rec.Endpoint,
+		Kind:         kind,
+		Stream:       rec.Stream,
+		Status:       rec.Status,
+		Denied:       rec.Denied,
+		Reason:       optional(rec.Reason),
+		ReasonDetail: optional(rec.ReasonDetail),
 	}
 	if rec.Duration > 0 {
 		ms := rec.Duration.Milliseconds()
@@ -420,7 +421,7 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	selfRes := buildSelfReservationConfig(snap, caller.UserID, meAccess, selfReserveAllowed, meBudgets)
 	myReqs, activeUsers := buildMemberActivitySummary(snap.ActiveRequestList, caller.UserID)
 	topUpstream, upstreams := s.buildMemberUpstreams(snap, allowedModels)
-	models := s.buildMemberModels(snap, allowedModels)
+	models := s.buildMemberModels(snap, allowedModels, me.Role == portalapi.Admin)
 
 	maxAPIKeys := s.engine.MaxUserAPIKeys()
 	var proxyURL *string
@@ -656,7 +657,11 @@ func (s *Server) buildMemberUpstreams(
 	return topUpstream, upstreams
 }
 
-func (s *Server) buildMemberModels(snap policy.Snapshot, allowedModels map[string]bool) []portalapi.MemberModel {
+func (s *Server) buildMemberModels(
+	snap policy.Snapshot,
+	allowedModels map[string]bool,
+	isAdmin bool,
+) []portalapi.MemberModel {
 	allowedList := make([]string, 0, len(allowedModels))
 	for _, m := range snap.DiscoveredModels {
 		if allowedModels[m] {
@@ -665,72 +670,95 @@ func (s *Server) buildMemberModels(snap policy.Snapshot, allowedModels map[strin
 	}
 
 	ranks, scoredTotal := computeOverallRanks(allowedList, s.meta.Models)
-	models := make([]portalapi.MemberModel, 0, len(allowedList))
-	for _, m := range allowedList {
-		mc := s.meta.Models[m]
-		kind := portalapi.Chat
-		if mc.Kind != "" {
-			kind = portalapi.ModelKind(mc.Kind)
-		} else if dk := snap.ModelKinds[m]; dk != "" {
-			kind = portalapi.ModelKind(dk)
+	models := make([]portalapi.MemberModel, 0, len(snap.DiscoveredModels))
+	for _, m := range snap.DiscoveredModels {
+		allowed := allowedModels[m]
+		rank := 0
+		if allowed {
+			rank = ranks[m]
 		}
+		models = append(models, s.buildMemberModel(snap, m, allowed, isAdmin, rank, scoredTotal))
+	}
 
-		pm := portalapi.MemberModel{
-			Id:       m,
-			Kind:     &kind,
-			Upstream: optional(snap.ModelUpstreams[m]),
-			Url:      optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
-		}
+	return models
+}
 
-		tags := make([]string, 0, len(mc.Tags))
-		for _, raw := range mc.Tags {
-			if t := strings.TrimSpace(raw); t != "" {
-				tags = append(tags, t)
-			}
-		}
-		if len(tags) > 0 {
-			pm.Tags = &tags
-		}
+func (s *Server) buildMemberModel(
+	snap policy.Snapshot,
+	modelID string,
+	allowed bool,
+	isAdmin bool,
+	rank int,
+	scoredTotal int,
+) portalapi.MemberModel {
+	mc := s.meta.Models[modelID]
+	kind := portalapi.Chat
+	if mc.Kind != "" {
+		kind = portalapi.ModelKind(mc.Kind)
+	} else if dk := snap.ModelKinds[modelID]; dk != "" {
+		kind = portalapi.ModelKind(dk)
+	}
 
-		if mc.Scores.HasAny() {
-			ps := &portalapi.ModelScores{
-				Overall: mc.Scores.Overall,
-				Coding:  mc.Scores.Coding,
-				General: mc.Scores.General,
-				Source:  optional(strings.TrimSpace(mc.Scores.Source)),
-			}
-			if r := ranks[m]; r > 0 && scoredTotal >= 2 {
-				ps.Rank = &r
-				ps.ScoredTotal = &scoredTotal
-			}
-			pm.Scores = ps
-		}
+	pm := portalapi.MemberModel{
+		Id:       modelID,
+		Enabled:  allowed,
+		Kind:     &kind,
+		Upstream: optional(snap.ModelUpstreams[modelID]),
+		Url:      optional(resolveModelURL(modelID, mc.URL, s.meta.ModelURLTemplate)),
+	}
+	if isAdmin && !snap.ModelMemberEnabled[modelID] {
+		v := true
+		pm.AdminOnly = &v
+	}
 
-		if mc.ContextWindow != nil {
-			pm.ContextWindow = mc.ContextWindow
-		} else if cw := snap.ModelContextWindows[m]; cw > 0 {
-			pm.ContextWindow = &cw
+	tags := make([]string, 0, len(mc.Tags))
+	for _, raw := range mc.Tags {
+		if t := strings.TrimSpace(raw); t != "" {
+			tags = append(tags, t)
 		}
-		if mc.MaxOutputTokens != nil {
-			pm.MaxOutputTokens = mc.MaxOutputTokens
+	}
+	if len(tags) > 0 {
+		pm.Tags = &tags
+	}
+
+	if mc.Scores.HasAny() {
+		ps := &portalapi.ModelScores{
+			Overall: mc.Scores.Overall,
+			Coding:  mc.Scores.Coding,
+			General: mc.Scores.General,
+			Source:  optional(strings.TrimSpace(mc.Scores.Source)),
 		}
-		if mc.Capabilities.HasAny() {
-			pm.Capabilities = &portalapi.ModelCapabilities{
-				Tools:     mc.Capabilities.Tools,
-				Reasoning: mc.Capabilities.Reasoning,
-				Vision:    mc.Capabilities.Vision,
-			}
+		if allowed && rank > 0 && scoredTotal >= 2 {
+			ps.Rank = &rank
+			ps.ScoredTotal = &scoredTotal
 		}
-		if mr, ok := snap.ModelRuntime[m]; ok && mr.State != "" {
+		pm.Scores = ps
+	}
+
+	if mc.ContextWindow != nil {
+		pm.ContextWindow = mc.ContextWindow
+	} else if cw := snap.ModelContextWindows[modelID]; cw > 0 {
+		pm.ContextWindow = &cw
+	}
+	if mc.MaxOutputTokens != nil {
+		pm.MaxOutputTokens = mc.MaxOutputTokens
+	}
+	if mc.Capabilities.HasAny() {
+		pm.Capabilities = &portalapi.ModelCapabilities{
+			Tools:     mc.Capabilities.Tools,
+			Reasoning: mc.Capabilities.Reasoning,
+			Vision:    mc.Capabilities.Vision,
+		}
+	}
+	if allowed {
+		if mr, ok := snap.ModelRuntime[modelID]; ok && mr.State != "" {
 			pm.Runtime = &portalapi.MemberModelRuntime{
 				State: portalapi.ModelLoadState(mr.State),
 			}
 		}
-
-		models = append(models, pm)
 	}
 
-	return models
+	return pm
 }
 
 // Keep in sync with web/src/portalPreview.ts (admin read-only "View as user" preview).

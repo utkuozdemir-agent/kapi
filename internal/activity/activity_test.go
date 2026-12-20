@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -209,7 +210,7 @@ func TestStoreDiskPersistenceWALAndSchemaVersion(t *testing.T) {
 
 	var version int
 	require.NoError(t, rawDB.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&version))
-	require.Equal(t, 1, version)
+	require.Equal(t, 2, version)
 }
 
 func TestStoreRetentionPruning(t *testing.T) {
@@ -353,4 +354,66 @@ func TestLoadActiveTimeBuckets(t *testing.T) {
 	require.Equal(t, int64(5*time.Second), buckets[0].DurationNs)
 	require.Equal(t, "bob", buckets[1].UserID)
 	require.Equal(t, int64(20*time.Second), buckets[1].DurationNs)
+}
+
+func TestMigrationV2AndReasonDetail(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v1.db")
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `
+		CREATE TABLE request_events (
+			id INTEGER PRIMARY KEY,
+			at_unix_ns INTEGER NOT NULL,
+			upstream TEXT NOT NULL DEFAULT 'default',
+			listener TEXT NOT NULL DEFAULT '',
+			user_id TEXT NOT NULL DEFAULT '',
+			user_name TEXT NOT NULL DEFAULT '',
+			client_id TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			endpoint TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT 'chat',
+			stream INTEGER NOT NULL DEFAULT 0,
+			status INTEGER NOT NULL DEFAULT 0,
+			denied INTEGER NOT NULL DEFAULT 0,
+			reason TEXT NOT NULL DEFAULT '',
+			duration_ns INTEGER NOT NULL DEFAULT 0,
+			ttft_ns INTEGER NOT NULL DEFAULT 0,
+			decode_seconds REAL NOT NULL DEFAULT 0,
+			has_usage INTEGER NOT NULL DEFAULT 0,
+			input_tokens INTEGER NOT NULL DEFAULT 0,
+			cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+			output_tokens INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT INTO request_events (id, at_unix_ns, user_id, user_name, status, denied, reason)
+		VALUES (1, 1700000000000000000, 'bob', 'Bob', 503, 1, 'auto_reserve');
+		PRAGMA user_version = 1;
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	store, err := activity.Open(activity.Options{Path: dbPath})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Legacy v1 row stays readable with empty ReasonDetail.
+	oldRec, ok := store.Get(1)
+	require.True(t, ok)
+	require.Equal(t, "auto_reserve", oldRec.Reason)
+	require.Empty(t, oldRec.ReasonDetail)
+
+	// New row persists ReasonDetail and truncates to 256 runes.
+	longDetail := strings.Repeat("é", 300)
+	recorded := store.Record(activity.Record{
+		UserID:       "bob",
+		UserName:     "Bob",
+		Status:       503,
+		Denied:       true,
+		Reason:       "auto_reserve",
+		ReasonDetail: "  " + longDetail + "  ",
+	})
+	store.Flush()
+
+	got, ok := store.Get(recorded.ID)
+	require.True(t, ok)
+	require.Len(t, []rune(got.ReasonDetail), 256)
 }

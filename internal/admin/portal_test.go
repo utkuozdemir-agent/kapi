@@ -383,7 +383,6 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 		portalUpstreamErrCanary,
 		portalAlicePauseCanary,
 		portalAliceClientCanary,
-		portalAdminOnlyModelID,
 		f.cfg.UI.DashboardURL,
 		f.cfg.UI.ProxyURL,
 	} {
@@ -395,10 +394,22 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	require.Equal(t, "bob", st.Me.Id)
 	require.Empty(t, st.Requests)
 	require.Equal(t, []string{"Alice"}, st.ActiveUsers)
-	require.Len(t, st.Models, 1)
-	require.Equal(t, portalMemberModelID, st.Models[0].Id)
-	require.NotNil(t, st.Models[0].Runtime)
-	require.Equal(t, portalapi.Loaded, st.Models[0].Runtime.State)
+	require.Len(t, st.Models, 2)
+	byID := make(map[string]portalapi.MemberModel, len(st.Models))
+	for _, m := range st.Models {
+		byID[m.Id] = m
+	}
+	memberModel, ok := byID[portalMemberModelID]
+	require.True(t, ok)
+	require.True(t, memberModel.Enabled)
+	require.Nil(t, memberModel.AdminOnly)
+	require.NotNil(t, memberModel.Runtime)
+	require.Equal(t, portalapi.Loaded, memberModel.Runtime.State)
+	adminOnlyModel, ok := byID[portalAdminOnlyModelID]
+	require.True(t, ok)
+	require.False(t, adminOnlyModel.Enabled)
+	require.Nil(t, adminOnlyModel.AdminOnly)
+	require.Nil(t, adminOnlyModel.Runtime)
 	require.NotContains(t, body, "memory_used_bytes")
 	require.NotContains(t, body, "memory_limit_bytes")
 	require.NotContains(t, body, "memory_bytes")
@@ -408,6 +419,22 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	require.Equal(t, 7200, *st.SelfReservation.MaxDurationSeconds)
 	require.NotNil(t, st.SelfReservation.MaxDuration)
 	require.Equal(t, "2h", *st.SelfReservation.MaxDuration)
+
+	// Admin caller sees both models enabled, with admin_only set only on the model turned off for members.
+	adminStRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalAliceIdentity, "", nil)
+	require.Equal(t, http.StatusOK, adminStRec.Code)
+	var adminSt portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(adminStRec.Body.Bytes(), &adminSt))
+	require.Len(t, adminSt.Models, 2)
+	adminByID := make(map[string]portalapi.MemberModel, len(adminSt.Models))
+	for _, m := range adminSt.Models {
+		adminByID[m.Id] = m
+	}
+	require.True(t, adminByID[portalMemberModelID].Enabled)
+	require.Nil(t, adminByID[portalMemberModelID].AdminOnly)
+	require.True(t, adminByID[portalAdminOnlyModelID].Enabled)
+	require.NotNil(t, adminByID[portalAdminOnlyModelID].AdminOnly)
+	require.True(t, *adminByID[portalAdminOnlyModelID].AdminOnly)
 
 	// /me/activity is strictly scoped to Bob.
 	actRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/activity", portalBobIdentity, "", nil)
@@ -709,7 +736,9 @@ func FuzzPortalEndpoints(f *testing.F) {
 		}
 		if strings.EqualFold(strings.TrimSpace(identity), portalBobIdentity) {
 			require.NotContains(t, resp, portalAliceClientCanary)
-			require.NotContains(t, resp, portalAdminOnlyModelID)
+			if !strings.HasPrefix(target, "/api/v1/me/status") {
+				require.NotContains(t, resp, portalAdminOnlyModelID)
+			}
 		}
 	})
 }

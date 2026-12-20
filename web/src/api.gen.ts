@@ -757,6 +757,8 @@ export interface components {
             status: number;
             denied: boolean;
             reason?: string;
+            /** @description Optional human-readable denial detail, such as which user held a blocking reservation. */
+            reason_detail?: string;
             /** Format: int64 */
             duration_ms?: number;
             /** Format: int64 */

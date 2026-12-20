@@ -528,10 +528,16 @@ components:
           description: Auto-Reserve only. How long it is held after the holder's last triggering request ends.
     MemberModel:
       type: object
-      required: [id]
+      required: [id, enabled]
       properties:
         id:
           type: string
+        enabled:
+          type: boolean
+          description: Whether the authenticated caller is currently allowed to call this model. False when disabled by admin.
+        admin_only:
+          type: boolean
+          description: Present and true only for admin callers when the model is turned off for members.
         kind:
           $ref: "#/components/schemas/ModelKind"
         upstream:
@@ -741,6 +747,9 @@ components:
           type: boolean
         reason:
           type: string
+        reason_detail:
+          type: string
+          description: Optional human-readable denial detail, such as which user held a blocking reservation.
         duration_ms:
           type: integer
           format: int64

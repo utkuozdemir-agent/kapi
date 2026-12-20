@@ -447,20 +447,41 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 
 	// ~5% policy denials.
 	if rng.Float64() < 0.055 {
+		reason := pickDenialReason(rng)
+		holder := "Alice"
+		if u.name == "Alice" {
+			holder = "Bob"
+		}
+		var detail string
+		switch reason {
+		case "auto_reserve":
+			detail = "Server is currently in use by " + holder + " (auto-reserved)"
+		case "reservation":
+			detail = "Server is reserved by " + holder
+		case "paused":
+			detail = "Your access is paused"
+		case "server_busy":
+			detail = "Server is at capacity, retry in 8s"
+		case "model_disabled":
+			detail = "Model \"" + m.id + "\" is not enabled for your account"
+		case "budget_exceeded":
+			detail = "5h budget exhausted, available again in 12m"
+		}
 		return activity.Record{
-			At:       at,
-			Upstream: m.upstream,
-			Listener: activity.ListenerProxy,
-			UserID:   u.id,
-			UserName: u.name,
-			ClientID: c.id,
-			Model:    m.id,
-			Endpoint: m.endpoint,
-			Kind:     m.kind,
-			Stream:   false,
-			Status:   http.StatusServiceUnavailable,
-			Denied:   true,
-			Reason:   pickDenialReason(rng),
+			At:           at,
+			Upstream:     m.upstream,
+			Listener:     activity.ListenerProxy,
+			UserID:       u.id,
+			UserName:     u.name,
+			ClientID:     c.id,
+			Model:        m.id,
+			Endpoint:     m.endpoint,
+			Kind:         m.kind,
+			Stream:       false,
+			Status:       http.StatusServiceUnavailable,
+			Denied:       true,
+			Reason:       reason,
+			ReasonDetail: detail,
 		}
 	}
 

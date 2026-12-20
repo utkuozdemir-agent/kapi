@@ -783,6 +783,14 @@ table.data tbody tr.row-offline {
   opacity: 0.72;
 }
 
+table.data tbody tr.row-disabled {
+  opacity: 0.58;
+}
+
+table.data tbody tr.row-disabled:hover {
+  opacity: 0.78;
+}
+
 table.data th.right,
 table.data td.right {
   text-align: right;
@@ -1146,11 +1154,11 @@ table.users-table tbody td {
 }
 
 .connect-client-card:hover {
-  border-color: var(--line-strong);
+  border-color: var(--muted);
 }
 
 .connect-client-card.active {
-  border-color: var(--accent);
+  border-color: var(--info);
   background: var(--info-bg);
 }
 
@@ -1349,7 +1357,7 @@ table.users-table tbody td {
 }
 
 .pulse-bar {
-  fill: var(--accent);
+  fill: var(--info);
   opacity: 0.82;
   transition: opacity 0.12s ease;
 }
@@ -1424,7 +1432,7 @@ table.users-table tbody td {
 }
 
 .limit-fill.ok {
-  background: var(--accent);
+  background: var(--info);
 }
 
 .limit-fill.warn {

@@ -208,7 +208,7 @@ export function ConnectView({ status, adminStatus, previewMode, onRefresh, onNot
   }, [isAdminAPIKeyMode, adminProxyURL, showPortalAuthToggle, portalAuthTab, portalProxyURL, previewMode])
 
   const allModels: ConnectModel[] = useMemo(
-    () => (adminStatus ? adminStatus.models : status?.models ?? []),
+    () => (adminStatus ? adminStatus.models : (status?.models.filter((m) => m.enabled) ?? [])),
     [adminStatus, status],
   )
   const chatModels = useMemo(() => eligibleChatModels(allModels), [allModels])

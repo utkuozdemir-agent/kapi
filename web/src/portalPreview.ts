@@ -62,6 +62,7 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
 
   const models: MemberModel[] = []
   const countsByUpstream = new Map<string, number>()
+  let enabledCount = 0
   for (const m of status.models) {
     let allowed = m.member_enabled
     if (user.role === 'admin') {
@@ -69,29 +70,37 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
     } else if (overrides.has(m.id)) {
       allowed = overrides.get(m.id) === 'allow'
     }
-    if (!allowed) {
-      continue
-    }
+    const scores = m.scores
+      ? (() => {
+          const { rank: _rank, scored_total: _total, ...rest } = m.scores
+          return rest
+        })()
+      : undefined
     models.push({
       id: m.id,
+      enabled: allowed,
+      admin_only: user.role === 'admin' && !m.member_enabled ? true : undefined,
       kind: m.kind,
       upstream: m.upstream,
       url: m.url,
       tags: m.tags,
-      scores: m.scores,
+      scores,
       context_window: m.context_window,
       max_output_tokens: m.max_output_tokens,
       capabilities: m.capabilities,
-      runtime: m.runtime ? { state: m.runtime.state } : undefined,
+      runtime: allowed && m.runtime ? { state: m.runtime.state } : undefined,
     })
-    if (m.upstream) {
-      countsByUpstream.set(m.upstream, (countsByUpstream.get(m.upstream) ?? 0) + 1)
+    if (allowed) {
+      enabledCount++
+      if (m.upstream) {
+        countsByUpstream.set(m.upstream, (countsByUpstream.get(m.upstream) ?? 0) + 1)
+      }
     }
   }
 
-  // Recompute overall ranks over only the models visible to this user, matching Go computeOverallRanks.
+  // Recompute overall ranks over only the enabled models for this user, matching Go computeOverallRanks.
   const scored = models
-    .filter((m) => m.scores?.overall !== undefined)
+    .filter((m) => m.enabled && m.scores?.overall !== undefined)
     .map((m) => ({ model: m, overall: m.scores!.overall! }))
     .sort((a, b) => b.overall - a.overall)
   if (scored.length >= 2) {
@@ -106,11 +115,6 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
         scored_total: scored.length,
       }
     }
-  } else {
-    for (const s of scored) {
-      const { rank: _rank, scored_total: _total, ...rest } = s.model.scores!
-      s.model.scores = rest
-    }
   }
 
   const upstreams = status.upstreams?.map((u) => ({
@@ -119,14 +123,14 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
     type: u.type,
     healthy: u.healthy,
     checked_at: u.checked_at,
-    model_count: u.id ? (countsByUpstream.get(u.id) ?? 0) : models.length,
+    model_count: u.id ? (countsByUpstream.get(u.id) ?? 0) : enabledCount,
   }))
 
   const topId = status.upstream.id
   const topCount =
     upstreams && upstreams.length > 1 && topId
       ? (countsByUpstream.get(topId) ?? 0)
-      : models.length
+      : enabledCount
 
   const requests = status.requests.filter((r) => r.user === userId)
   const activeSet = new Set<string>()

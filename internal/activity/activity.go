@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite" // register pure-Go sqlite driver
 )
@@ -25,7 +26,8 @@ const (
 	defaultFlushInterval = 100 * time.Millisecond
 	defaultPruneInterval = 10 * time.Minute
 	flushWaitTimeout     = 2 * time.Second
-	latestSchemaVersion  = 1
+	latestSchemaVersion  = 2
+	maxReasonDetailRunes = 256
 )
 
 // Listener identifies which proxy listener received an inference request.
@@ -113,6 +115,7 @@ type Record struct {
 	Status          int
 	Denied          bool
 	Reason          string
+	ReasonDetail    string
 	Duration        time.Duration
 	TTFT            time.Duration
 	DecodeSeconds   float64
@@ -303,7 +306,32 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		}
 	}
 
+	if version < 2 {
+		if err := applyMigrationV2(ctx, db); err != nil {
+			return fmt.Errorf("apply migration v2: %w", err)
+		}
+	}
+
 	return nil
+}
+
+func applyMigrationV2(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, stmt := range []string{
+		`ALTER TABLE request_events ADD COLUMN reason_detail TEXT NOT NULL DEFAULT ''`,
+		`PRAGMA user_version = 2`,
+	} {
+		if _, err = tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func applyMigrationV1(ctx context.Context, db *sql.DB) error {
@@ -368,6 +396,8 @@ func (s *Store) Record(rec Record) Record {
 	if rec.Kind == "" {
 		rec.Kind = KindChat
 	}
+
+	rec.ReasonDetail = truncateRunes(strings.TrimSpace(rec.ReasonDetail), maxReasonDetailRunes)
 
 	s.closeMu.RLock()
 	defer s.closeMu.RUnlock()
@@ -536,9 +566,9 @@ func (s *Store) closeWaiters() {
 
 const insertEventSQL = `INSERT INTO request_events (
 	id, at_unix_ns, upstream, listener, user_id, user_name, client_id, model,
-	endpoint, kind, stream, status, denied, reason, duration_ns, ttft_ns,
+	endpoint, kind, stream, status, denied, reason, reason_detail, duration_ns, ttft_ns,
 	decode_seconds, has_usage, input_tokens, cache_read_tokens, output_tokens
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 func (s *Store) writeBatch(ctx context.Context, batch []Record) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -569,6 +599,7 @@ func (s *Store) writeBatch(ctx context.Context, batch []Record) error {
 			rec.Status,
 			boolToInt(rec.Denied),
 			rec.Reason,
+			rec.ReasonDetail,
 			rec.Duration.Nanoseconds(),
 			rec.TTFT.Nanoseconds(),
 			rec.DecodeSeconds,
@@ -604,7 +635,7 @@ func (s *Store) reportError(op string, err error) {
 }
 
 const selectColumns = `id, at_unix_ns, upstream, listener, user_id, user_name, client_id, model,
-	endpoint, kind, stream, status, denied, reason, duration_ns, ttft_ns,
+	endpoint, kind, stream, status, denied, reason, reason_detail, duration_ns, ttft_ns,
 	decode_seconds, has_usage, input_tokens, cache_read_tokens, output_tokens`
 
 type rowScanner interface {
@@ -639,6 +670,7 @@ func scanRecord(rs rowScanner) (Record, error) {
 		&rec.Status,
 		&deniedInt,
 		&rec.Reason,
+		&rec.ReasonDetail,
 		&durNs,
 		&ttftNs,
 		&rec.DecodeSeconds,
@@ -913,6 +945,14 @@ func orderByFor(sort SortOrder) string {
 	default:
 		return " ORDER BY id DESC"
 	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+
+	return string([]rune(s)[:maxRunes])
 }
 
 func boolToInt(b bool) int {

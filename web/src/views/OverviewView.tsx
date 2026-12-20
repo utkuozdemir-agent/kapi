@@ -3,8 +3,9 @@ import { useEffect, useState } from 'preact/hooks'
 import { apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { OverviewPulse } from '../components/OverviewPulse'
+import { ReasonPill } from '../components/ReasonPill'
 import { UpstreamRuntimePanel } from '../components/UpstreamRuntimePanel'
-import { denialReasonLabel, formatAge, formatElapsedMs, formatElapsedSince, formatTokens } from '../format'
+import { formatAge, formatElapsedMs, formatElapsedSince, formatTokens } from '../format'
 
 interface OverviewViewProps {
   status: Status
@@ -234,7 +235,7 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                       <td>
                         <div class="pill-list">
                           <span class={`badge ${statusTone} num`}>{ev.status}</span>
-                          {ev.reason && <span class="pill">{denialReasonLabel(ev.reason)}</span>}
+                          {ev.reason && <ReasonPill reason={ev.reason} detail={ev.reason_detail} />}
                         </div>
                       </td>
                       <td class="right mono num">{ev.duration_ms ? formatElapsedMs(ev.duration_ms) : '-'}</td>

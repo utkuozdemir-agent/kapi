@@ -12,7 +12,9 @@ import {
 import { Drawer } from '../components/Drawer'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
+import { ReasonPill } from '../components/ReasonPill'
 import {
+  denialReasonDescription,
   denialReasonLabel,
   formatAge,
   formatElapsedMs,
@@ -69,6 +71,7 @@ const REASON_OPTIONS = [
   'paused',
   'maintenance',
   'model_disabled',
+  'budget_exceeded',
   'server_busy',
   'upstream_capacity',
   'upstream_response_too_large',
@@ -731,7 +734,7 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
                       <td>
                         <div class="pill-list">
                           <span class={`badge ${tone} num`}>{ev.status}</span>
-                          {ev.reason && <span class="pill">{denialReasonLabel(ev.reason)}</span>}
+                          {ev.reason && <ReasonPill reason={ev.reason} detail={ev.reason_detail} />}
                         </div>
                       </td>
                       <td class="right mono num">
@@ -794,7 +797,7 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
                   HTTP {selectedEvent.status}
                 </span>
                 {selectedEvent.reason && (
-                  <span class="pill">{denialReasonLabel(selectedEvent.reason)}</span>
+                  <ReasonPill reason={selectedEvent.reason} detail={selectedEvent.reason_detail} />
                 )}
                 {selectedEvent.stream && <span class="pill info">stream</span>}
               </div>
@@ -850,6 +853,12 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
               <dd>{selectedEvent.denied ? 'yes' : 'no'}</dd>
               <dt>Reason</dt>
               <dd class="mono">{selectedEvent.reason || '-'}</dd>
+              {selectedEvent.reason && (
+                <>
+                  <dt>Detail</dt>
+                  <dd>{selectedEvent.reason_detail || denialReasonDescription(selectedEvent.reason)}</dd>
+                </>
+              )}
               <dt>Duration</dt>
               <dd class="mono num">
                 {selectedEvent.duration_ms !== undefined

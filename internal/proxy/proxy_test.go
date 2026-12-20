@@ -1295,3 +1295,64 @@ func TestProxyBudgetExceeded429(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"type":"rate_limit_error"`)
 	require.Contains(t, rec.Body.String(), `"code":"budget_exceeded"`)
 }
+
+func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(
+			[]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`),
+		)
+	}))
+	t.Cleanup(up.Close)
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice", AutoReserve: true},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	store := activity.NewStore(100, time.Now)
+	t.Cleanup(func() { _ = store.Close() })
+	col := metrics.New(eng, prometheus.NewRegistry())
+	srv, err := proxy.New(cfg, eng, col, store, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// Alice triggers Auto-Reserve.
+	reqAlice := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	reqAlice.Header.Set("Authorization", "Bearer sk-alice")
+	recAlice := httptest.NewRecorder()
+	h.ServeHTTP(recAlice, reqAlice)
+	require.Equal(t, http.StatusOK, recAlice.Code)
+
+	// Bob is denied and his activity record captures Alice's name.
+	reqBob := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	reqBob.Header.Set("Authorization", "Bearer sk-bob")
+	recBob := httptest.NewRecorder()
+	h.ServeHTTP(recBob, reqBob)
+	require.Equal(t, http.StatusServiceUnavailable, recBob.Code)
+
+	store.Flush()
+	recent := store.Recent()
+	require.NotEmpty(t, recent)
+	require.Equal(t, "auto_reserve", recent[0].Reason)
+	require.Contains(t, recent[0].ReasonDetail, "Alice")
+}

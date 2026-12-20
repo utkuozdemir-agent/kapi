@@ -200,6 +200,8 @@ export function denialReasonLabel(reason: string | undefined): string {
       return 'Maintenance'
     case 'model_disabled':
       return 'Model disabled'
+    case 'budget_exceeded':
+      return 'Budget exceeded'
     case 'server_busy':
       return 'Server busy'
     case 'upstream_capacity':
@@ -218,6 +220,41 @@ export function denialReasonLabel(reason: string | undefined): string {
       return 'Upstream error'
     default:
       return reason || ''
+  }
+}
+
+export function denialReasonDescription(reason: string | undefined): string {
+  switch (reason) {
+    case 'reservation':
+      return 'Another user held a manual exclusive reservation on the server.'
+    case 'auto_reserve':
+      return 'Another user held an automatic reservation triggered by one of their auto-reserve clients.'
+    case 'paused':
+      return 'This user account was paused by an admin or is waiting for approval.'
+    case 'maintenance':
+      return 'Maintenance drain mode was enabled, stopping new inference requests.'
+    case 'model_disabled':
+      return 'This model was not enabled for this member account.'
+    case 'budget_exceeded':
+      return 'This user hit a rolling active-time budget limit.'
+    case 'server_busy':
+      return 'The upstream concurrency limit was full. Safe to retry shortly.'
+    case 'upstream_capacity':
+      return 'The upstream rejected the request for lack of capacity or memory after retrying.'
+    case 'upstream_response_too_large':
+      return 'A non-streaming upstream response exceeded kapi size limits.'
+    case 'upstream_stream_error':
+      return 'The upstream emitted an error event mid-stream.'
+    case 'stream_interrupted':
+      return 'The upstream stream closed unexpectedly before finishing.'
+    case 'request_aborted':
+      return 'An admin canceled this in-flight request.'
+    case 'client_canceled':
+      return 'The caller disconnected before the request finished.'
+    case 'upstream_error':
+      return 'kapi could not reach the upstream or received an unexpected transport error.'
+    default:
+      return reason ? `Request stopped with reason "${reason}".` : ''
   }
 }
 

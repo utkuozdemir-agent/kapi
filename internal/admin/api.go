@@ -1119,19 +1119,20 @@ func apiActivityEvent(ev activity.Record) api.ActivityEvent {
 	}
 
 	e := api.ActivityEvent{
-		Id:       int64(ev.ID), //nolint:gosec // sequence counter never reaches 2^63
-		At:       ev.At,
-		Upstream: ev.Upstream,
-		User:     ev.UserID,
-		UserName: ev.UserName,
-		Client:   ev.ClientID,
-		Model:    ev.Model,
-		Endpoint: ev.Endpoint,
-		Kind:     kind,
-		Stream:   ev.Stream,
-		Status:   ev.Status,
-		Denied:   ev.Denied,
-		Reason:   optional(ev.Reason),
+		Id:           int64(ev.ID), //nolint:gosec // sequence counter never reaches 2^63
+		At:           ev.At,
+		Upstream:     ev.Upstream,
+		User:         ev.UserID,
+		UserName:     ev.UserName,
+		Client:       ev.ClientID,
+		Model:        ev.Model,
+		Endpoint:     ev.Endpoint,
+		Kind:         kind,
+		Stream:       ev.Stream,
+		Status:       ev.Status,
+		Denied:       ev.Denied,
+		Reason:       optional(ev.Reason),
+		ReasonDetail: optional(ev.ReasonDetail),
 	}
 	if ev.Listener != "" {
 		l := api.ActivityEventListener(ev.Listener)

@@ -292,12 +292,15 @@ type ActivityEvent struct {
 	Model           string                 `json:"model"`
 	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
 	Reason          *string                `json:"reason,omitempty"`
-	Status          int                    `json:"status"`
-	Stream          bool                   `json:"stream"`
-	TtftMs          *int64                 `json:"ttft_ms,omitempty"`
-	Upstream        string                 `json:"upstream"`
-	User            string                 `json:"user"`
-	UserName        string                 `json:"user_name"`
+
+	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking reservation.
+	ReasonDetail *string `json:"reason_detail,omitempty"`
+	Status       int     `json:"status"`
+	Stream       bool    `json:"stream"`
+	TtftMs       *int64  `json:"ttft_ms,omitempty"`
+	Upstream     string  `json:"upstream"`
+	User         string  `json:"user"`
+	UserName     string  `json:"user_name"`
 }
 
 // ActivityEventListener defines model for ActivityEvent.Listener.
@@ -400,8 +403,13 @@ type MemberCallerRole string
 
 // MemberModel defines model for MemberModel.
 type MemberModel struct {
-	Capabilities    *ModelCapabilities  `json:"capabilities,omitempty"`
-	ContextWindow   *int                `json:"context_window,omitempty"`
+	// AdminOnly Present and true only for admin callers when the model is turned off for members.
+	AdminOnly     *bool              `json:"admin_only,omitempty"`
+	Capabilities  *ModelCapabilities `json:"capabilities,omitempty"`
+	ContextWindow *int               `json:"context_window,omitempty"`
+
+	// Enabled Whether the authenticated caller is currently allowed to call this model. False when disabled by admin.
+	Enabled         bool                `json:"enabled"`
 	Id              string              `json:"id"`
 	Kind            *ModelKind          `json:"kind,omitempty"`
 	MaxOutputTokens *int                `json:"max_output_tokens,omitempty"`
