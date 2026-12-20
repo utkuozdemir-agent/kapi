@@ -879,15 +879,26 @@ func TestSelfReservationLifecycleAndPauseInteraction(t *testing.T) {
 	require.Equal(t, policy.ReservationOpen, reloaded.Snapshot().ReservationState)
 	require.NoError(t, reloaded.SetUserPause("bob", 0, "off"))
 
-	// Admin-placed manual reservation is NOT canceled by admin pause.
+	// Admin-placed manual reservation is NOT canceled by admin pause or CancelSelfReservation.
 	require.NoError(t, reloaded.SetReservation("bob", time.Hour))
+	require.False(t, reloaded.Snapshot().ReservationSelfReserved)
+	require.ErrorIs(t, reloaded.CancelSelfReservation("bob"), policy.ErrNoReservation)
+	require.NoError(t, reloaded.SetUserPause("bob", time.Hour, "1h"))
+	require.Equal(t, policy.ReservationManual, reloaded.Snapshot().ReservationState)
+	require.NoError(t, reloaded.SetUserPause("bob", 0, "off"))
+	require.NoError(t, reloaded.CancelReservation())
+
+	// Admin extending a self-reservation promotes it so a pause no longer clears it.
+	require.NoError(t, reloaded.SetSelfReservation("bob", 30*time.Minute, "focus"))
+	require.True(t, reloaded.Snapshot().ReservationSelfReserved)
+	require.NoError(t, reloaded.ExtendReservation(30*time.Minute))
 	require.False(t, reloaded.Snapshot().ReservationSelfReserved)
 	require.NoError(t, reloaded.SetUserPause("bob", time.Hour, "1h"))
 	require.Equal(t, policy.ReservationManual, reloaded.Snapshot().ReservationState)
 	require.NoError(t, reloaded.SetUserPause("bob", 0, "off"))
 	require.NoError(t, reloaded.CancelReservation())
 
-	// Another user's active auto-reserve conflicts with self-reservation.
+	// Another user's active auto-reserve conflicts with self-reservation, and CancelSelfReservation refuses Auto-Reserve.
 	require.NoError(t, reloaded.SetUserAutoReserve("carol", true))
 	reloaded.UpdateDiscoveredModels([]string{"m1"})
 	require.NoError(t, reloaded.SetModelMemberEnabled("m1", true))
@@ -895,6 +906,7 @@ func TestSelfReservationLifecycleAndPauseInteraction(t *testing.T) {
 	require.True(t, dec.Allowed)
 	lease.Release()
 	require.ErrorIs(t, reloaded.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrReservationConflict)
-	require.NoError(t, reloaded.CancelSelfReservation("carol"))
+	require.ErrorIs(t, reloaded.CancelSelfReservation("carol"), policy.ErrNoReservation)
+	require.NoError(t, reloaded.CancelReservationForUser("carol"))
 	require.Equal(t, policy.ReservationOpen, reloaded.Snapshot().ReservationState)
 }

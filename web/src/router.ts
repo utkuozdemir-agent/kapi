@@ -41,6 +41,10 @@ export function useRoute(isPortal = false) {
   }))
 
   useEffect(() => {
+    const normalized = normalizePath(window.location.pathname, isPortal)
+    if (window.location.pathname !== normalized) {
+      window.history.replaceState(null, '', `${normalized}${window.location.search}`)
+    }
     const onPop = () => {
       setRoute({
         path: normalizePath(window.location.pathname, isPortal),

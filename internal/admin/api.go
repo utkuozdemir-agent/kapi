@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -75,8 +76,13 @@ func declaredQueryParams(doc *openapi3.T) map[string]map[string]bool {
 }
 
 func checkKnownQuery(declared map[string]map[string]bool, operationID string, r *http.Request) error {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return badRequest("invalid query string")
+	}
+
 	names := declared[strings.ToLower(operationID)]
-	for name := range r.URL.Query() {
+	for name := range query {
 		if !names[name] {
 			return badRequest("unknown query parameter %q", name)
 		}

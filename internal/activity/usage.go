@@ -26,15 +26,15 @@ const (
 
 // UsageQuery describes the window, grouping, and filters for Store.Usage.
 type UsageQuery struct {
-	Since              time.Time
-	Until              time.Time
-	Bucket             time.Duration
-	GroupBy            UsageGroupBy
-	User               string
-	Client             string
-	Model              string
-	Kind               Kind
-	ScopeSummaryToUser bool
+	Since       time.Time
+	Until       time.Time
+	Bucket      time.Duration
+	GroupBy     UsageGroupBy
+	User        string
+	Client      string
+	Model       string
+	Kind        Kind
+	ModelFilter func(model string) bool
 }
 
 // UsageReport holds aggregated usage, performance, and denial analytics for a time window.
@@ -208,16 +208,8 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 	}
 
 	ctx := context.Background()
-	var (
-		oldestNs   sql.NullInt64
-		oldestSQL  = `SELECT MIN(at_unix_ns) FROM request_events`
-		oldestArgs []any
-	)
-	if q.ScopeSummaryToUser && q.User != "" {
-		oldestSQL += ` WHERE user_id = ?`
-		oldestArgs = append(oldestArgs, q.User)
-	}
-	if err := s.db.QueryRowContext(ctx, oldestSQL, oldestArgs...).Scan(&oldestNs); err != nil {
+	var oldestNs sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(at_unix_ns) FROM request_events`).Scan(&oldestNs); err != nil {
 		s.reportError("usage_oldest_query", err)
 	} else if oldestNs.Valid {
 		report.OldestAt = time.Unix(0, oldestNs.Int64).UTC()
@@ -250,7 +242,7 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 	// Only compute prior-window deltas when retained history covers the start of the prior window.
 	span := until.Sub(since)
 	prevSince := since.Add(-span)
-	if !report.OldestAt.IsZero() && !report.OldestAt.After(prevSince) {
+	if q.ModelFilter == nil && !report.OldestAt.IsZero() && !report.OldestAt.After(prevSince) {
 		prevSummary := s.loadPrevSummary(ctx, prevSince, since, q)
 		report.Summary.HasPrevWindow = true
 		report.Summary.PrevRequests = prevSummary.requests
@@ -372,6 +364,9 @@ func (s *Store) scanUsageEvents(
 		); scanErr != nil {
 			s.reportError("usage_query", scanErr)
 			return saw
+		}
+		if q.ModelFilter != nil && r.model != "" && !q.ModelFilter(r.model) {
+			continue
 		}
 		r.kind = Kind(kindStr)
 		r.stream = streamInt != 0

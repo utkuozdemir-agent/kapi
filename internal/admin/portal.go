@@ -7,8 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
-
-	"github.com/getkin/kin-openapi/openapi3"
+	"strings"
 
 	portalapi "github.com/utkuozdemir/kapi/api/portal"
 	"github.com/utkuozdemir/kapi/internal/config"
@@ -37,6 +36,9 @@ func callerFromContext(ctx context.Context) (PortalCaller, bool) {
 // ServePortal serves the member self-service portal UI and API for an authenticated caller.
 // It is mounted only on --trusted-proxy-listen and never exposes admin routes or /metrics.
 func (s *Server) ServePortal(w http.ResponseWriter, r *http.Request, caller PortalCaller) {
+	if r.URL.Path == apiPrefix || strings.HasPrefix(r.URL.Path, apiPrefix+"/") {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	ctx := context.WithValue(r.Context(), portalCallerKey{}, caller)
 	s.portalMux.ServeHTTP(w, r.WithContext(ctx))
 }
@@ -88,6 +90,7 @@ func (s *Server) handlePortalSPA(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
 	_, _ = w.Write(injected)
 }
 
@@ -115,7 +118,7 @@ func (s *Server) portalAPIHandler() (http.Handler, error) {
 	}
 
 	strict := portalapi.NewStrictHandlerWithOptions(portalControlAPI{s: s},
-		[]portalapi.StrictMiddlewareFunc{s.logPortalAPIWrite, rejectUnknownQueryPortal(doc)},
+		[]portalapi.StrictMiddlewareFunc{s.logPortalAPIWrite, rejectUnknownQuery(doc)},
 		portalapi.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc:  strictRequestErrorHandler,
 			ResponseErrorHandlerFunc: s.writePortalAPIErrorFor,
@@ -131,20 +134,6 @@ func (s *Server) portalAPIHandler() (http.Handler, error) {
 	})
 
 	return wrapValidatedMux(doc, mux), nil
-}
-
-func rejectUnknownQueryPortal(doc *openapi3.T) portalapi.StrictMiddlewareFunc {
-	declared := declaredQueryParams(doc)
-
-	return func(f portalapi.StrictHandlerFunc, operationID string) portalapi.StrictHandlerFunc {
-		return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-			if err := checkKnownQuery(declared, operationID, r); err != nil {
-				return nil, err
-			}
-
-			return f(ctx, w, r, request)
-		}
-	}
 }
 
 func (s *Server) logPortalAPIWrite(f portalapi.StrictHandlerFunc, operationID string) portalapi.StrictHandlerFunc {
@@ -185,6 +174,6 @@ func (s *Server) writePortalAPIErrorFor(w http.ResponseWriter, r *http.Request, 
 		writeAPIError(w, http.StatusNotFound, "not_found", err.Error())
 	default:
 		s.logger.Error("portal API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-		writeAPIError(w, http.StatusInternalServerError, "internal_error", err.Error())
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 	}
 }

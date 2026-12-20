@@ -86,12 +86,12 @@ export function getPortalSharedUsage(
   return apiRequest<PortalSharedUsageReport>('GET', `/shared/usage?${params.toString()}`, undefined, signal)
 }
 
-export function setMyReservation(duration: string, reason?: string): Promise<MemberReservation> {
+export function setMyReservation(duration: string, reason?: string): Promise<void> {
   const body: { duration: string; reason?: string } = { duration }
   if (reason && reason.trim()) {
     body.reason = reason.trim()
   }
-  return apiRequest<MemberReservation>('PUT', '/me/reservation', body)
+  return apiRequest<void>('PUT', '/me/reservation', body)
 }
 
 export function cancelMyReservation(): Promise<void> {

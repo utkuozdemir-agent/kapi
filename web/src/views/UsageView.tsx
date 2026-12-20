@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 
 import {
   getSharedUsage,
@@ -167,6 +167,7 @@ export function UsageView({ status, portalStatus, search, onNavigate }: UsageVie
   const [timelineMetric, setTimelineMetric] = useState<TimelineMetric>('tokens')
   const [leaderMetric, setLeaderMetric] = useState<LeaderboardMetric>('tokens')
   const [modelMetric, setModelMetric] = useState<ModelChartMetric>('decode')
+  const refreshCtrlRef = useRef<AbortController | null>(null)
 
   const updateParams = useCallback(
     (patch: Partial<ParsedUsageParams>) => {
@@ -192,10 +193,7 @@ export function UsageView({ status, portalStatus, search, onNavigate }: UsageVie
             ? await getMyUsage(
                 {
                   range: params.range,
-                  group_by:
-                    params.groupBy === 'client' || params.groupBy === 'kind'
-                      ? params.groupBy
-                      : 'model',
+                  group_by: params.groupBy as PortalUsageGroupBy,
                   model: params.model || undefined,
                   kind: params.kind || undefined,
                 },
@@ -228,9 +226,18 @@ export function UsageView({ status, portalStatus, search, onNavigate }: UsageVie
   )
 
   useEffect(() => {
+    refreshCtrlRef.current?.abort()
     const controller = new AbortController()
+    refreshCtrlRef.current = controller
     void loadData(controller.signal)
     return () => controller.abort()
+  }, [loadData])
+
+  const handleRefresh = useCallback(() => {
+    refreshCtrlRef.current?.abort()
+    const controller = new AbortController()
+    refreshCtrlRef.current = controller
+    void loadData(controller.signal)
   }, [loadData])
 
   const theme = useMemo(() => readChartTheme(), [params.shared]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -862,7 +869,7 @@ export function UsageView({ status, portalStatus, search, onNavigate }: UsageVie
               />
             </>
           )}
-          <button type="button" class="btn sm" onClick={() => void loadData()}>
+          <button type="button" class="btn sm" onClick={handleRefresh}>
             Refresh
           </button>
         </div>
@@ -883,10 +890,16 @@ export function UsageView({ status, portalStatus, search, onNavigate }: UsageVie
       {params.shared && (
         <div class="holds-strip">
           <div class="hold-chip">
-            <span class="badge info">SHARED VIEW</span>
+            <span class="badge info">{isPortal ? 'TEAM VIEW' : 'SHARED VIEW'}</span>
             <span>
-              Redacted peer-comparison payload from <span class="mono">/api/v1/shared/usage</span>. No client
-              names, pause states, raw timestamps, or costs are included.
+              {isPortal ? (
+                'Aggregated team usage without client names, pause states, raw timestamps, or costs.'
+              ) : (
+                <>
+                  Redacted peer-comparison payload from <span class="mono">/api/v1/shared/usage</span>. No client
+                  names, pause states, raw timestamps, or costs are included.
+                </>
+              )}
             </span>
           </div>
         </div>
@@ -907,8 +920,14 @@ export function UsageView({ status, portalStatus, search, onNavigate }: UsageVie
               No inference activity in the last {params.range}
             </div>
             <div>
-              Send requests through kapi or expand the range. To explore with rich sample data, run{' '}
-              <span class="mono">kapi --demo</span>.
+              {isPortal ? (
+                'Send requests through kapi or expand the range to see your usage.'
+              ) : (
+                <>
+                  Send requests through kapi or expand the range. To explore with rich sample data, run{' '}
+                  <span class="mono">kapi --demo</span>.
+                </>
+              )}
             </div>
           </div>
         </section>

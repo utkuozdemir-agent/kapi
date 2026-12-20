@@ -219,18 +219,9 @@ func (s *Server) Handler() http.Handler {
 // API keys), blocks cross-origin browser requests, and recovers panics.
 func (s *Server) TrustedHeaderHandler() http.Handler {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("ok\n"))
-
-			return
-		}
-
-		canonicalPath := r.URL.Path
-		if after, ok := strings.CutPrefix(canonicalPath, "/openai"); ok {
-			canonicalPath = after
-		}
-		if strings.HasPrefix(canonicalPath, "/v1/") || s.portal == nil {
+		p := r.URL.Path
+		if s.portal == nil || p == "/healthz" || strings.HasPrefix(p, "/v1/") ||
+			strings.HasPrefix(p, "/openai/") || p == "/openai" {
 			s.serveHTTP(w, r, activity.ListenerTrustedProxy, s.authenticateHeaderRequest)
 
 			return
@@ -272,14 +263,7 @@ func (s *Server) TrustedHeaderHandler() http.Handler {
 	cop := http.NewCrossOriginProtection()
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write(
-				[]byte(
-					`{"error":{"code":"forbidden","message":"cross-origin request rejected","type":"invalid_request_error"}}`,
-				),
-			)
+			writeOpenAIError(w, http.StatusForbidden, "forbidden", "cross-origin request rejected", false)
 
 			return
 		}
@@ -723,11 +707,10 @@ func parseDiscoveredModels(body []byte, upstreamID, defaultKind string) ([]polic
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientEntry) {
 	results, _, healthyCount, err := s.fetchAllModels(r.Context())
 	if healthyCount == 0 {
-		msg := "upstream unreachable"
 		if err != nil {
-			msg = "upstream unreachable: " + err.Error()
+			s.logger.Warn("upstream /v1/models discovery failed", "error", err)
 		}
-		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", msg, false)
+		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream unreachable", false)
 
 		return
 	}

@@ -68,20 +68,21 @@ func (c controlAPI) GetSharedUsage(
 		target = *req.Params.User
 	}
 
-	return api.GetSharedUsage200JSONResponse(c.s.buildSharedUsageData(rangeLabel, span, target)), nil
+	return api.GetSharedUsage200JSONResponse(c.s.buildSharedUsageData(rangeLabel, span, target, nil)), nil
 }
 
 func (s *Server) buildSharedUsageData(
-	rangeLabel api.UsageRange, span time.Duration, targetUser string,
+	rangeLabel api.UsageRange, span time.Duration, targetUser string, modelFilter func(string) bool,
 ) api.SharedUsageReport {
 	now := s.engine.Snapshot().Now
 
 	var rep activity.UsageReport
 	if s.activity != nil {
 		rep = s.activity.Usage(activity.UsageQuery{
-			Since:   now.Add(-span),
-			Until:   now,
-			GroupBy: activity.GroupByUser,
+			Since:       now.Add(-span),
+			Until:       now,
+			GroupBy:     activity.GroupByUser,
+			ModelFilter: modelFilter,
 		})
 	}
 
@@ -137,12 +138,13 @@ func (s *Server) buildSharedUsageData(
 	}
 
 	if targetUser != "" && s.activity != nil {
-		if userSnap, ok := (controlAPI{s: s}).findUserSnapshot(targetUser); ok {
+		if userSnap, ok := s.findUserSnapshot(targetUser); ok {
 			selfRep := s.activity.Usage(activity.UsageQuery{
-				Since:   now.Add(-span),
-				Until:   now,
-				GroupBy: activity.GroupByModel,
-				User:    targetUser,
+				Since:       now.Add(-span),
+				Until:       now,
+				GroupBy:     activity.GroupByModel,
+				User:        targetUser,
+				ModelFilter: modelFilter,
 			})
 			rejections := make([]api.SharedRejectionEntry, 0, len(selfRep.Denials))
 			for _, d := range selfRep.Denials {
@@ -167,8 +169,8 @@ func (s *Server) buildSharedUsageData(
 	return out
 }
 
-func (c controlAPI) findUserSnapshot(id string) (string, bool) {
-	for _, u := range c.s.engine.Snapshot().Users {
+func (s *Server) findUserSnapshot(id string) (string, bool) {
+	for _, u := range s.engine.Snapshot().Users {
 		if u.ID == id {
 			return u.Name, true
 		}

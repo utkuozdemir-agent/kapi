@@ -26,6 +26,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MemberStatus"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
   /me/activity:
@@ -180,12 +182,8 @@ paths:
             schema:
               $ref: "#/components/schemas/SelfReservationRequest"
       responses:
-        "200":
+        "204":
           description: Self-reservation created.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MemberReservation"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -196,13 +194,17 @@ paths:
           $ref: "#/components/responses/Conflict"
     delete:
       operationId: cancelMyReservation
-      summary: Cancel an active manual reservation or auto-reserve held by the authenticated caller.
+      summary: Cancel an active self-reservation held by the authenticated caller.
       tags: [reservation]
       responses:
         "204":
-          description: Reservation canceled.
+          description: Self-reservation canceled.
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
   /shared/usage:
@@ -296,6 +298,8 @@ components:
           type: boolean
         max_duration:
           type: string
+        max_duration_seconds:
+          type: integer
         can_reserve:
           type: boolean
         blocked_reason:

@@ -164,37 +164,46 @@ func TestStoreUsageTopEightOtherRollup(t *testing.T) {
 	require.False(t, math.IsNaN(report.Summary.CacheHitRate))
 }
 
-func TestStoreUsageScopeSummaryToUser(t *testing.T) {
+func TestStoreUsageModelFilter(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	store := activity.NewStore(100, func() time.Time { return now })
 	t.Cleanup(func() { _ = store.Close() })
 
 	store.Record(activity.Record{
-		At:           now.Add(-48 * time.Hour),
+		At:           now.Add(-2 * time.Hour),
 		UserID:       "alice",
 		UserName:     "Alice",
-		Model:        "m1",
+		Model:        "admin_only",
+		Kind:         activity.KindChat,
 		Status:       200,
-		InputTokens:  100,
-		OutputTokens: 10,
+		InputTokens:  500,
+		OutputTokens: 100,
+		Duration:     5 * time.Second,
 	})
 	store.Record(activity.Record{
-		At:           now.Add(-3 * time.Hour),
+		At:           now.Add(-1 * time.Hour),
 		UserID:       "bob",
 		UserName:     "Bob",
-		Model:        "m1",
+		Model:        "public_model",
+		Kind:         activity.KindChat,
 		Status:       200,
 		InputTokens:  50,
-		OutputTokens: 5,
+		OutputTokens: 10,
+		Duration:     time.Second,
 	})
 
 	report := store.Usage(activity.UsageQuery{
-		Since:              now.Add(-6 * time.Hour),
-		Until:              now,
-		GroupBy:            activity.GroupByModel,
-		User:               "bob",
-		ScopeSummaryToUser: true,
+		Since:       now.Add(-6 * time.Hour),
+		Until:       now,
+		GroupBy:     activity.GroupByUser,
+		ModelFilter: func(m string) bool { return m == "public_model" },
 	})
-	require.Equal(t, now.Add(-3*time.Hour), report.OldestAt)
-	require.False(t, report.Summary.HasPrevWindow)
+	require.Equal(t, int64(1), report.Summary.Requests)
+	require.Equal(t, int64(60), report.Summary.TotalTokens)
+	require.Equal(t, 1, report.Summary.ActiveModels)
+	require.Equal(t, 1, report.Summary.ActiveUsers)
+	require.Len(t, report.Models, 1)
+	require.Equal(t, "public_model", report.Models[0].Model)
+	require.Len(t, report.Users, 1)
+	require.Equal(t, "bob", report.Users[0].UserID)
 }

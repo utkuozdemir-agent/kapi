@@ -251,10 +251,27 @@ func TestPortalStructuralIsolation(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, rec.Code, "path %s must not be exposed on API-key proxy listener", p)
 	}
 
-	// Portal SPA injects kapi-scope meta tag on trusted listener, not admin listener.
+	// Portal SPA injects kapi-scope meta tag and X-Frame-Options: DENY on trusted listener, not admin listener.
 	portalHTML := doReq(f.trustedH, http.MethodGet, "/", portalBobIdentity, "", nil)
 	require.Equal(t, http.StatusOK, portalHTML.Code)
+	require.Equal(t, "DENY", portalHTML.Header().Get("X-Frame-Options"))
 	require.Contains(t, portalHTML.Body.String(), `<meta name="kapi-scope" content="portal">`)
+
+	// /openai/* without /v1/ must reach inference instead of the portal mux.
+	openaiModels := doReq(f.trustedH, http.MethodGet, "/openai/models", portalBobIdentity, "", nil)
+	require.NotEqual(t, http.StatusNotFound, openaiModels.Code)
+	require.Equal(t, http.StatusBadGateway, openaiModels.Code)
+	require.NotContains(t, openaiModels.Body.String(), portalInternalURLCanary)
+
+	openaiChat := doReq(
+		f.trustedH,
+		http.MethodPost,
+		"/openai/chat/completions",
+		portalBobIdentity,
+		`{"model":"member-model"}`,
+		nil,
+	)
+	require.NotEqual(t, http.StatusNotFound, openaiChat.Code)
 
 	adminHTML := doReq(f.adminH, http.MethodGet, "/", "", "", nil)
 	require.Equal(t, http.StatusOK, adminHTML.Code)
@@ -328,6 +345,7 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	// Check /me/status for Bob.
 	stRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
 	require.Equal(t, http.StatusOK, stRec.Code)
+	require.Equal(t, "no-store", stRec.Header().Get("Cache-Control"))
 	body := stRec.Body.String()
 	for _, canary := range []string{
 		portalUpstreamKeyCanary,
@@ -348,6 +366,12 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	require.Equal(t, []string{"Alice"}, st.ActiveUsers)
 	require.Len(t, st.Models, 1)
 	require.Equal(t, portalMemberModelID, st.Models[0].Id)
+	require.NotNil(t, st.Upstream.ModelCount)
+	require.Equal(t, 1, *st.Upstream.ModelCount)
+	require.NotNil(t, st.SelfReservation.MaxDurationSeconds)
+	require.Equal(t, 7200, *st.SelfReservation.MaxDurationSeconds)
+	require.NotNil(t, st.SelfReservation.MaxDuration)
+	require.Equal(t, "2h", *st.SelfReservation.MaxDuration)
 
 	// /me/activity is strictly scoped to Bob.
 	actRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/activity", portalBobIdentity, "", nil)
@@ -403,8 +427,17 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 
 	var shared portalapi.SharedUsageReport
 	require.NoError(t, json.Unmarshal(sharedRec.Body.Bytes(), &shared))
+	require.Equal(t, "no-store", sharedRec.Header().Get("Cache-Control"))
 	require.NotNil(t, shared.Self)
 	require.Equal(t, "bob", shared.Self.User)
+	// Server aggregates must match visible models only (no subtraction leak of admin-only model).
+	require.Equal(t, int64(1), shared.Server.Requests)
+	require.Equal(t, int64(250), shared.Server.TotalTokens)
+	require.Equal(t, 1, shared.Server.ActiveModels)
+	require.Len(t, shared.Models, 1)
+	require.Equal(t, portalMemberModelID, shared.Models[0].Model)
+	require.Len(t, shared.Leaderboard, 1)
+	require.Equal(t, "bob", shared.Leaderboard[0].User)
 }
 
 func TestPortalSelfReservationHTTP(t *testing.T) {
@@ -440,7 +473,7 @@ func TestPortalSelfReservationHTTP(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.NoError(t, f.eng.SetUserPause("bob", 0, "off"))
 
-	// Valid self-reservation -> 200.
+	// Valid self-reservation -> 204.
 	rec = doReq(
 		f.trustedH,
 		http.MethodPut,
@@ -449,11 +482,12 @@ func TestPortalSelfReservationHTTP(t *testing.T) {
 		`{"duration":"1h","reason":"eval"}`,
 		nil,
 	)
-	require.Equal(t, http.StatusOK, rec.Code)
-	var mres portalapi.MemberReservation
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &mres))
-	require.True(t, mres.IsMine)
-	require.True(t, mres.SelfReserved)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	snap := f.eng.Snapshot()
+	require.Equal(t, policy.ReservationManual, snap.ReservationState)
+	require.Equal(t, "bob", snap.ReservationHolderID)
+	require.True(t, snap.ReservationSelfReserved)
 
 	// Carol cannot reserve or cancel while Bob holds it.
 	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"30m"}`, nil)
@@ -461,13 +495,19 @@ func TestPortalSelfReservationHTTP(t *testing.T) {
 	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalCarolIdentity, "", nil)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
-	// Bob can cancel his own reservation -> 204.
+	// Bob can cancel his own self-reservation -> 204.
 	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "", nil)
 	require.Equal(t, http.StatusNoContent, rec.Code)
 
+	// Bob cannot cancel an admin-placed manual reservation assigned to him.
+	require.NoError(t, f.eng.SetReservation("bob", time.Hour))
+	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.NoError(t, f.eng.CancelReservation())
+
 	// Admin pause cancels an active self-reservation.
 	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"1h"}`, nil)
-	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, http.StatusNoContent, rec.Code)
 	require.NoError(t, f.eng.SetUserPause("bob", time.Hour, "1h"))
 	require.Equal(t, policy.ReservationOpen, f.eng.Snapshot().ReservationState)
 }

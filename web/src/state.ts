@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 
-import { getStatus, type Status } from './api'
+import { APIError, getStatus, type Status } from './api'
+import { getMyStatus, type MemberStatus } from './portalApi'
 
 const POLL_INTERVAL_MS = 5000
 
@@ -15,8 +16,11 @@ export function useNow(intervalMs = 1000): number {
   return now
 }
 
-export function useStatusPoller() {
-  const [status, setStatus] = useState<Status | null>(null)
+export function usePoller<T extends { now: string }>(
+  fetcher: (signal: AbortSignal) => Promise<T>,
+  clearOnUnauthorized = false,
+) {
+  const [status, setStatus] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [version, setVersion] = useState(0)
   const [serverOffsetMs, setServerOffsetMs] = useState(0)
@@ -30,7 +34,7 @@ export function useStatusPoller() {
     inflightRef.current = controller
 
     try {
-      const next = await getStatus(controller.signal)
+      const next = await fetcher(controller.signal)
       if (gen !== genRef.current) {
         return
       }
@@ -45,9 +49,12 @@ export function useStatusPoller() {
       if (controller.signal.aborted || gen !== genRef.current) {
         return
       }
+      if (clearOnUnauthorized && err instanceof APIError && err.status === 401) {
+        setStatus(null)
+      }
       setError(err instanceof Error ? err.message : String(err))
     }
-  }, [])
+  }, [fetcher, clearOnUnauthorized])
 
   useEffect(() => {
     void refresh()
@@ -69,4 +76,12 @@ export function useStatusPoller() {
   }, [refresh])
 
   return { status, error, version, serverOffsetMs, refresh }
+}
+
+export function useStatusPoller() {
+  return usePoller<Status>(getStatus, false)
+}
+
+export function usePortalStatusPoller() {
+  return usePoller<MemberStatus>(getMyStatus, true)
 }

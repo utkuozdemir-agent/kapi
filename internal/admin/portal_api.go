@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -158,11 +159,10 @@ func (c portalControlAPI) GetMyUsage(
 	}
 
 	q := activity.UsageQuery{
-		Since:              now.Add(-span),
-		Until:              now,
-		GroupBy:            groupBy,
-		User:               caller.UserID,
-		ScopeSummaryToUser: true,
+		Since:   now.Add(-span),
+		Until:   now,
+		GroupBy: groupBy,
+		User:    caller.UserID,
 	}
 	if req.Params.Model != nil {
 		q.Model = *req.Params.Model
@@ -174,6 +174,9 @@ func (c portalControlAPI) GetMyUsage(
 	var rep activity.UsageReport
 	if c.s.activity != nil {
 		rep = c.s.activity.Usage(q)
+	}
+	if !rep.OldestAt.IsZero() && rep.Bucket > 0 {
+		rep.OldestAt = rep.OldestAt.Truncate(rep.Bucket)
 	}
 
 	var out portalapi.UsageReport
@@ -206,17 +209,7 @@ func (c portalControlAPI) SetMyReservation(
 		return nil, err
 	}
 
-	snap := c.s.engine.Snapshot()
-	res := portalMemberReservation(snap, caller.UserID)
-	if res == nil {
-		return nil, &apiError{
-			status: http.StatusInternalServerError,
-			code:   "internal_error",
-			msg:    "reservation missing after creation",
-		}
-	}
-
-	return portalapi.SetMyReservation200JSONResponse(*res), nil
+	return portalapi.SetMyReservation204Response{}, nil
 }
 
 func (c portalControlAPI) CancelMyReservation(
@@ -248,17 +241,8 @@ func (c portalControlAPI) GetPortalSharedUsage(
 		rawRange = &r
 	}
 	rangeLabel, span := parseUsageRange(rawRange)
-	shared := c.s.buildSharedUsageData(rangeLabel, span, caller.UserID)
-
-	// Never expose admin-only or denied model IDs to portal callers.
-	allowedModels := c.s.engine.AllowedModelsForUser(caller.UserID)
-	filteredModels := make([]api.SharedModelUsage, 0, len(shared.Models))
-	for _, m := range shared.Models {
-		if allowedModels[m.Model] {
-			filteredModels = append(filteredModels, m)
-		}
-	}
-	shared.Models = filteredModels
+	modelFilter := c.s.engine.ModelAccessChecker(caller.UserID)
+	shared := c.s.buildSharedUsageData(rangeLabel, span, caller.UserID, modelFilter)
 
 	var out portalapi.SharedUsageReport
 	if err = remarshal(shared, &out); err != nil {
@@ -289,28 +273,44 @@ func toPortalActivityEvent(rec activity.Record) portalapi.ActivityEvent {
 		kind = portalapi.ModelKind(rec.Kind)
 	}
 
-	return portalapi.ActivityEvent{
-		Id:              int64(rec.ID), //nolint:gosec // monotonic ID fits in int64
-		At:              rec.At,
-		Upstream:        rec.Upstream,
-		Listener:        listener,
-		User:            rec.UserID,
-		UserName:        rec.UserName,
-		Client:          rec.ClientID,
-		Model:           rec.Model,
-		Endpoint:        rec.Endpoint,
-		Kind:            kind,
-		Stream:          rec.Stream,
-		Status:          rec.Status,
-		Denied:          rec.Denied,
-		Reason:          optional(rec.Reason),
-		DurationMs:      optional(rec.Duration.Milliseconds()),
-		TtftMs:          optional(rec.TTFT.Milliseconds()),
-		DecodeSeconds:   optional(rec.DecodeSeconds),
-		InputTokens:     optional(rec.InputTokens),
-		CacheReadTokens: optional(rec.CacheReadTokens),
-		OutputTokens:    optional(rec.OutputTokens),
+	ev := portalapi.ActivityEvent{
+		Id:       int64(rec.ID), //nolint:gosec // monotonic ID fits in int64
+		At:       rec.At,
+		Upstream: rec.Upstream,
+		Listener: listener,
+		User:     rec.UserID,
+		UserName: rec.UserName,
+		Client:   rec.ClientID,
+		Model:    rec.Model,
+		Endpoint: rec.Endpoint,
+		Kind:     kind,
+		Stream:   rec.Stream,
+		Status:   rec.Status,
+		Denied:   rec.Denied,
+		Reason:   optional(rec.Reason),
 	}
+	if rec.Duration > 0 {
+		ms := rec.Duration.Milliseconds()
+		ev.DurationMs = &ms
+	}
+	if rec.TTFT > 0 {
+		ms := rec.TTFT.Milliseconds()
+		ev.TtftMs = &ms
+	}
+	if rec.DecodeSeconds > 0 {
+		ds := rec.DecodeSeconds
+		ev.DecodeSeconds = &ds
+	}
+	if rec.HasUsage {
+		in := rec.InputTokens
+		cr := rec.CacheReadTokens
+		out := rec.OutputTokens
+		ev.InputTokens = &in
+		ev.CacheReadTokens = &cr
+		ev.OutputTokens = &out
+	}
+
+	return ev
 }
 
 func portalMemberReservation(snap policy.Snapshot, callerID string) *portalapi.MemberReservation {
@@ -356,7 +356,7 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	me, meAccess := buildMemberCaller(snap, caller)
 	selfRes := buildSelfReservationConfig(snap, caller.UserID, meAccess)
 	myReqs, activeUsers := buildMemberActivitySummary(snap.ActiveRequestList, caller.UserID)
-	topUpstream, upstreams := s.buildMemberUpstreams(snap)
+	topUpstream, upstreams := s.buildMemberUpstreams(snap, allowedModels)
 	models := s.buildMemberModels(snap, allowedModels)
 
 	var ui *portalapi.MemberStatusUI
@@ -508,15 +508,34 @@ func buildMemberActivitySummary(
 	return myReqs, activeUsers
 }
 
-func (s *Server) buildMemberUpstreams(snap policy.Snapshot) (portalapi.MemberUpstream, *[]portalapi.MemberUpstream) {
+func (s *Server) buildMemberUpstreams(
+	snap policy.Snapshot, allowedModels map[string]bool,
+) (portalapi.MemberUpstream, *[]portalapi.MemberUpstream) {
+	// Count only models accessible to the caller so hidden model counts cannot leak.
+	countsByUpstream := make(map[string]int)
+	for _, m := range snap.DiscoveredModels {
+		if !allowedModels[m] {
+			continue
+		}
+		if upID := snap.ModelUpstreams[m]; upID != "" {
+			countsByUpstream[upID]++
+		}
+	}
+
+	topID := defaultUpstreamID(s.meta.UpstreamURL, snap.Upstreams)
+	topCount := countsByUpstream[topID]
+	if len(snap.Upstreams) <= 1 {
+		topCount = len(allowedModels)
+	}
+
 	// Redacted upstream summaries: never expose internal URLs or raw error text.
 	topUpstream := portalapi.MemberUpstream{
-		Id:         optional(defaultUpstreamID(s.meta.UpstreamURL, snap.Upstreams)),
+		Id:         optional(topID),
 		Name:       optional(s.meta.UpstreamName),
 		Type:       optional(s.meta.UpstreamType),
 		Healthy:    snap.Upstream.Healthy,
 		CheckedAt:  optional(snap.Upstream.LastCheck),
-		ModelCount: modelCount(snap.Upstream),
+		ModelCount: optional(topCount),
 	}
 
 	var upstreams *[]portalapi.MemberUpstream
@@ -529,7 +548,7 @@ func (s *Server) buildMemberUpstreams(snap policy.Snapshot) (portalapi.MemberUps
 				Type:       optional(u.Type),
 				Healthy:    u.Healthy,
 				CheckedAt:  optional(u.LastCheck),
-				ModelCount: modelCount(u.UpstreamHealth),
+				ModelCount: optional(countsByUpstream[u.ID]),
 			})
 		}
 		upstreams = &list
@@ -539,13 +558,16 @@ func (s *Server) buildMemberUpstreams(snap policy.Snapshot) (portalapi.MemberUps
 }
 
 func (s *Server) buildMemberModels(snap policy.Snapshot, allowedModels map[string]bool) []portalapi.MemberModel {
-	ranks, scoredTotal := computeOverallRanks(snap.DiscoveredModels, s.meta.Models)
-	models := make([]portalapi.MemberModel, 0, len(allowedModels))
+	allowedList := make([]string, 0, len(allowedModels))
 	for _, m := range snap.DiscoveredModels {
-		if !allowedModels[m] {
-			continue
+		if allowedModels[m] {
+			allowedList = append(allowedList, m)
 		}
+	}
 
+	ranks, scoredTotal := computeOverallRanks(allowedList, s.meta.Models)
+	models := make([]portalapi.MemberModel, 0, len(allowedList))
+	for _, m := range allowedList {
 		mc := s.meta.Models[m]
 		kind := portalapi.Chat
 		if mc.Kind != "" {
@@ -605,8 +627,10 @@ func buildSelfReservationConfig(
 		return cfg
 	}
 
-	maxStr := formatCooldown(maxDur)
+	maxStr := formatDurationLabel(maxDur)
+	maxSecs := int(maxDur / time.Second)
 	cfg.MaxDuration = &maxStr
+	cfg.MaxDurationSeconds = &maxSecs
 
 	switch {
 	case snap.Maintenance:
@@ -631,4 +655,18 @@ func buildSelfReservationConfig(
 	}
 
 	return cfg
+}
+
+func formatDurationLabel(d time.Duration) string {
+	if d <= 0 {
+		return "0s"
+	}
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	if d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+
+	return d.String()
 }

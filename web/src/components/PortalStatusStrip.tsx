@@ -21,43 +21,24 @@ const PRESET_DURATIONS: { value: string; label: string; seconds: number }[] = [
   { value: '8h', label: '8h', seconds: 8 * 60 * 60 },
 ]
 
-function parseDurationSeconds(raw: string | undefined): number {
-  if (!raw) {
-    return 0
-  }
-  let total = 0
-  const re = /(\d+)(h|m|s)/g
-  let match: RegExpExecArray | null = re.exec(raw)
-  while (match !== null) {
-    const n = Number(match[1])
-    if (match[2] === 'h') total += n * 3600
-    else if (match[2] === 'm') total += n * 60
-    else total += n
-    match = re.exec(raw)
-  }
-  return total
-}
-
 export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: PortalStatusStripProps) {
   const [reserveOpen, setReserveOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const maxSec = useMemo(
-    () => parseDurationSeconds(status.self_reservation.max_duration),
-    [status.self_reservation.max_duration],
-  )
+  const maxSec = status.self_reservation.max_duration_seconds ?? 0
+  const maxLabel = status.self_reservation.max_duration
 
   const durationOptions = useMemo(() => {
-    const filtered = PRESET_DURATIONS.filter((opt) => maxSec > 0 && opt.seconds <= maxSec)
-    if (filtered.length > 0) {
-      return filtered
+    if (maxSec <= 0) {
+      return []
     }
-    if (status.self_reservation.max_duration && maxSec > 0) {
-      return [{ value: status.self_reservation.max_duration, label: status.self_reservation.max_duration, seconds: maxSec }]
+    const filtered = PRESET_DURATIONS.filter((opt) => opt.seconds <= maxSec)
+    if (maxLabel && !filtered.some((opt) => opt.seconds === maxSec)) {
+      return [...filtered, { value: maxLabel, label: maxLabel, seconds: maxSec }]
     }
-    return []
-  }, [maxSec, status.self_reservation.max_duration])
+    return filtered
+  }, [maxSec, maxLabel])
 
   const [duration, setDuration] = useState(() => durationOptions[0]?.value ?? '30m')
   const selectedDuration = durationOptions.some((o) => o.value === duration)
@@ -103,9 +84,13 @@ export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: Portal
     stateClass = 'state-auto'
     badgeTone = 'info'
     badgeText = res.is_mine ? 'AUTO-RESERVED · YOU' : `AUTO-RESERVED · ${res.user_name}`
-    detail = res.in_use
-      ? `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last request.`
-      : `Until ${formatClockWithRemaining(res.until, nowMs)}.`
+    if (res.in_use) {
+      detail = `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last request.`
+    } else if (res.until) {
+      detail = `Until ${formatClockWithRemaining(res.until, nowMs)}.`
+    } else {
+      detail = 'Releasing soon.'
+    }
   }
 
   const slotLabel =
@@ -145,8 +130,11 @@ export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: Portal
     }
   }
 
-  const showReserveButton = status.self_reservation.enabled && status.self_reservation.can_reserve && durationOptions.length > 0
-  const showCancelButton = Boolean(res?.is_mine)
+  const showCancelButton = Boolean(res?.is_mine && res.self_reserved)
+  const showReserveButton =
+    status.self_reservation.enabled && status.self_reservation.can_reserve && durationOptions.length > 0
+  const showBlockedReserveButton =
+    status.self_reservation.enabled && !status.self_reservation.can_reserve && !showCancelButton
 
   return (
     <section class={`status-strip ${stateClass}`} aria-label="Operational status">
@@ -176,6 +164,16 @@ export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: Portal
             Cancel my reservation
           </button>
         )}
+        {showBlockedReserveButton && (
+          <button
+            type="button"
+            class="btn sm"
+            disabled
+            title={status.self_reservation.blocked_reason || 'Self-reservation is currently unavailable.'}
+          >
+            Reserve server
+          </button>
+        )}
         {showReserveButton && (
           <Popover
             open={reserveOpen}
@@ -194,7 +192,7 @@ export function PortalStatusStrip({ status, nowMs, onRefresh, onNotify }: Portal
           >
             <form onSubmit={(e) => void submitReserve(e)}>
               <div class="popover-title">
-                Reserve server (up to {status.self_reservation.max_duration})
+                Reserve server (up to {maxLabel})
               </div>
               <div class="popover-field">
                 <label htmlFor="self-res-duration">Duration</label>

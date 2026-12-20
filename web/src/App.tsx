@@ -9,10 +9,9 @@ import { StatusStrip } from './components/StatusStrip'
 import { Tabs } from './components/Tabs'
 import { ToastStack, type ToastItem } from './components/Toast'
 import type { MemberStatus } from './portalApi'
-import { usePortalStatusPoller } from './portalState'
 import { useRoute } from './router'
 import { isPortalScope } from './scope'
-import { useNow, useStatusPoller } from './state'
+import { useNow, usePortalStatusPoller, useStatusPoller } from './state'
 import { ActivityView } from './views/ActivityView'
 import { ModelsView } from './views/ModelsView'
 import { OverviewView } from './views/OverviewView'
@@ -97,7 +96,7 @@ function PortalApp() {
   }
 
   return (
-    <main class="shell">
+    <main class="shell" key={status.me.id}>
       <PortalHeader status={status} onNavigate={navigate} onNotify={notify} />
       <PortalStatusStrip status={status} nowMs={nowMs} onRefresh={refresh} onNotify={notify} />
       <PortalTabs active={route.path} onNavigate={navigate} />

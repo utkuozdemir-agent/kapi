@@ -458,10 +458,11 @@ type PortalUsageGroupBy string
 
 // SelfReservationConfig defines model for SelfReservationConfig.
 type SelfReservationConfig struct {
-	BlockedReason *string `json:"blocked_reason,omitempty"`
-	CanReserve    bool    `json:"can_reserve"`
-	Enabled       bool    `json:"enabled"`
-	MaxDuration   *string `json:"max_duration,omitempty"`
+	BlockedReason      *string `json:"blocked_reason,omitempty"`
+	CanReserve         bool    `json:"can_reserve"`
+	Enabled            bool    `json:"enabled"`
+	MaxDuration        *string `json:"max_duration,omitempty"`
+	MaxDurationSeconds *int    `json:"max_duration_seconds,omitempty"`
 }
 
 // SelfReservationRequest defines model for SelfReservationRequest.
@@ -706,7 +707,7 @@ type ServerInterface interface {
 	// GetMyActivity Fetch one retained request event owned by the authenticated caller.
 	// (GET /me/activity/{id})
 	GetMyActivity(w http.ResponseWriter, r *http.Request, id int64)
-	// CancelMyReservation Cancel an active manual reservation or auto-reserve held by the authenticated caller.
+	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
 	// (DELETE /me/reservation)
 	CancelMyReservation(w http.ResponseWriter, r *http.Request)
 	// SetMyReservation Create a bounded immediate self-reservation for the authenticated caller.
@@ -1351,6 +1352,20 @@ func (response CancelMyReservation204Response) VisitCancelMyReservationResponse(
 	return nil
 }
 
+type CancelMyReservation400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response CancelMyReservation400JSONResponse) VisitCancelMyReservationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CancelMyReservation401JSONResponse struct{ UnauthorizedJSONResponse }
 
 func (response CancelMyReservation401JSONResponse) VisitCancelMyReservationResponse(w http.ResponseWriter) error {
@@ -1361,6 +1376,20 @@ func (response CancelMyReservation401JSONResponse) VisitCancelMyReservationRespo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelMyReservation403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response CancelMyReservation403JSONResponse) VisitCancelMyReservationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -1387,18 +1416,12 @@ type SetMyReservationResponseObject interface {
 	VisitSetMyReservationResponse(w http.ResponseWriter) error
 }
 
-type SetMyReservation200JSONResponse MemberReservation
+type SetMyReservation204Response struct {
+}
 
-func (response SetMyReservation200JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	_, err := buf.WriteTo(w)
-	return err
+func (response SetMyReservation204Response) VisitSetMyReservationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
 }
 
 type SetMyReservation400JSONResponse struct{ BadRequestJSONResponse }
@@ -1474,6 +1497,20 @@ func (response GetMyStatus200JSONResponse) VisitGetMyStatusResponse(w http.Respo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMyStatus400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetMyStatus400JSONResponse) VisitGetMyStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -1600,7 +1637,7 @@ type StrictServerInterface interface {
 	// GetMyActivity Fetch one retained request event owned by the authenticated caller.
 	// (GET /me/activity/{id})
 	GetMyActivity(ctx context.Context, request GetMyActivityRequestObject) (GetMyActivityResponseObject, error)
-	// CancelMyReservation Cancel an active manual reservation or auto-reserve held by the authenticated caller.
+	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
 	// (DELETE /me/reservation)
 	CancelMyReservation(ctx context.Context, request CancelMyReservationRequestObject) (CancelMyReservationResponseObject, error)
 	// SetMyReservation Create a bounded immediate self-reservation for the authenticated caller.

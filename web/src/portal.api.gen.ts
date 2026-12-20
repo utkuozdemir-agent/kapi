@@ -83,7 +83,7 @@ export interface paths {
         /** Create a bounded immediate self-reservation for the authenticated caller. */
         put: operations["setMyReservation"];
         post?: never;
-        /** Cancel an active manual reservation or auto-reserve held by the authenticated caller. */
+        /** Cancel an active self-reservation held by the authenticated caller. */
         delete: operations["cancelMyReservation"];
         options?: never;
         head?: never;
@@ -126,6 +126,7 @@ export interface components {
         SelfReservationConfig: {
             enabled: boolean;
             max_duration?: string;
+            max_duration_seconds?: number;
             can_reserve: boolean;
             blocked_reason?: string;
         };
@@ -609,6 +610,7 @@ export interface operations {
                     "application/json": components["schemas"]["MemberStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
         };
     };
@@ -713,13 +715,11 @@ export interface operations {
         };
         responses: {
             /** @description Self-reservation created. */
-            200: {
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["MemberReservation"];
-                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
@@ -736,14 +736,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Reservation canceled. */
+            /** @description Self-reservation canceled. */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };

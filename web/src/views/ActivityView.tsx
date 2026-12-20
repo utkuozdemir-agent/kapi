@@ -235,21 +235,8 @@ export function ActivityView({ status, portalStatus, search, nowMs, onNavigate }
       }
       try {
         const q = buildQuery()
-        const res = isPortal
-          ? await listMyActivity({
-              client: q.client,
-              model: q.model,
-              kind: q.kind,
-              endpoint: q.endpoint,
-              result: q.result,
-              reason: q.reason,
-              since: q.since,
-              sort: q.sort,
-              limit: q.limit,
-              before: q.before,
-              after: q.after,
-            })
-          : await listActivity(q)
+        const { user: _ignoredUser, ...portalQ } = q
+        const res = isPortal ? await listMyActivity(portalQ) : await listActivity(q)
         if (gen !== reqGenRef.current) {
           return
         }
@@ -307,20 +294,8 @@ export function ActivityView({ status, portalStatus, search, nowMs, onNavigate }
 
       if (topId !== undefined) {
         const probeQuery = buildQuery({ after: topId, before: undefined, limit: 100 })
-        const probePromise = isPortal
-          ? listMyActivity({
-              client: probeQuery.client,
-              model: probeQuery.model,
-              kind: probeQuery.kind,
-              endpoint: probeQuery.endpoint,
-              result: probeQuery.result,
-              reason: probeQuery.reason,
-              since: probeQuery.since,
-              sort: probeQuery.sort,
-              limit: probeQuery.limit,
-              after: probeQuery.after,
-            })
-          : listActivity(probeQuery)
+        const { user: _ignoredUser, ...portalProbe } = probeQuery
+        const probePromise = isPortal ? listMyActivity(portalProbe) : listActivity(probeQuery)
         probePromise
           .then((probe) => {
             if (probe.events.length > 0) {

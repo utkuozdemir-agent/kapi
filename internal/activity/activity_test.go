@@ -314,7 +314,6 @@ func TestStoreQueryScopeSummaryToUser(t *testing.T) {
 	})
 	require.Equal(t, 1, page.Total)
 	require.Equal(t, 0, page.Denied)
-	require.Equal(t, 0, page.Capacity)
 	require.Equal(t, now.Add(-2*time.Hour), page.OldestAt)
 	require.Len(t, page.Events, 1)
 	require.Equal(t, "bob", page.Events[0].UserID)

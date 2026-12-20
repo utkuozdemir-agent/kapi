@@ -759,7 +759,6 @@ func (s *Store) Query(q Query) Page {
 	if q.ScopeSummaryToUser && q.User != "" {
 		summarySQL += ` WHERE user_id = ?`
 		summaryArgs = append(summaryArgs, q.User)
-		page.Capacity = 0
 	}
 	err := s.db.QueryRowContext(ctx, summarySQL, summaryArgs...).Scan(&total, &denied, &oldestNs)
 	if err != nil {

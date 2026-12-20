@@ -1311,38 +1311,65 @@ func (e *Engine) SetSelfReservation(userID string, duration time.Duration, reaso
 	return nil
 }
 
-// CancelSelfReservation clears an active manual Reservation or Auto-Reserve held by userID.
-// It returns ErrNoReservation if userID does not hold an active reservation.
+// CancelSelfReservation clears an active self-reserved manual Reservation held by userID.
+// It refuses to clear Auto-Reserve (so callers cannot bypass the Auto-Reserve time cap)
+// or admin-placed manual reservations.
 func (e *Engine) CancelSelfReservation(userID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	e.expireLocked(e.now())
 
-	holdsManual := e.state.Reservation != nil && e.state.Reservation.UserID == userID
-	holdsAuto := e.autoReserve != nil && e.autoReserve.userID == userID
-	if !holdsManual && !holdsAuto {
+	if e.state.Reservation == nil || e.state.Reservation.UserID != userID || !e.state.Reservation.SelfReserved {
 		return ErrNoReservation
 	}
 
 	prevRes := e.state.Reservation
-	prevAuto := e.autoReserve
-	if holdsManual {
-		e.state.Reservation = nil
-	}
-
-	if holdsAuto {
-		e.autoReserve = nil
-	}
+	e.state.Reservation = nil
 
 	if err := e.saveStateLocked(); err != nil {
 		e.state.Reservation = prevRes
-		e.autoReserve = prevAuto
 
 		return err
 	}
 
 	return nil
+}
+
+// ModelAccessChecker returns a thread-safe snapshot predicate that evaluates whether userID
+// may access any model ID, including historical models no longer currently advertised.
+func (e *Engine) ModelAccessChecker(userID string) func(model string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	u, ok := e.cfg.Users[userID]
+	if !ok {
+		return func(string) bool { return false }
+	}
+
+	if u.Role == config.RoleAdmin {
+		return func(string) bool { return true }
+	}
+
+	memberEnabled := maps.Clone(e.state.ModelMemberEnabled)
+	defaultAllow := e.cfg.Policy.DefaultMemberAccess == config.MemberAccessAllow
+	overrides := make(map[string]ModelAccess)
+	for _, rule := range e.state.UserModelAccess {
+		if rule.User == userID {
+			overrides[rule.Model] = rule.Access
+		}
+	}
+
+	return func(model string) bool {
+		if access, hasOverride := overrides[model]; hasOverride {
+			return access == ModelAccessAllow
+		}
+		if enabled, hasEntry := memberEnabled[model]; hasEntry {
+			return enabled
+		}
+
+		return defaultAllow
+	}
 }
 
 // AllowedModelsForUser returns the subset of discovered models that userID may access.
@@ -1393,13 +1420,16 @@ func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStart time.Tim
 
 	prevEnd := *res.EndAt
 	prevPreset := res.Preset
+	prevSelfReserved := res.SelfReserved
 	nextEnd := prevEnd.Add(delta)
 	res.EndAt = &nextEnd
 	res.Preset = ""
+	res.SelfReserved = false
 
 	if err := e.saveStateLocked(); err != nil {
 		res.EndAt = &prevEnd
 		res.Preset = prevPreset
+		res.SelfReserved = prevSelfReserved
 
 		return err
 	}
@@ -1492,6 +1522,10 @@ func (e *Engine) CancelReservationForUser(userID string) error {
 
 	if holdsAuto {
 		e.autoReserve = nil
+	}
+
+	if !holdsManual {
+		return nil
 	}
 
 	if err := e.saveStateLocked(); err != nil {
