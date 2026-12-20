@@ -1,0 +1,247 @@
+import { useMemo, useState } from 'preact/hooks'
+
+import {
+  formatElapsedMs,
+  formatTokens,
+  scoreTone,
+  scoreTooltip,
+  upstreamDisplayName,
+} from '../format'
+import type { MemberStatus } from '../portalApi'
+import { InfoTip } from '../components/InfoTip'
+import { KindPill } from '../components/KindPill'
+
+interface PortalOverviewViewProps {
+  status: MemberStatus
+  nowMs: number
+  onNavigate: (to: string) => void
+}
+
+function accessLabel(access: MemberStatus['me']['access']): { label: string; tone: string } {
+  switch (access) {
+    case 'holding_reservation':
+      return { label: 'Holding reservation', tone: 'purple' }
+    case 'holding_auto_reserve':
+      return { label: 'Holding auto-reserve', tone: 'info' }
+    case 'waiting':
+      return { label: 'Waiting', tone: 'warn' }
+    case 'paused':
+      return { label: 'Paused', tone: 'fail' }
+    default:
+      return { label: 'Available', tone: 'ok' }
+  }
+}
+
+export function PortalOverviewView({ status, nowMs, onNavigate }: PortalOverviewViewProps) {
+  const [search, setSearch] = useState('')
+  const showUpstreamCol = (status.upstreams?.length ?? 0) > 1
+  const badge = accessLabel(status.me.access)
+
+  const filteredModels = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) {
+      return status.models
+    }
+    return status.models.filter((m) => {
+      if (m.id.toLowerCase().includes(q)) return true
+      if (m.kind?.toLowerCase().includes(q)) return true
+      return Boolean(m.tags?.some((t) => t.toLowerCase().includes(q)))
+    })
+  }, [status.models, search])
+
+  return (
+    <div class="stack">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">
+            My Access
+            <InfoTip
+              text="Your current access state based on reservations, maintenance mode, and account pauses."
+              label="About my access"
+            />
+          </div>
+          <div class="kpi-value">
+            <span class={`badge ${badge.tone}`}>{badge.label}</span>
+          </div>
+          <div class="kpi-sub">
+            {status.me.auto_reserve.enabled
+              ? `Auto-Reserve on (${status.me.auto_reserve.cooldown ?? status.auto_reserve_cooldown ?? '-'})`
+              : 'Auto-Reserve off'}
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">
+            Session Requests
+            <InfoTip
+              text="Requests you have sent since kapi started. Switch to Usage & Team for retained multi-day totals."
+              label="About session requests"
+            />
+          </div>
+          <div class="kpi-value num">{status.me.session_requests}</div>
+          <div class="kpi-sub num">{formatTokens(status.me.session_tokens)} tokens</div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">
+            Available Models
+            <InfoTip
+              text="Models currently enabled for your account across all connected upstreams."
+              label="About available models"
+            />
+          </div>
+          <div class="kpi-value num">{status.models.length}</div>
+          <div class="kpi-sub">
+            <button type="button" class="link-btn" onClick={() => onNavigate('/usage')}>
+              View Usage &amp; Team
+            </button>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">
+            Active Now
+            <InfoTip
+              text="Users currently running inference on the shared hardware."
+              label="About active users"
+            />
+          </div>
+          <div class="kpi-value num">{status.active_users.length}</div>
+          <div class="kpi-sub">
+            {status.active_users.length > 0 ? status.active_users.join(', ') : 'Server idle'}
+          </div>
+        </div>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            My Active Requests
+            <span class="tab-count num">{status.requests.length}</span>
+          </h2>
+          <button type="button" class="btn sm" onClick={() => onNavigate('/activity')}>
+            My Activity
+          </button>
+        </div>
+        {status.requests.length === 0 ? (
+          <div class="empty-state">No requests from your account are currently running.</div>
+        ) : (
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Client</th>
+                  <th class="right">Elapsed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {status.requests.map((req) => {
+                  const elapsed = Math.max(0, nowMs - Date.parse(req.started_at))
+                  return (
+                    <tr key={req.id}>
+                      <td class="mono">{req.model}</td>
+                      <td class="mono muted">{req.client}</td>
+                      <td class="right mono num">{formatElapsedMs(elapsed)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            Available Models
+            <span class="tab-count num">{filteredModels.length}</span>
+          </h2>
+          <input
+            id="portal-model-search"
+            name="model_search"
+            type="search"
+            class="input sm"
+            aria-label="Filter models or tags"
+            placeholder="Filter models or tags..."
+            value={search}
+            onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+          />
+        </div>
+        {filteredModels.length === 0 ? (
+          <div class="empty-state">No models match your filter.</div>
+        ) : (
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Kind</th>
+                  {showUpstreamCol && <th>Upstream</th>}
+                  <th>Tags</th>
+                  <th class="right">Scores</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredModels.map((m) => (
+                  <tr key={m.id}>
+                    <td>
+                      {m.url ? (
+                        <a href={m.url} target="_blank" rel="noopener noreferrer" class="mono model-link">
+                          {m.id}
+                        </a>
+                      ) : (
+                        <span class="mono">{m.id}</span>
+                      )}
+                    </td>
+                    <td>
+                      <KindPill kind={m.kind} />
+                    </td>
+                    {showUpstreamCol && (
+                      <td class="mono muted" title={m.upstream || undefined}>
+                        {upstreamDisplayName(m.upstream, status.upstreams)}
+                      </td>
+                    )}
+                    <td>
+                      {m.tags && m.tags.length > 0 ? (
+                        <div class="pill-list">
+                          {m.tags.map((tag) => (
+                            <span key={tag} class="pill">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span class="muted">-</span>
+                      )}
+                    </td>
+                    <td class="right">
+                      {m.scores ? (
+                        <div class="score-cell" title={scoreTooltip(m.scores)}>
+                          {m.scores.overall !== undefined && (
+                            <span class={`badge ${scoreTone(m.scores.overall)} num`}>
+                              {m.scores.overall}
+                            </span>
+                          )}
+                          {m.scores.coding !== undefined && (
+                            <span class="cell-sub mono num">C {m.scores.coding}</span>
+                          )}
+                          {m.scores.general !== undefined && (
+                            <span class="cell-sub mono num">G {m.scores.general}</span>
+                          )}
+                        </div>
+                      ) : (
+                        <span class="muted">-</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}

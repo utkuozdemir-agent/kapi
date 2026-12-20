@@ -6,3 +6,7 @@
 
 - The control UI needs no built-in login in v1 and stays protected by network isolation (LAN-only ingress plus `http.NewCrossOriginProtection()`), matching `gh-pr-lander`.
 - Future trusted-header auth (such as `Tailscale-User-Login`) can follow the same port-isolation pattern so LAN callers cannot spoof identity headers.
+
+## Addendum (Member self-service portal)
+
+The member self-service portal and its API (`api/portal/openapi.yaml`, mounted under `/api/v1/me/*` and `/api/v1/shared/usage`) are served exclusively on `--trusted-proxy-listen`. Admin endpoints, `/metrics`, and admin SPA routes remain strictly unreachable from proxy listeners, even when the authenticated caller has role `admin`, and `/api/v1/me/*` routes are never mounted on `--admin-listen` or `--proxy-listen`.

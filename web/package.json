@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "vite build && touch dist/.keep",
     "check": "tsc --noEmit",
-    "generate": "openapi-typescript ../api/openapi.yaml -o src/api.gen.ts"
+    "generate": "openapi-typescript ../api/openapi.yaml -o src/api.gen.ts && openapi-typescript ../api/portal/openapi.yaml -o src/portal.api.gen.ts"
   },
   "dependencies": {
     "echarts": "^6.1.0",

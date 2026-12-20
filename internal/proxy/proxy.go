@@ -57,6 +57,14 @@ type upstreamTarget struct {
 	httpClient         *http.Client
 }
 
+// TrustedIdentity identifies the caller resolved from --trusted-header on --trusted-proxy-listen.
+type TrustedIdentity struct {
+	UserID   string
+	UserName string
+	ClientID string
+	Role     config.Role
+}
+
 // Server is the OpenAI-compatible inference reverse proxy served on --proxy-listen
 // and optionally on --trusted-proxy-listen.
 type Server struct {
@@ -72,7 +80,14 @@ type Server struct {
 	clients         []clientEntry
 	trustedHeader   string
 	identities      map[string]clientEntry
+	portal          func(http.ResponseWriter, *http.Request, TrustedIdentity)
 	bodyReadTimeout time.Duration
+}
+
+// SetPortalHandler mounts the member self-service portal on --trusted-proxy-listen
+// for non-inference paths. Every request is authenticated via --trusted-header before invoking h.
+func (s *Server) SetPortalHandler(h func(http.ResponseWriter, *http.Request, TrustedIdentity)) {
+	s.portal = h
 }
 
 // SetBodyReadTimeout configures the deadline for reading an inference request body.
@@ -204,11 +219,71 @@ func (s *Server) Handler() http.Handler {
 // API keys), blocks cross-origin browser requests, and recovers panics.
 func (s *Server) TrustedHeaderHandler() http.Handler {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.serveHTTP(w, r, activity.ListenerTrustedProxy, s.authenticateHeaderRequest)
+		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok\n"))
+
+			return
+		}
+
+		canonicalPath := r.URL.Path
+		if after, ok := strings.CutPrefix(canonicalPath, "/openai"); ok {
+			canonicalPath = after
+		}
+		if strings.HasPrefix(canonicalPath, "/v1/") || s.portal == nil {
+			s.serveHTTP(w, r, activity.ListenerTrustedProxy, s.authenticateHeaderRequest)
+
+			return
+		}
+
+		cl, reason, received, ok := s.authenticateHeader(r)
+		if !ok {
+			s.logger.Warn("rejected trusted-header portal request",
+				"reason", reason,
+				"header", s.trustedHeader,
+				"identity", received,
+				"method", r.Method,
+				"path", r.URL.Path,
+				"remote", r.RemoteAddr,
+			)
+
+			if s.metrics != nil {
+				s.metrics.RecordAuthRejected(string(activity.ListenerTrustedProxy), reason)
+			}
+
+			w.Header().Set("Cache-Control", "no-store")
+			if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
+				writeOpenAIError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials", false)
+			} else {
+				http.Error(w, "unauthorized: invalid or missing trusted identity header", http.StatusUnauthorized)
+			}
+
+			return
+		}
+
+		s.portal(w, r, TrustedIdentity{
+			UserID:   cl.userID,
+			UserName: cl.userName,
+			ClientID: cl.id,
+			Role:     cl.role,
+		})
 	})
 
 	cop := http.NewCrossOriginProtection()
-	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write(
+				[]byte(
+					`{"error":{"code":"forbidden","message":"cross-origin request rejected","type":"invalid_request_error"}}`,
+				),
+			)
+
+			return
+		}
+
 		writeOpenAIError(w, http.StatusForbidden, "forbidden", "cross-origin browser requests are not allowed", false)
 	}))
 

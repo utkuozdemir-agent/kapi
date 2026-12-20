@@ -57,6 +57,8 @@ type Server struct {
 	logger      *slog.Logger
 	uiFS        fs.FS
 	api         http.Handler
+	portalAPI   http.Handler
+	portalMux   http.Handler
 	meta        Meta
 	refreshMu   sync.Mutex
 	lastRefresh time.Time
@@ -101,6 +103,12 @@ func New(
 	if s.api, err = s.apiHandler(); err != nil {
 		return nil, err
 	}
+
+	if s.portalAPI, err = s.portalAPIHandler(); err != nil {
+		return nil, err
+	}
+
+	s.portalMux = s.buildPortalMux()
 
 	return s, nil
 }

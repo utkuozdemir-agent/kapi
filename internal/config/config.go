@@ -244,6 +244,7 @@ type PolicyConfig struct {
 	DrainRetryTimeout                  time.Duration `koanf:"drain_retry_timeout"`
 	MemberAutoReserveMaxDuration       time.Duration `koanf:"member_auto_reserve_max_duration"`
 	MemberAutoReserveReacquireCooldown time.Duration `koanf:"member_auto_reserve_reacquire_cooldown"`
+	MemberReservationMaxDuration       time.Duration `koanf:"member_reservation_max_duration"`
 	ActivityBufferSize                 int           `koanf:"activity_buffer_size"`
 }
 
@@ -832,6 +833,10 @@ func (c Config) validatePolicy() error {
 
 	if c.Policy.MemberAutoReserveReacquireCooldown < 0 {
 		return errors.New("policy.member_auto_reserve_reacquire_cooldown must not be negative")
+	}
+
+	if c.Policy.MemberReservationMaxDuration < 0 {
+		return errors.New("policy.member_reservation_max_duration must not be negative")
 	}
 
 	if c.Policy.ActivityBufferSize < 0 || c.Policy.ActivityBufferSize > maxActivityBufferSize {

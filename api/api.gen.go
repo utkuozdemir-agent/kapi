@@ -360,6 +360,7 @@ type ConfigPolicy struct {
 	DrainRetryTimeout                  string `json:"drain_retry_timeout"`
 	MemberAutoReserveMaxDuration       string `json:"member_auto_reserve_max_duration"`
 	MemberAutoReserveReacquireCooldown string `json:"member_auto_reserve_reacquire_cooldown"`
+	MemberReservationMaxDuration       string `json:"member_reservation_max_duration"`
 }
 
 // ConfigStorage defines model for ConfigStorage.

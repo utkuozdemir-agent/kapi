@@ -228,6 +228,7 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 		},
 	}
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
 	proxyAddr := proxyListen
 	if strings.HasPrefix(proxyAddr, ":") {
 		proxyAddr = "127.0.0.1" + proxyAddr
@@ -240,10 +241,17 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 		cfg.Users[u.id] = config.UserConfig{Name: u.name, Role: u.role}
 	}
 	cfg.Clients = map[string]config.ClientConfig{}
+	seenPrimary := map[string]bool{}
 	for i, c := range demoClients {
+		identity := ""
+		if !seenPrimary[c.user] {
+			seenPrimary[c.user] = true
+			identity = c.user + "@demo.local"
+		}
 		cfg.Clients[c.id] = config.ClientConfig{
 			User:        c.user,
 			Key:         "sk-demo-" + c.id + "-" + string(rune('a'+i)),
+			Identity:    identity,
 			AutoReserve: c.autoReserve,
 		}
 	}

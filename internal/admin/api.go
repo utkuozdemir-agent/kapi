@@ -41,46 +41,61 @@ func badRequest(format string, args ...any) error {
 
 // apiHandler serves the Control API under /api/v1. Every request is validated against the OpenAPI
 // document before it reaches the generated router, so handlers only check what the schema cannot express.
-func (s *Server) apiHandler() (http.Handler, error) {
-	doc, err := openapi3.NewLoader().LoadFromData(api.Spec)
+func loadAndValidateSpec(name string, raw []byte) (*openapi3.T, error) {
+	doc, err := openapi3.NewLoader().LoadFromData(raw)
 	if err != nil {
-		return nil, fmt.Errorf("load control API spec: %w", err)
+		return nil, fmt.Errorf("load %s spec: %w", name, err)
 	}
 
 	if err = doc.Validate(context.Background()); err != nil {
-		return nil, fmt.Errorf("validate control API spec: %w", err)
+		return nil, fmt.Errorf("validate %s spec: %w", name, err)
 	}
 
-	// The last middleware runs first, so unknown query parameters are rejected before anything changes.
-	strict := api.NewStrictHandlerWithOptions(controlAPI{s: s},
-		[]api.StrictMiddlewareFunc{s.logAPIWrite, rejectUnknownQuery(doc)},
-		api.StrictHTTPServerOptions{
-			RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
-				if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-					writeAPIError(
-						w,
-						http.StatusRequestEntityTooLarge,
-						"request_too_large",
-						"request body exceeds limit",
-					)
+	return doc, nil
+}
 
-					return
+func declaredQueryParams(doc *openapi3.T) map[string]map[string]bool {
+	declared := map[string]map[string]bool{}
+
+	for _, item := range doc.Paths.Map() {
+		for _, op := range item.Operations() {
+			names := map[string]bool{}
+
+			for _, p := range append(item.Parameters, op.Parameters...) {
+				if p.Value.In == openapi3.ParameterInQuery {
+					names[p.Value.Name] = true
 				}
+			}
 
-				writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
-			},
-			ResponseErrorHandlerFunc: s.writeAPIErrorFor,
-		})
+			declared[strings.ToLower(op.OperationID)] = names
+		}
+	}
 
-	mux := http.NewServeMux()
-	api.HandlerWithOptions(strict, api.StdHTTPServerOptions{
-		BaseURL:    apiPrefix,
-		BaseRouter: mux,
-		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
-			writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		},
-	})
+	return declared
+}
 
+func checkKnownQuery(declared map[string]map[string]bool, operationID string, r *http.Request) error {
+	names := declared[strings.ToLower(operationID)]
+	for name := range r.URL.Query() {
+		if !names[name] {
+			return badRequest("unknown query parameter %q", name)
+		}
+	}
+
+	return nil
+}
+
+func strictRequestErrorHandler(w http.ResponseWriter, _ *http.Request, err error) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds limit")
+
+		return
+	}
+
+	writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+}
+
+func wrapValidatedMux(doc *openapi3.T, mux http.Handler) http.Handler {
 	validator := middleware.OapiRequestValidatorWithOptions(doc, &middleware.Options{
 		SilenceServersWarning: true,
 		ErrorHandlerWithOpts: func(
@@ -114,37 +129,45 @@ func (s *Server) apiHandler() (http.Handler, error) {
 		}
 
 		validated.ServeHTTP(w, r)
-	}), nil
+	})
+}
+
+func (s *Server) apiHandler() (http.Handler, error) {
+	doc, err := loadAndValidateSpec("control API", api.Spec)
+	if err != nil {
+		return nil, err
+	}
+
+	// The last middleware runs first, so unknown query parameters are rejected before anything changes.
+	strict := api.NewStrictHandlerWithOptions(controlAPI{s: s},
+		[]api.StrictMiddlewareFunc{s.logAPIWrite, rejectUnknownQuery(doc)},
+		api.StrictHTTPServerOptions{
+			RequestErrorHandlerFunc:  strictRequestErrorHandler,
+			ResponseErrorHandlerFunc: s.writeAPIErrorFor,
+		})
+
+	mux := http.NewServeMux()
+	api.HandlerWithOptions(strict, api.StdHTTPServerOptions{
+		BaseURL:    apiPrefix,
+		BaseRouter: mux,
+		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		},
+	})
+
+	return wrapValidatedMux(doc, mux), nil
 }
 
 // rejectUnknownQuery fails a request with a query parameter its operation does not declare. The validator
 // ignores those, and a typo such as DELETE /reservation?user_id=alice would otherwise drop the filter and
 // cancel whoever holds the reservation.
 func rejectUnknownQuery(doc *openapi3.T) api.StrictMiddlewareFunc {
-	declared := map[string]map[string]bool{}
-
-	for _, item := range doc.Paths.Map() {
-		for _, op := range item.Operations() {
-			names := map[string]bool{}
-
-			for _, p := range append(item.Parameters, op.Parameters...) {
-				if p.Value.In == openapi3.ParameterInQuery {
-					names[p.Value.Name] = true
-				}
-			}
-
-			declared[strings.ToLower(op.OperationID)] = names
-		}
-	}
+	declared := declaredQueryParams(doc)
 
 	return func(f api.StrictHandlerFunc, operationID string) api.StrictHandlerFunc {
-		names := declared[strings.ToLower(operationID)]
-
 		return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-			for name := range r.URL.Query() {
-				if !names[name] {
-					return nil, badRequest("unknown query parameter %q", name)
-				}
+			if err := checkKnownQuery(declared, operationID, r); err != nil {
+				return nil, err
 			}
 
 			return f(ctx, w, r, request)
@@ -1078,6 +1101,7 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 			DrainRetryTimeout:                  cfg.Policy.DrainRetryTimeout.String(),
 			MemberAutoReserveMaxDuration:       cfg.Policy.MemberAutoReserveMaxDuration.String(),
 			MemberAutoReserveReacquireCooldown: cfg.Policy.MemberAutoReserveReacquireCooldown.String(),
+			MemberReservationMaxDuration:       cfg.Policy.MemberReservationMaxDuration.String(),
 			ActivityBufferSize:                 cfg.Policy.ActivityBufferSize,
 		},
 		Ui: api.ConfigUI{

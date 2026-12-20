@@ -6,10 +6,11 @@ Domain terms (**User**, **Client**, **Upstream**, **Model**, **Reservation**, **
 
 ## 1. Listeners
 
-- `--proxy-listen :8080`: Inference routes (`/v1/*`, `/openai/v1/*`) and `/healthz` only.
+- `--proxy-listen :8080`: API-key inference routes (`/v1/*`, `/openai/v1/*`) and `/healthz` only.
+- `--trusted-proxy-listen`: Optional header-authenticated inference routes plus the member self-service portal (`/`, `/activity`, `/usage`) and member portal API (`/api/v1/me/*`, `/api/v1/shared/usage`, spec in `api/portal/openapi.yaml`).
 - `--admin-listen :9090`: Loginless control UI (`/`), the Control API (`/api/v1`, spec in `api/openapi.yaml`, ADR 0008), Prometheus `/metrics`, and `/healthz`.
 
-Admin routes are never mounted on the proxy listener.
+Admin routes and `/metrics` are never mounted on proxy listeners, and `/api/v1/me/*` routes are never mounted on the admin or API-key proxy listeners.
 
 ## 2. Configuration & State
 

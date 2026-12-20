@@ -163,3 +163,38 @@ func TestStoreUsageTopEightOtherRollup(t *testing.T) {
 	require.Equal(t, "Other", report.Timeseries.Series[8].Label)
 	require.False(t, math.IsNaN(report.Summary.CacheHitRate))
 }
+
+func TestStoreUsageScopeSummaryToUser(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	store := activity.NewStore(100, func() time.Time { return now })
+	t.Cleanup(func() { _ = store.Close() })
+
+	store.Record(activity.Record{
+		At:           now.Add(-48 * time.Hour),
+		UserID:       "alice",
+		UserName:     "Alice",
+		Model:        "m1",
+		Status:       200,
+		InputTokens:  100,
+		OutputTokens: 10,
+	})
+	store.Record(activity.Record{
+		At:           now.Add(-3 * time.Hour),
+		UserID:       "bob",
+		UserName:     "Bob",
+		Model:        "m1",
+		Status:       200,
+		InputTokens:  50,
+		OutputTokens: 5,
+	})
+
+	report := store.Usage(activity.UsageQuery{
+		Since:              now.Add(-6 * time.Hour),
+		Until:              now,
+		GroupBy:            activity.GroupByModel,
+		User:               "bob",
+		ScopeSummaryToUser: true,
+	})
+	require.Equal(t, now.Add(-3*time.Hour), report.OldestAt)
+	require.False(t, report.Summary.HasPrevWindow)
+}

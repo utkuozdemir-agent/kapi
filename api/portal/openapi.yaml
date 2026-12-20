@@ -1,0 +1,1167 @@
+openapi: 3.0.3
+info:
+  title: kapi Member Portal API
+  version: "1"
+  description: |
+    Member-scoped control API served on `--trusted-proxy-listen` alongside trusted-header inference routes.
+    Every request is authenticated by the configured trusted identity header. Admin routes and `/metrics` are
+    never mounted on this surface.
+servers:
+  - url: /api/v1
+tags:
+  - name: status
+  - name: reservation
+  - name: activity
+  - name: usage
+paths:
+  /me/status:
+    get:
+      operationId: getMyStatus
+      summary: Current operational state and personal summary for the authenticated caller.
+      tags: [status]
+      responses:
+        "200":
+          description: Current member portal state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /me/activity:
+    get:
+      operationId: listMyActivity
+      summary: Retained inference requests belonging to the authenticated caller.
+      tags: [activity]
+      parameters:
+        - name: client
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - name: model
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+        - name: kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModelKind"
+        - name: endpoint
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - name: result
+          in: query
+          schema:
+            type: string
+            enum: [all, ok, denied, error]
+        - name: reason
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: before
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: after
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, oldest, duration_desc]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Filtered activity page scoped to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivityPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /me/activity/{id}:
+    get:
+      operationId: getMyActivity
+      summary: Fetch one retained request event owned by the authenticated caller.
+      tags: [activity]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "200":
+          description: Request event record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivityEvent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /me/usage:
+    get:
+      operationId: getMyUsage
+      summary: Usage and performance analytics scoped strictly to the authenticated caller.
+      tags: [usage]
+      parameters:
+        - name: range
+          in: query
+          schema:
+            $ref: "#/components/schemas/UsageRange"
+        - name: group_by
+          in: query
+          schema:
+            $ref: "#/components/schemas/PortalUsageGroupBy"
+        - name: model
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+        - name: kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModelKind"
+      responses:
+        "200":
+          description: Aggregated caller usage report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /me/reservation:
+    put:
+      operationId: setMyReservation
+      summary: Create a bounded immediate self-reservation for the authenticated caller.
+      tags: [reservation]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SelfReservationRequest"
+      responses:
+        "200":
+          description: Self-reservation created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberReservation"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: cancelMyReservation
+      summary: Cancel an active manual reservation or auto-reserve held by the authenticated caller.
+      tags: [reservation]
+      responses:
+        "204":
+          description: Reservation canceled.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /shared/usage:
+    get:
+      operationId: getPortalSharedUsage
+      summary: Redacted peer-comparison usage summary with self metrics for the authenticated caller.
+      tags: [usage]
+      parameters:
+        - name: range
+          in: query
+          schema:
+            $ref: "#/components/schemas/UsageRange"
+      responses:
+        "200":
+          description: Redacted shared usage report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SharedUsageReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+components:
+  responses:
+    BadRequest:
+      description: Invalid request.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or unrecognized trusted identity header.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Operation is not allowed for the caller.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: Conflicts with current operational state.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    ID:
+      type: string
+      pattern: "^[a-z0-9]+(_[a-z0-9]+)*$"
+    Duration:
+      type: string
+      minLength: 1
+      maxLength: 32
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+    SelfReservationRequest:
+      type: object
+      additionalProperties: false
+      required: [duration]
+      properties:
+        duration:
+          $ref: "#/components/schemas/Duration"
+        reason:
+          type: string
+          maxLength: 200
+    SelfReservationConfig:
+      type: object
+      required: [enabled, can_reserve]
+      properties:
+        enabled:
+          type: boolean
+        max_duration:
+          type: string
+        can_reserve:
+          type: boolean
+        blocked_reason:
+          type: string
+    MemberStatus:
+      type: object
+      required:
+        - version
+        - now
+        - me
+        - maintenance
+        - upstream
+        - concurrency
+        - self_reservation
+        - models
+        - requests
+        - active_users
+      properties:
+        version:
+          type: string
+        now:
+          type: string
+          format: date-time
+        me:
+          $ref: "#/components/schemas/MemberCaller"
+        auto_reserve_cooldown:
+          $ref: "#/components/schemas/Duration"
+        ui:
+          $ref: "#/components/schemas/MemberStatusUI"
+        maintenance:
+          $ref: "#/components/schemas/Maintenance"
+        upstream:
+          $ref: "#/components/schemas/MemberUpstream"
+        upstreams:
+          type: array
+          items:
+            $ref: "#/components/schemas/MemberUpstream"
+        concurrency:
+          $ref: "#/components/schemas/Concurrency"
+        reservation:
+          $ref: "#/components/schemas/MemberReservation"
+        self_reservation:
+          $ref: "#/components/schemas/SelfReservationConfig"
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/MemberModel"
+        requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActiveRequest"
+        active_users:
+          type: array
+          items:
+            type: string
+    MemberStatusUI:
+      type: object
+      properties:
+        proxy_url:
+          type: string
+    MemberCaller:
+      type: object
+      required: [id, name, role, client, access, auto_reserve, clients, session_requests, session_tokens]
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        name:
+          type: string
+        role:
+          type: string
+          enum: [admin, member]
+        client:
+          type: string
+        access:
+          type: string
+          enum: [allowed, holding_reservation, holding_auto_reserve, waiting, paused]
+        available_at:
+          type: string
+          format: date-time
+        indefinite:
+          type: boolean
+        pause:
+          $ref: "#/components/schemas/Pause"
+        auto_reserve:
+          $ref: "#/components/schemas/UserAutoReserve"
+        clients:
+          type: array
+          items:
+            $ref: "#/components/schemas/Client"
+        session_requests:
+          type: integer
+          format: int64
+        session_tokens:
+          type: integer
+          format: int64
+    MemberUpstream:
+      type: object
+      required: [healthy]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+        healthy:
+          type: boolean
+        checked_at:
+          type: string
+          format: date-time
+        model_count:
+          type: integer
+    MemberReservation:
+      type: object
+      required: [kind, user_name, is_mine, self_reserved]
+      properties:
+        kind:
+          type: string
+          enum: [manual, auto]
+        user_name:
+          type: string
+        is_mine:
+          type: boolean
+        self_reserved:
+          type: boolean
+        until:
+          type: string
+          format: date-time
+        reason:
+          type: string
+        start_at:
+          type: string
+          format: date-time
+        in_use:
+          type: boolean
+        cooldown:
+          $ref: "#/components/schemas/Duration"
+    MemberModel:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        upstream:
+          type: string
+        url:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        scores:
+          $ref: "#/components/schemas/ModelScores"
+    Maintenance:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        reason:
+          type: string
+    Concurrency:
+      type: object
+      required: [in_flight, counted, max]
+      properties:
+        in_flight:
+          type: integer
+        counted:
+          type: integer
+        max:
+          type: integer
+    Pause:
+      type: object
+      properties:
+        until:
+          type: string
+          format: date-time
+        reason:
+          type: string
+    UserAutoReserve:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        cooldown:
+          $ref: "#/components/schemas/Duration"
+    Client:
+      type: object
+      required: [id, auto_reserve]
+      properties:
+        id:
+          type: string
+        auto_reserve:
+          type: boolean
+    ModelKind:
+      type: string
+      enum: [chat, embedding, image, audio, rerank, decision]
+    ModelScores:
+      type: object
+      properties:
+        overall:
+          type: integer
+        coding:
+          type: integer
+        general:
+          type: integer
+        source:
+          type: string
+        rank:
+          type: integer
+        scored_total:
+          type: integer
+    ActiveRequest:
+      type: object
+      required: [id, user, user_name, client, model, started_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        user:
+          $ref: "#/components/schemas/ID"
+        user_name:
+          type: string
+        client:
+          type: string
+        model:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+    ActivityPage:
+      type: object
+      required: [total, denied, matched, capacity, events]
+      properties:
+        total:
+          type: integer
+        denied:
+          type: integer
+        matched:
+          type: integer
+        capacity:
+          type: integer
+        oldest_at:
+          type: string
+          format: date-time
+        next_before:
+          type: integer
+          format: int64
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActivityEvent"
+    ActivityEvent:
+      type: object
+      required: [id, at, upstream, user, user_name, client, model, endpoint, kind, stream, status, denied]
+      properties:
+        id:
+          type: integer
+          format: int64
+        at:
+          type: string
+          format: date-time
+        upstream:
+          type: string
+        listener:
+          type: string
+          enum: [proxy, trusted_proxy]
+        user:
+          type: string
+        user_name:
+          type: string
+        client:
+          type: string
+        model:
+          type: string
+        endpoint:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        stream:
+          type: boolean
+        status:
+          type: integer
+        denied:
+          type: boolean
+        reason:
+          type: string
+        duration_ms:
+          type: integer
+          format: int64
+        ttft_ms:
+          type: integer
+          format: int64
+        decode_seconds:
+          type: number
+          format: double
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+    UsageRange:
+      type: string
+      enum: ["24h", "7d", "30d"]
+    UsageGroupBy:
+      type: string
+      enum: [user, model, client, kind]
+    PortalUsageGroupBy:
+      type: string
+      enum: [model, client, kind]
+    UsageReport:
+      type: object
+      required: [range, since, until, bucket_seconds, group_by, summary, timeseries, users, models, kinds, denials]
+      properties:
+        range:
+          $ref: "#/components/schemas/UsageRange"
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        oldest_at:
+          type: string
+          format: date-time
+        bucket_seconds:
+          type: integer
+        group_by:
+          $ref: "#/components/schemas/UsageGroupBy"
+        summary:
+          $ref: "#/components/schemas/UsageSummary"
+        timeseries:
+          $ref: "#/components/schemas/UsageTimeseries"
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserUsage"
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelUsage"
+        kinds:
+          type: array
+          items:
+            $ref: "#/components/schemas/KindUsage"
+        denials:
+          type: array
+          items:
+            $ref: "#/components/schemas/DenialUsage"
+    UsageSummary:
+      type: object
+      required:
+        - requests
+        - denied
+        - errors
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - avg_decode_tps
+        - ttft_p50_ms
+        - ttft_p95_ms
+        - active_users
+        - active_models
+        - has_prev_window
+        - prev_requests
+        - prev_total_tokens
+        - prev_active_seconds
+        - prev_cache_hit_rate
+      properties:
+        requests:
+          type: integer
+          format: int64
+        denied:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        avg_decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        active_users:
+          type: integer
+        active_models:
+          type: integer
+        has_prev_window:
+          type: boolean
+        prev_requests:
+          type: integer
+          format: int64
+        prev_total_tokens:
+          type: integer
+          format: int64
+        prev_active_seconds:
+          type: number
+          format: double
+        prev_cache_hit_rate:
+          type: number
+          format: double
+    UsageTimeseries:
+      type: object
+      required: [timestamps, series, bucket_input_tokens, bucket_cache_read_tokens]
+      properties:
+        timestamps:
+          type: array
+          items:
+            type: string
+            format: date-time
+        series:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageSeries"
+        bucket_input_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        bucket_cache_read_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+    UsageSeries:
+      type: object
+      required: [key, label, requests, tokens, input_tokens, output_tokens, cache_read_tokens]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        requests:
+          type: array
+          items:
+            type: integer
+            format: int64
+        tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        input_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        output_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        cache_read_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+    UserUsage:
+      type: object
+      required:
+        - user
+        - user_name
+        - requests
+        - denied
+        - errors
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - active_share
+      properties:
+        user:
+          type: string
+        user_name:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        denied:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        active_share:
+          type: number
+          format: double
+        favorite_model:
+          type: string
+    ModelUsage:
+      type: object
+      required:
+        - model
+        - kind
+        - requests
+        - errors
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - decode_tps
+        - ttft_p50_ms
+        - ttft_p95_ms
+        - stream_samples
+      properties:
+        model:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        upstream:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        errors:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        stream_samples:
+          type: integer
+    KindUsage:
+      type: object
+      required: [kind, requests, total_tokens, active_seconds]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        requests:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        active_seconds:
+          type: number
+          format: double
+    DenialUsage:
+      type: object
+      required: [reason, count, share]
+      properties:
+        reason:
+          type: string
+        count:
+          type: integer
+          format: int64
+        share:
+          type: number
+          format: double
+    SharedUsageTimeseries:
+      type: object
+      required: [timestamps, requests, tokens, input_tokens, output_tokens, cache_read_tokens]
+      properties:
+        timestamps:
+          type: array
+          items:
+            type: string
+            format: date-time
+        requests:
+          type: array
+          items:
+            type: integer
+            format: int64
+        tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        input_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        output_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+        cache_read_tokens:
+          type: array
+          items:
+            type: integer
+            format: int64
+    SharedModelUsage:
+      type: object
+      required:
+        - model
+        - kind
+        - requests
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - decode_tps
+        - ttft_p50_ms
+        - ttft_p95_ms
+        - stream_samples
+      properties:
+        model:
+          type: string
+        kind:
+          $ref: "#/components/schemas/ModelKind"
+        requests:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        stream_samples:
+          type: integer
+    SharedUsageReport:
+      type: object
+      required: [range, since, until, bucket_seconds, server, timeseries, leaderboard, models, kinds]
+      properties:
+        range:
+          $ref: "#/components/schemas/UsageRange"
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        oldest_at:
+          type: string
+          format: date-time
+        bucket_seconds:
+          type: integer
+        server:
+          $ref: "#/components/schemas/SharedUsageSummary"
+        self:
+          $ref: "#/components/schemas/SharedSelfUsage"
+        timeseries:
+          $ref: "#/components/schemas/SharedUsageTimeseries"
+        leaderboard:
+          type: array
+          items:
+            $ref: "#/components/schemas/SharedUserEntry"
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/SharedModelUsage"
+        kinds:
+          type: array
+          items:
+            $ref: "#/components/schemas/KindUsage"
+    SharedUsageSummary:
+      type: object
+      required:
+        - requests
+        - input_tokens
+        - cache_read_tokens
+        - output_tokens
+        - total_tokens
+        - cache_hit_rate
+        - active_seconds
+        - avg_decode_tps
+        - ttft_p50_ms
+        - ttft_p95_ms
+        - active_users
+        - active_models
+      properties:
+        requests:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        avg_decode_tps:
+          type: number
+          format: double
+        ttft_p50_ms:
+          type: number
+          format: double
+        ttft_p95_ms:
+          type: number
+          format: double
+        active_users:
+          type: integer
+        active_models:
+          type: integer
+    SharedSelfUsage:
+      type: object
+      required: [user, user_name, requests, total_tokens, cache_hit_rate, active_seconds, rejections]
+      properties:
+        user:
+          type: string
+        user_name:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        cache_hit_rate:
+          type: number
+          format: double
+        active_seconds:
+          type: number
+          format: double
+        rejections:
+          type: array
+          items:
+            $ref: "#/components/schemas/SharedRejectionEntry"
+    SharedRejectionEntry:
+      type: object
+      required: [code, count, share]
+      properties:
+        code:
+          type: string
+        count:
+          type: integer
+          format: int64
+        share:
+          type: number
+          format: double
+    SharedUserEntry:
+      type: object
+      required:
+        - user
+        - user_name
+        - requests
+        - input_tokens
+        - output_tokens
+        - total_tokens
+        - active_seconds
+        - active_share
+      properties:
+        user:
+          type: string
+        user_name:
+          type: string
+        requests:
+          type: integer
+          format: int64
+        input_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        active_seconds:
+          type: number
+          format: double
+        active_share:
+          type: number
+          format: double

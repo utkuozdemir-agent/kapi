@@ -872,6 +872,7 @@ export interface components {
             drain_retry_timeout: string;
             member_auto_reserve_max_duration: string;
             member_auto_reserve_reacquire_cooldown: string;
+            member_reservation_max_duration: string;
             activity_buffer_size: number;
         };
         ConfigUI: {

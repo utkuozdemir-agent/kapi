@@ -26,14 +26,15 @@ const (
 
 // UsageQuery describes the window, grouping, and filters for Store.Usage.
 type UsageQuery struct {
-	Since   time.Time
-	Until   time.Time
-	Bucket  time.Duration
-	GroupBy UsageGroupBy
-	User    string
-	Client  string
-	Model   string
-	Kind    Kind
+	Since              time.Time
+	Until              time.Time
+	Bucket             time.Duration
+	GroupBy            UsageGroupBy
+	User               string
+	Client             string
+	Model              string
+	Kind               Kind
+	ScopeSummaryToUser bool
 }
 
 // UsageReport holds aggregated usage, performance, and denial analytics for a time window.
@@ -207,8 +208,16 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 	}
 
 	ctx := context.Background()
-	var oldestNs sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT MIN(at_unix_ns) FROM request_events`).Scan(&oldestNs); err != nil {
+	var (
+		oldestNs   sql.NullInt64
+		oldestSQL  = `SELECT MIN(at_unix_ns) FROM request_events`
+		oldestArgs []any
+	)
+	if q.ScopeSummaryToUser && q.User != "" {
+		oldestSQL += ` WHERE user_id = ?`
+		oldestArgs = append(oldestArgs, q.User)
+	}
+	if err := s.db.QueryRowContext(ctx, oldestSQL, oldestArgs...).Scan(&oldestNs); err != nil {
 		s.reportError("usage_oldest_query", err)
 	} else if oldestNs.Valid {
 		report.OldestAt = time.Unix(0, oldestNs.Int64).UTC()

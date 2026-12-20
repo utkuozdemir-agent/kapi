@@ -247,6 +247,12 @@ export function SettingsView({ status }: SettingsViewProps) {
             <dd class="mono">{cfg.policy.member_auto_reserve_max_duration}</dd>
             <dt>Member reacquire</dt>
             <dd class="mono">{cfg.policy.member_auto_reserve_reacquire_cooldown}</dd>
+            <dt>Member self-reserve max</dt>
+            <dd class="mono">
+              {cfg.policy.member_reservation_max_duration === '0s'
+                ? 'disabled'
+                : cfg.policy.member_reservation_max_duration}
+            </dd>
             <dt>Activity buffer</dt>
             <dd class="mono num">{cfg.policy.activity_buffer_size} events</dd>
           </dl>

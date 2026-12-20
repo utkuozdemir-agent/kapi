@@ -1620,7 +1620,7 @@ components:
           type: integer
     ConfigPolicy:
       type: object
-      required: [default_member_access, auto_reserve_cooldown, drain_retry_timeout, member_auto_reserve_max_duration, member_auto_reserve_reacquire_cooldown, activity_buffer_size]
+      required: [default_member_access, auto_reserve_cooldown, drain_retry_timeout, member_auto_reserve_max_duration, member_auto_reserve_reacquire_cooldown, member_reservation_max_duration, activity_buffer_size]
       properties:
         default_member_access:
           type: string
@@ -1631,6 +1631,8 @@ components:
         member_auto_reserve_max_duration:
           type: string
         member_auto_reserve_reacquire_cooldown:
+          type: string
+        member_reservation_max_duration:
           type: string
         activity_buffer_size:
           type: integer

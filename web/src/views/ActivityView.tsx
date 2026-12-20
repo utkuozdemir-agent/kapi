@@ -20,9 +20,15 @@ import {
   formatTokens,
   upstreamDisplayName,
 } from '../format'
+import {
+  getMyActivity,
+  listMyActivity,
+  type MemberStatus,
+} from '../portalApi'
 
 interface ActivityViewProps {
-  status: Status
+  status?: Status
+  portalStatus?: MemberStatus
   search: string
   nowMs: number
   onNavigate: (to: string, replace?: boolean) => void
@@ -146,7 +152,10 @@ function eventStatusTone(ev: ActivityEvent): 'ok' | 'warn' | 'fail' {
   return 'ok'
 }
 
-export function ActivityView({ status, search, nowMs, onNavigate }: ActivityViewProps) {
+export function ActivityView({ status, portalStatus, search, nowMs, onNavigate }: ActivityViewProps) {
+  const isPortal = Boolean(portalStatus)
+  const upstreams = portalStatus?.upstreams ?? status?.upstreams
+  const availableModels = portalStatus ? portalStatus.models : (status?.models ?? [])
   const filters = useMemo(() => parseFilters(search), [search])
   const [page, setPage] = useState<ActivityPage | null>(null)
   const [loading, setLoading] = useState(true)
@@ -169,7 +178,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
   const filterKey = useMemo(
     () =>
       JSON.stringify({
-        user: filters.user,
+        user: isPortal ? '' : filters.user,
         client: filters.client,
         model: filters.model,
         kind: filters.kind,
@@ -180,7 +189,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
         sort: filters.sort,
         limit: filters.limit,
       }),
-    [filters],
+    [filters, isPortal],
   )
 
   const buildQuery = useCallback(
@@ -225,7 +234,22 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
         setLoading(true)
       }
       try {
-        const res = await listActivity(buildQuery())
+        const q = buildQuery()
+        const res = isPortal
+          ? await listMyActivity({
+              client: q.client,
+              model: q.model,
+              kind: q.kind,
+              endpoint: q.endpoint,
+              result: q.result,
+              reason: q.reason,
+              since: q.since,
+              sort: q.sort,
+              limit: q.limit,
+              before: q.before,
+              after: q.after,
+            })
+          : await listActivity(q)
         if (gen !== reqGenRef.current) {
           return
         }
@@ -282,7 +306,22 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
       }
 
       if (topId !== undefined) {
-        listActivity(buildQuery({ after: topId, before: undefined, limit: 100 }))
+        const probeQuery = buildQuery({ after: topId, before: undefined, limit: 100 })
+        const probePromise = isPortal
+          ? listMyActivity({
+              client: probeQuery.client,
+              model: probeQuery.model,
+              kind: probeQuery.kind,
+              endpoint: probeQuery.endpoint,
+              result: probeQuery.result,
+              reason: probeQuery.reason,
+              since: probeQuery.since,
+              sort: probeQuery.sort,
+              limit: probeQuery.limit,
+              after: probeQuery.after,
+            })
+          : listActivity(probeQuery)
+        probePromise
           .then((probe) => {
             if (probe.events.length > 0) {
               setNewCount(probe.events.length)
@@ -324,7 +363,10 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
     const controller = new AbortController()
     setDetailLoading(true)
     setDetailError(null)
-    getActivity(filters.selectedId, controller.signal)
+    const detailPromise = isPortal
+      ? getMyActivity(filters.selectedId, controller.signal)
+      : getActivity(filters.selectedId, controller.signal)
+    detailPromise
       .then((ev) => {
         setSelectedEvent(ev)
         setDetailError(null)
@@ -356,7 +398,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
 
   const activeChips = useMemo(() => {
     const chips: { key: keyof ParsedFilters; label: string; clearValue: string }[] = []
-    if (filters.user) chips.push({ key: 'user', label: `user: ${filters.user}`, clearValue: '' })
+    if (!isPortal && filters.user) chips.push({ key: 'user', label: `user: ${filters.user}`, clearValue: '' })
     if (filters.client) chips.push({ key: 'client', label: `client: ${filters.client}`, clearValue: '' })
     if (filters.model) chips.push({ key: 'model', label: `model: ${filters.model}`, clearValue: '' })
     if (filters.kind) chips.push({ key: 'kind', label: `kind: ${filters.kind}`, clearValue: '' })
@@ -429,20 +471,22 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
             ))}
           </select>
 
-          <select
-            id="act-user"
-            class="select sm"
-            aria-label="Filter by user"
-            value={filters.user}
-            onChange={(e) => updateFilters({ user: (e.currentTarget as HTMLSelectElement).value })}
-          >
-            <option value="">All users</option>
-            {status.users.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
+          {!isPortal && status && (
+            <select
+              id="act-user"
+              class="select sm"
+              aria-label="Filter by user"
+              value={filters.user}
+              onChange={(e) => updateFilters({ user: (e.currentTarget as HTMLSelectElement).value })}
+            >
+              <option value="">All users</option>
+              {status.users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           <input
             id="act-client"
@@ -463,7 +507,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
             onChange={(e) => updateFilters({ model: (e.currentTarget as HTMLSelectElement).value })}
           >
             <option value="">All models</option>
-            {status.models.map((m) => (
+            {availableModels.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.id}
               </option>
@@ -603,7 +647,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
             <thead>
               <tr>
                 <th>Time</th>
-                <th>User</th>
+                <th>{isPortal ? 'Client' : 'User'}</th>
                 <th>Model</th>
                 <th>Endpoint</th>
                 <th>
@@ -677,8 +721,14 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
                         {formatAge(ev.at, nowMs)}
                       </td>
                       <td>
-                        <div class="cell-main">{ev.user_name || ev.user}</div>
-                        <div class="cell-sub mono">{ev.client || '-'}</div>
+                        {isPortal ? (
+                          <div class="mono">{ev.client || '-'}</div>
+                        ) : (
+                          <>
+                            <div class="cell-main">{ev.user_name || ev.user}</div>
+                            <div class="cell-sub mono">{ev.client || '-'}</div>
+                          </>
+                        )}
                       </td>
                       <td>
                         <div class="mono">{ev.model || '-'}</div>
@@ -756,7 +806,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
                 {selectedEvent.stream && <span class="pill info">stream</span>}
               </div>
               <div class="row-actions">
-                {selectedEvent.user && (
+                {!isPortal && selectedEvent.user && (
                   <button
                     type="button"
                     class="btn sm"
@@ -784,7 +834,7 @@ export function ActivityView({ status, search, nowMs, onNavigate }: ActivityView
               <dd class="mono">{selectedEvent.at}</dd>
               <dt>Upstream</dt>
               <dd class="mono" title={selectedEvent.upstream || undefined}>
-                {upstreamDisplayName(selectedEvent.upstream, status.upstreams)}
+                {upstreamDisplayName(selectedEvent.upstream, upstreams)}
               </dd>
               <dt>Listener</dt>
               <dd class="mono">{selectedEvent.listener || '-'}</dd>

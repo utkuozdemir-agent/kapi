@@ -1,0 +1,580 @@
+package admin_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
+
+	portalapi "github.com/utkuozdemir/kapi/api/portal"
+	"github.com/utkuozdemir/kapi/internal/activity"
+	"github.com/utkuozdemir/kapi/internal/admin"
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/metrics"
+	"github.com/utkuozdemir/kapi/internal/policy"
+	"github.com/utkuozdemir/kapi/internal/proxy"
+)
+
+const (
+	portalUpstreamKeyCanary = "canary-upstream-secret-key"
+	portalUpstreamErrCanary = "canary-dial-tcp-10-0-0-99"
+	portalAlicePauseCanary  = "canary-alice-pause-reason"
+	portalAliceClientCanary = "alice_secret_cli"
+	portalAdminOnlyModelID  = "admin-only-model"
+	portalMemberModelID     = "member-model"
+	portalTrustedHeaderName = "Tailscale-User-Login"
+	portalBobIdentity       = "bob@example.com"
+	portalAliceIdentity     = "alice@example.com"
+	portalCarolIdentity     = "carol@example.com"
+	portalInternalURLCanary = "http://127.0.0.1:8000"
+)
+
+type portalFixture struct {
+	cfg       config.Config
+	eng       *policy.Engine
+	act       *activity.Store
+	reg       *prometheus.Registry
+	adminSrv  *admin.Server
+	proxySrv  *proxy.Server
+	adminH    http.Handler
+	trustedH  http.Handler
+	proxyH    http.Handler
+	now       time.Time
+	aliceEvID uint64
+	bobEvID   uint64
+}
+
+func newPortalFixture(t *testing.T, maxSelfRes time.Duration) *portalFixture {
+	t.Helper()
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cfg := config.Default()
+	cfg.Upstream.Name = "studio"
+	cfg.Upstream.Type = "omlx"
+	cfg.Upstream.URL = portalInternalURLCanary
+	cfg.Upstream.APIKey = portalUpstreamKeyCanary
+	cfg.TrustedHeader = portalTrustedHeaderName
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessDeny
+	cfg.Policy.MemberReservationMaxDuration = maxSelfRes
+	cfg.UI.DashboardURL = "https://grafana.internal.example/d/kapi"
+	cfg.UI.ProxyURL = "https://kapi.example/v1"
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+		"carol": {Name: "Carol", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		portalAliceClientCanary: {User: "alice", Key: "sk-alice", Identity: portalAliceIdentity},
+		"bob_cli":               {User: "bob", Key: "sk-bob", Identity: portalBobIdentity},
+		"carol_cli":             {User: "carol", Key: "sk-carol", Identity: portalCarolIdentity},
+	}
+
+	eng, err := policy.New(cfg, t.TempDir()+"/state.yaml", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModelsWithMeta([]policy.DiscoveredModel{
+		{ID: portalMemberModelID, Kind: "chat", Upstream: "default"},
+		{ID: portalAdminOnlyModelID, Kind: "chat", Upstream: "default"},
+	})
+	require.NoError(t, eng.SetModelMemberEnabled(portalMemberModelID, true))
+	require.NoError(t, eng.SetModelMemberEnabled(portalAdminOnlyModelID, false))
+	eng.RecordUpstreamHealth(false, 0, portalUpstreamErrCanary)
+
+	act := activity.NewStore(100, func() time.Time { return now })
+	t.Cleanup(func() { _ = act.Close() })
+
+	aliceEv := act.Record(activity.Record{
+		At:           now.Add(-5 * time.Hour),
+		Upstream:     "default",
+		Listener:     activity.ListenerTrustedProxy,
+		UserID:       "alice",
+		UserName:     "Alice",
+		ClientID:     portalAliceClientCanary,
+		Model:        portalAdminOnlyModelID,
+		Endpoint:     "/v1/chat/completions",
+		Kind:         activity.KindChat,
+		Status:       http.StatusOK,
+		Duration:     2 * time.Second,
+		InputTokens:  500,
+		OutputTokens: 100,
+	})
+	bobEv := act.Record(activity.Record{
+		At:           now.Add(-1 * time.Hour),
+		Upstream:     "default",
+		Listener:     activity.ListenerTrustedProxy,
+		UserID:       "bob",
+		UserName:     "Bob",
+		ClientID:     "bob_cli",
+		Model:        portalMemberModelID,
+		Endpoint:     "/v1/chat/completions",
+		Kind:         activity.KindChat,
+		Status:       http.StatusOK,
+		Duration:     time.Second,
+		InputTokens:  200,
+		OutputTokens: 50,
+	})
+	act.Record(activity.Record{
+		At:       now.Add(-30 * time.Minute),
+		Upstream: "default",
+		Listener: activity.ListenerTrustedProxy,
+		UserID:   "carol",
+		UserName: "Carol",
+		ClientID: "carol_cli",
+		Model:    portalMemberModelID,
+		Endpoint: "/v1/chat/completions",
+		Kind:     activity.KindChat,
+		Status:   http.StatusServiceUnavailable,
+		Denied:   true,
+		Reason:   "reservation",
+	})
+	act.Flush()
+
+	reg := prometheus.NewRegistry()
+	col := metrics.New(eng, reg)
+	logger := slog.New(slog.DiscardHandler)
+
+	adminSrv, err := admin.New(eng, &fakeRefresher{}, reg, act, logger)
+	require.NoError(t, err)
+	adminSrv.SetMeta(admin.Meta{
+		Version:      "test",
+		UpstreamName: cfg.Upstream.Name,
+		UpstreamType: cfg.Upstream.Type,
+		UpstreamURL:  cfg.Upstream.URL,
+		DashboardURL: cfg.UI.DashboardURL,
+		ProxyURL:     cfg.UI.ProxyURL,
+		Models:       cfg.Models,
+		Config:       &cfg,
+	})
+	adminSrv.SetUIFS(fstest.MapFS{
+		"index.html": {
+			Data: []byte("<!doctype html><html><head><title>kapi</title></head><body>ok</body></html>"),
+		},
+		"assets/app-1234.js": {Data: []byte("console.log('ok')")},
+		"dist/.keep":         {Data: []byte("")},
+	})
+
+	proxySrv, err := proxy.New(cfg, eng, col, act, logger)
+	require.NoError(t, err)
+	proxySrv.SetPortalHandler(func(w http.ResponseWriter, r *http.Request, id proxy.TrustedIdentity) {
+		adminSrv.ServePortal(w, r, admin.PortalCaller{
+			UserID:   id.UserID,
+			UserName: id.UserName,
+			ClientID: id.ClientID,
+			Role:     id.Role,
+		})
+	})
+
+	return &portalFixture{
+		cfg:       cfg,
+		eng:       eng,
+		act:       act,
+		reg:       reg,
+		adminSrv:  adminSrv,
+		proxySrv:  proxySrv,
+		adminH:    adminSrv.Handler(),
+		trustedH:  proxySrv.TrustedHeaderHandler(),
+		proxyH:    proxySrv.Handler(),
+		now:       now,
+		aliceEvID: aliceEv.ID,
+		bobEvID:   bobEv.ID,
+	}
+}
+
+func doReq(
+	h http.Handler, method, target, identity, body string, extraHeaders map[string]string,
+) *httptest.ResponseRecorder {
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req := httptest.NewRequestWithContext(context.Background(), method, target, rdr)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if identity != "" {
+		req.Header.Set(portalTrustedHeaderName, identity)
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	return rec
+}
+
+func TestPortalStructuralIsolation(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t, 2*time.Hour)
+
+	// Admin routes and /metrics must return 404 on trusted listener even for an admin caller.
+	adminOnlyPaths := []string{
+		"/api/v1/status",
+		"/api/v1/config",
+		"/api/v1/users",
+		"/api/v1/models",
+		"/api/v1/reservation",
+		"/api/v1/maintenance",
+		"/api/v1/requests",
+		"/api/v1/activity",
+		"/api/v1/usage",
+		"/metrics",
+		"/users",
+		"/models",
+		"/settings",
+	}
+	for _, p := range adminOnlyPaths {
+		rec := doReq(f.trustedH, http.MethodGet, p, portalAliceIdentity, "", nil)
+		require.Equal(t, http.StatusNotFound, rec.Code, "path %s must not be exposed on trusted listener", p)
+	}
+
+	// Portal routes must return 404 on the admin listener.
+	for _, p := range []string{"/api/v1/me/status", "/api/v1/me/activity", "/api/v1/me/usage", "/api/v1/me/reservation"} {
+		rec := doReq(f.adminH, http.MethodGet, p, portalBobIdentity, "", nil)
+		require.Equal(t, http.StatusNotFound, rec.Code, "path %s must not be exposed on admin listener", p)
+	}
+
+	// API-key proxy listener must never serve portal or admin routes even with valid key and identity header.
+	proxyHeaders := map[string]string{"Authorization": "Bearer sk-bob"}
+	for _, p := range []string{"/", "/api/v1/me/status", "/api/v1/shared/usage", "/metrics"} {
+		rec := doReq(f.proxyH, http.MethodGet, p, portalBobIdentity, "", proxyHeaders)
+		require.Equal(t, http.StatusNotFound, rec.Code, "path %s must not be exposed on API-key proxy listener", p)
+	}
+
+	// Portal SPA injects kapi-scope meta tag on trusted listener, not admin listener.
+	portalHTML := doReq(f.trustedH, http.MethodGet, "/", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, portalHTML.Code)
+	require.Contains(t, portalHTML.Body.String(), `<meta name="kapi-scope" content="portal">`)
+
+	adminHTML := doReq(f.adminH, http.MethodGet, "/", "", "", nil)
+	require.Equal(t, http.StatusOK, adminHTML.Code)
+	require.NotContains(t, adminHTML.Body.String(), `kapi-scope`)
+}
+
+func TestPortalAuthAndCSRF(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t, 2*time.Hour)
+
+	// Missing identity header.
+	rec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", "", "", nil)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+
+	// Unrecognized identity on HTML path.
+	htmlRec := doReq(f.trustedH, http.MethodGet, "/", "stranger@example.com", "", nil)
+	require.Equal(t, http.StatusUnauthorized, htmlRec.Code)
+	require.Equal(t, "no-store", htmlRec.Header().Get("Cache-Control"))
+
+	// Multiple identity headers.
+	multiReq := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/me/status", nil)
+	multiReq.Header.Add(portalTrustedHeaderName, portalBobIdentity)
+	multiReq.Header.Add(portalTrustedHeaderName, portalAliceIdentity)
+	multiRec := httptest.NewRecorder()
+	f.trustedH.ServeHTTP(multiRec, multiReq)
+	require.Equal(t, http.StatusUnauthorized, multiRec.Code)
+
+	// Cross-origin state-changing portal requests rejected with 403 JSON.
+	csrfHeaders := map[string]string{"Sec-Fetch-Site": "cross-site"}
+	putRec := doReq(
+		f.trustedH,
+		http.MethodPut,
+		"/api/v1/me/reservation",
+		portalBobIdentity,
+		`{"duration":"30m"}`,
+		csrfHeaders,
+	)
+	require.Equal(t, http.StatusForbidden, putRec.Code)
+	require.Equal(t, "application/json", putRec.Header().Get("Content-Type"))
+
+	delRec := doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "", csrfHeaders)
+	require.Equal(t, http.StatusForbidden, delRec.Code)
+
+	// Auth rejection metrics incremented.
+	mfs, err := f.reg.Gather()
+	require.NoError(t, err)
+	var rejected float64
+	for _, mf := range mfs {
+		if mf.GetName() == "kapi_auth_rejected_total" {
+			for _, m := range mf.GetMetric() {
+				rejected += m.GetCounter().GetValue()
+			}
+		}
+	}
+	require.GreaterOrEqual(t, rejected, 3.0)
+}
+
+func TestPortalIsolationAndZeroLeaks(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t, 2*time.Hour)
+	// Put an active request in flight for Alice before pausing her so Bob sees her name in active_users
+	// without seeing her request details or her pause reason canary.
+	dec, lease := f.eng.Admit("alice", portalAliceClientCanary, portalAdminOnlyModelID, func() {})
+	require.True(t, dec.Allowed)
+	t.Cleanup(lease.Release)
+	require.NoError(t, f.eng.SetUserPauseWithReason("alice", time.Hour, "1h", portalAlicePauseCanary))
+
+	// Check /me/status for Bob.
+	stRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, stRec.Code)
+	body := stRec.Body.String()
+	for _, canary := range []string{
+		portalUpstreamKeyCanary,
+		portalInternalURLCanary,
+		portalUpstreamErrCanary,
+		portalAlicePauseCanary,
+		portalAliceClientCanary,
+		portalAdminOnlyModelID,
+		f.cfg.UI.DashboardURL,
+	} {
+		require.NotContains(t, body, canary, "leaked canary %q in /me/status", canary)
+	}
+
+	var st portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(stRec.Body.Bytes(), &st))
+	require.Equal(t, "bob", st.Me.Id)
+	require.Empty(t, st.Requests)
+	require.Equal(t, []string{"Alice"}, st.ActiveUsers)
+	require.Len(t, st.Models, 1)
+	require.Equal(t, portalMemberModelID, st.Models[0].Id)
+
+	// /me/activity is strictly scoped to Bob.
+	actRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/activity", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, actRec.Code)
+	var page portalapi.ActivityPage
+	require.NoError(t, json.Unmarshal(actRec.Body.Bytes(), &page))
+	require.Equal(t, 1, page.Total)
+	require.Equal(t, 0, page.Denied)
+	require.Equal(t, 0, page.Capacity)
+	require.Len(t, page.Events, 1)
+	require.Equal(t, "bob", page.Events[0].User)
+	require.NotNil(t, page.OldestAt)
+	require.Equal(t, f.now.Add(-time.Hour), *page.OldestAt)
+
+	// Bob cannot read Alice's event by ID.
+	otherEv := doReq(
+		f.trustedH,
+		http.MethodGet,
+		"/api/v1/me/activity/"+strconv.FormatUint(f.aliceEvID, 10),
+		portalBobIdentity,
+		"",
+		nil,
+	)
+	require.Equal(t, http.StatusNotFound, otherEv.Code)
+
+	// Bob can read his own event by ID.
+	ownEv := doReq(
+		f.trustedH,
+		http.MethodGet,
+		"/api/v1/me/activity/"+strconv.FormatUint(f.bobEvID, 10),
+		portalBobIdentity,
+		"",
+		nil,
+	)
+	require.Equal(t, http.StatusOK, ownEv.Code)
+
+	// Unknown ?user= parameter rejected with 400 on every portal endpoint.
+	for _, p := range []string{
+		"/api/v1/me/activity?user=alice",
+		"/api/v1/me/usage?user=alice",
+		"/api/v1/shared/usage?user=alice",
+	} {
+		rec := doReq(f.trustedH, http.MethodGet, p, portalBobIdentity, "", nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "expected 400 for %s", p)
+	}
+
+	// /shared/usage populates self strictly for Bob and omits denied-only Carol.
+	sharedRec := doReq(f.trustedH, http.MethodGet, "/api/v1/shared/usage?range=7d", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, sharedRec.Code)
+	require.NotContains(t, sharedRec.Body.String(), "carol")
+	require.NotContains(t, sharedRec.Body.String(), portalAliceClientCanary)
+	require.NotContains(t, sharedRec.Body.String(), portalAlicePauseCanary)
+
+	var shared portalapi.SharedUsageReport
+	require.NoError(t, json.Unmarshal(sharedRec.Body.Bytes(), &shared))
+	require.NotNil(t, shared.Self)
+	require.Equal(t, "bob", shared.Self.User)
+}
+
+func TestPortalSelfReservationHTTP(t *testing.T) {
+	t.Parallel()
+
+	// Disabled when cap is 0.
+	disabled := newPortalFixture(t, 0)
+	rec := doReq(
+		disabled.trustedH,
+		http.MethodPut,
+		"/api/v1/me/reservation",
+		portalBobIdentity,
+		`{"duration":"30m"}`,
+		nil,
+	)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	f := newPortalFixture(t, 2*time.Hour)
+
+	// Over cap -> 400.
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"3h"}`, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Maintenance -> 409.
+	require.NoError(t, f.eng.SetMaintenance(true, "maint"))
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"30m"}`, nil)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.NoError(t, f.eng.SetMaintenance(false, ""))
+
+	// Paused caller -> 403.
+	require.NoError(t, f.eng.SetUserPause("bob", time.Hour, "1h"))
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"30m"}`, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.NoError(t, f.eng.SetUserPause("bob", 0, "off"))
+
+	// Valid self-reservation -> 200.
+	rec = doReq(
+		f.trustedH,
+		http.MethodPut,
+		"/api/v1/me/reservation",
+		portalBobIdentity,
+		`{"duration":"1h","reason":"eval"}`,
+		nil,
+	)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var mres portalapi.MemberReservation
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &mres))
+	require.True(t, mres.IsMine)
+	require.True(t, mres.SelfReserved)
+
+	// Carol cannot reserve or cancel while Bob holds it.
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"30m"}`, nil)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalCarolIdentity, "", nil)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// Bob can cancel his own reservation -> 204.
+	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+
+	// Admin pause cancels an active self-reservation.
+	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"1h"}`, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, f.eng.SetUserPause("bob", time.Hour, "1h"))
+	require.Equal(t, policy.ReservationOpen, f.eng.Snapshot().ReservationState)
+}
+
+func FuzzPortalEndpoints(f *testing.F) {
+	f.Add(http.MethodGet, "/api/v1/me/status", portalBobIdentity, "")
+	f.Add(http.MethodGet, "/api/v1/me/activity?limit=10", portalBobIdentity, "")
+	f.Add(http.MethodGet, "/api/v1/me/activity?user=alice", portalBobIdentity, "")
+	f.Add(http.MethodGet, "/api/v1/me/activity/1", portalBobIdentity, "")
+	f.Add(http.MethodGet, "/api/v1/me/usage?range=7d&group_by=model", portalBobIdentity, "")
+	f.Add(http.MethodGet, "/api/v1/shared/usage?range=24h", portalBobIdentity, "")
+	f.Add(http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"30m"}`)
+	f.Add(http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "")
+	f.Add(http.MethodGet, "/api/v1/config", portalAliceIdentity, "")
+	f.Add(http.MethodGet, "/metrics", portalAliceIdentity, "")
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cfg := config.Default()
+	cfg.Upstream.URL = portalInternalURLCanary
+	cfg.Upstream.APIKey = portalUpstreamKeyCanary
+	cfg.TrustedHeader = portalTrustedHeaderName
+	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		portalAliceClientCanary: {User: "alice", Key: "sk-a", Identity: portalAliceIdentity},
+		"bob_cli":               {User: "bob", Key: "sk-b", Identity: portalBobIdentity},
+	}
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	if err != nil {
+		f.Fatal(err)
+	}
+	eng.UpdateDiscoveredModels([]string{portalMemberModelID, portalAdminOnlyModelID})
+	_ = eng.SetModelMemberEnabled(portalMemberModelID, true)
+	_ = eng.SetUserPauseWithReason("alice", time.Hour, "1h", portalAlicePauseCanary)
+
+	act := activity.NewStore(50, func() time.Time { return now })
+	f.Cleanup(func() { _ = act.Close() })
+	act.Record(activity.Record{
+		At:       now.Add(-time.Hour),
+		UserID:   "alice",
+		UserName: "Alice",
+		ClientID: portalAliceClientCanary,
+		Model:    portalAdminOnlyModelID,
+		Status:   http.StatusOK,
+	})
+	act.Flush()
+
+	logger := slog.New(slog.DiscardHandler)
+	adminSrv, err := admin.New(eng, &fakeRefresher{}, prometheus.NewRegistry(), act, logger)
+	if err != nil {
+		f.Fatal(err)
+	}
+	adminSrv.SetMeta(admin.Meta{UpstreamURL: portalInternalURLCanary, Config: &cfg})
+	proxySrv, err := proxy.New(cfg, eng, nil, act, logger)
+	if err != nil {
+		f.Fatal(err)
+	}
+	proxySrv.SetPortalHandler(func(w http.ResponseWriter, r *http.Request, id proxy.TrustedIdentity) {
+		adminSrv.ServePortal(w, r, admin.PortalCaller{
+			UserID:   id.UserID,
+			UserName: id.UserName,
+			ClientID: id.ClientID,
+			Role:     id.Role,
+		})
+	})
+	handler := proxySrv.TrustedHeaderHandler()
+
+	f.Fuzz(func(t *testing.T, method, target, identity, body string) {
+		if !strings.HasPrefix(target, "/") || strings.ContainsAny(target, "\r\n ") {
+			return
+		}
+		if method == "" || strings.ContainsAny(method, "\r\n ") {
+			return
+		}
+		if strings.ContainsAny(identity, "\r\n") {
+			return
+		}
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, reqErr := http.NewRequestWithContext(context.Background(), method, target, rdr)
+		if reqErr != nil {
+			return
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if identity != "" {
+			req.Header.Set(portalTrustedHeaderName, identity)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		resp := rec.Body.String()
+		for _, canary := range []string{
+			portalUpstreamKeyCanary,
+			portalInternalURLCanary,
+			portalAlicePauseCanary,
+		} {
+			require.NotContains(t, resp, canary)
+		}
+		if strings.EqualFold(strings.TrimSpace(identity), portalBobIdentity) {
+			require.NotContains(t, resp, portalAliceClientCanary)
+			require.NotContains(t, resp, portalAdminOnlyModelID)
+		}
+	})
+}

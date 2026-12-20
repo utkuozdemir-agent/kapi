@@ -36,7 +36,7 @@ linters:
         - stdlib
         - generic
         # the generated strict server interface returns one response interface per operation
-        - github.com/utkuozdemir/kapi/api\..+ResponseObject
+        - github.com/utkuozdemir/kapi/api(/portal)?\..+ResponseObject
   exclusions:
     generated: lax
     presets:

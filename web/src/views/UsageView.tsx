@@ -21,9 +21,16 @@ import {
   formatPercent,
   formatTokens,
 } from '../format'
+import {
+  getMyUsage,
+  getPortalSharedUsage,
+  type MemberStatus,
+  type PortalUsageGroupBy,
+} from '../portalApi'
 
 interface UsageViewProps {
-  status: Status
+  status?: Status
+  portalStatus?: MemberStatus
   search: string
   onNavigate: (to: string, replace?: boolean) => void
 }
@@ -40,6 +47,12 @@ const RANGES: { value: UsageRange; label: string }[] = [
 
 const GROUP_BYS: { value: UsageGroupBy; label: string }[] = [
   { value: 'user', label: 'User' },
+  { value: 'model', label: 'Model' },
+  { value: 'client', label: 'Client' },
+  { value: 'kind', label: 'Kind' },
+]
+
+const PORTAL_GROUP_BYS: { value: PortalUsageGroupBy; label: string }[] = [
   { value: 'model', label: 'Model' },
   { value: 'client', label: 'Client' },
   { value: 'kind', label: 'Kind' },
@@ -66,33 +79,39 @@ interface ParsedUsageParams {
   previewUser: string
 }
 
-function parseParams(search: string): ParsedUsageParams {
+function parseParams(search: string, isPortal: boolean): ParsedUsageParams {
   const p = new URLSearchParams(search)
   const rawRange = p.get('range')
   const range: UsageRange = rawRange === '24h' || rawRange === '30d' ? rawRange : '7d'
   const rawGroup = p.get('group_by')
+  const defaultGroup: UsageGroupBy = isPortal ? 'model' : 'user'
   const groupBy: UsageGroupBy =
-    rawGroup === 'model' || rawGroup === 'client' || rawGroup === 'kind' ? rawGroup : 'user'
+    rawGroup === 'model' || rawGroup === 'client' || rawGroup === 'kind'
+      ? rawGroup
+      : !isPortal && rawGroup === 'user'
+        ? 'user'
+        : defaultGroup
   return {
     range,
     groupBy,
-    user: p.get('user') ?? '',
+    user: isPortal ? '' : (p.get('user') ?? ''),
     model: p.get('model') ?? '',
     kind: p.get('kind') ?? '',
     shared: p.get('shared') === '1',
-    previewUser: p.get('as') ?? '',
+    previewUser: isPortal ? '' : (p.get('as') ?? ''),
   }
 }
 
-function buildUsageSearch(params: ParsedUsageParams): string {
+function buildUsageSearch(params: ParsedUsageParams, isPortal: boolean): string {
   const p = new URLSearchParams()
+  const defaultGroup: UsageGroupBy = isPortal ? 'model' : 'user'
   if (params.range !== '7d') p.set('range', params.range)
-  if (params.groupBy !== 'user') p.set('group_by', params.groupBy)
-  if (params.user) p.set('user', params.user)
+  if (params.groupBy !== defaultGroup) p.set('group_by', params.groupBy)
+  if (!isPortal && params.user) p.set('user', params.user)
   if (params.model) p.set('model', params.model)
   if (params.kind) p.set('kind', params.kind)
   if (params.shared) p.set('shared', '1')
-  if (params.shared && params.previewUser) p.set('as', params.previewUser)
+  if (!isPortal && params.shared && params.previewUser) p.set('as', params.previewUser)
   const qs = p.toString()
   return qs ? `?${qs}` : ''
 }
@@ -136,8 +155,10 @@ function buildModelLabels(models: { model: string }[]): string[] {
   return models.map((m, i) => ((counts.get(shorts[i]) ?? 0) > 1 ? m.model : shorts[i]))
 }
 
-export function UsageView({ status, search, onNavigate }: UsageViewProps) {
-  const params = useMemo(() => parseParams(search), [search])
+export function UsageView({ status, portalStatus, search, onNavigate }: UsageViewProps) {
+  const isPortal = Boolean(portalStatus)
+  const availableModels = portalStatus ? portalStatus.models : (status?.models ?? [])
+  const params = useMemo(() => parseParams(search, isPortal), [search, isPortal])
   const [adminReport, setAdminReport] = useState<UsageReport | null>(null)
   const [sharedReport, setSharedReport] = useState<SharedUsageReport | null>(null)
   const [loading, setLoading] = useState(true)
@@ -150,9 +171,9 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
   const updateParams = useCallback(
     (patch: Partial<ParsedUsageParams>) => {
       const next = { ...params, ...patch }
-      onNavigate(`/usage${buildUsageSearch(next)}`, true)
+      onNavigate(`/usage${buildUsageSearch(next, isPortal)}`, true)
     },
-    [params, onNavigate],
+    [params, onNavigate, isPortal],
   )
 
   const loadData = useCallback(
@@ -160,21 +181,36 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
       setLoading(true)
       try {
         if (params.shared) {
-          const rep = await getSharedUsage(params.range, params.previewUser || undefined, signal)
+          const rep = isPortal
+            ? await getPortalSharedUsage(params.range, signal)
+            : await getSharedUsage(params.range, params.previewUser || undefined, signal)
           if (signal?.aborted) return
           setSharedReport(rep)
           setError(null)
         } else {
-          const rep = await getUsage(
-            {
-              range: params.range,
-              group_by: params.groupBy,
-              user: params.user || undefined,
-              model: params.model || undefined,
-              kind: params.kind || undefined,
-            },
-            signal,
-          )
+          const rep = isPortal
+            ? await getMyUsage(
+                {
+                  range: params.range,
+                  group_by:
+                    params.groupBy === 'client' || params.groupBy === 'kind'
+                      ? params.groupBy
+                      : 'model',
+                  model: params.model || undefined,
+                  kind: params.kind || undefined,
+                },
+                signal,
+              )
+            : await getUsage(
+                {
+                  range: params.range,
+                  group_by: params.groupBy,
+                  user: params.user || undefined,
+                  model: params.model || undefined,
+                  kind: params.kind || undefined,
+                },
+                signal,
+              )
           if (signal?.aborted) return
           setAdminReport(rep)
           setError(null)
@@ -188,7 +224,7 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
         }
       }
     },
-    [params.shared, params.range, params.groupBy, params.user, params.model, params.kind, params.previewUser],
+    [isPortal, params.shared, params.range, params.groupBy, params.user, params.model, params.kind, params.previewUser],
   )
 
   useEffect(() => {
@@ -712,7 +748,7 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
           {!params.shared && (
             <>
               <div class="seg" role="group" aria-label="Group timeseries by">
-                {GROUP_BYS.map((g) => (
+                {(isPortal ? PORTAL_GROUP_BYS : GROUP_BYS).map((g) => (
                   <button
                     key={g.value}
                     type="button"
@@ -724,20 +760,22 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
                 ))}
               </div>
 
-              <select
-                id="usage-user"
-                class="select sm"
-                aria-label="Filter by user"
-                value={params.user}
-                onChange={(e) => updateParams({ user: (e.currentTarget as HTMLSelectElement).value })}
-              >
-                <option value="">All users</option>
-                {status.users.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </select>
+              {!isPortal && status && (
+                <select
+                  id="usage-user"
+                  class="select sm"
+                  aria-label="Filter by user"
+                  value={params.user}
+                  onChange={(e) => updateParams({ user: (e.currentTarget as HTMLSelectElement).value })}
+                >
+                  <option value="">All users</option>
+                  {status.users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <select
                 id="usage-model"
@@ -748,7 +786,7 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
                 onChange={(e) => updateParams({ model: (e.currentTarget as HTMLSelectElement).value })}
               >
                 <option value="">All models</option>
-                {status.models.map((m) => (
+                {availableModels.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.id}
                   </option>
@@ -772,19 +810,7 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
             </>
           )}
 
-          {historyTruncated && activeReport?.oldest_at && (
-        <div class="holds-strip">
-          <div class="hold-chip">
-            <span class="badge warn">PARTIAL HISTORY</span>
-            <span>
-              Retained history starts {formatAge(activeReport.oldest_at, Date.parse(activeReport.until))}. Totals
-              cover only retained events.
-            </span>
-          </div>
-        </div>
-      )}
-
-      {params.shared && (
+          {params.shared && !isPortal && status && (
             <select
               id="usage-preview-as"
               class="select sm"
@@ -803,18 +829,39 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
         </div>
 
         <div class="toolbar-group">
-          <button
-            type="button"
-            class={`btn sm ${params.shared ? 'active' : ''}`}
-            aria-pressed={params.shared}
-            onClick={() => updateParams({ shared: !params.shared })}
-          >
-            Shared view
-          </button>
-          <InfoTip
-            text="Previews GET /api/v1/shared/usage, which omits client names, per-request timestamps, pause states, other users' denials, and costs."
-            label="About shared view"
-          />
+          {isPortal ? (
+            <div class="seg" role="group" aria-label="Usage view scope">
+              <button
+                type="button"
+                aria-pressed={!params.shared}
+                onClick={() => updateParams({ shared: false })}
+              >
+                My Usage
+              </button>
+              <button
+                type="button"
+                aria-pressed={params.shared}
+                onClick={() => updateParams({ shared: true })}
+              >
+                Team &amp; Leaderboard
+              </button>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                class={`btn sm ${params.shared ? 'active' : ''}`}
+                aria-pressed={params.shared}
+                onClick={() => updateParams({ shared: !params.shared })}
+              >
+                Shared view
+              </button>
+              <InfoTip
+                text="Previews GET /api/v1/shared/usage, which omits client names, per-request timestamps, pause states, other users' denials, and costs."
+                label="About shared view"
+              />
+            </>
+          )}
           <button type="button" class="btn sm" onClick={() => void loadData()}>
             Refresh
           </button>
@@ -1017,6 +1064,7 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
             </div>
           </section>
 
+          {(!isPortal || params.shared) && (
           <div class="usage-grid">
             <section class="panel">
               <div class="panel-head">
@@ -1099,7 +1147,14 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
                           }
                         }}
                       >
-                        <td class="cell-main">{u.name}</td>
+                        <td class="cell-main">
+                          {u.name}
+                          {isPortal && portalStatus && u.user === portalStatus.me.id && (
+                            <span class="pill info" style={{ marginLeft: '6px' }}>
+                              You
+                            </span>
+                          )}
+                        </td>
                         <td class="right mono num">{formatNumber(u.requests)}</td>
                         <td class="right mono num muted">
                           {formatTokens(u.inputTokens)} / {formatTokens(u.outputTokens)}
@@ -1127,6 +1182,7 @@ export function UsageView({ status, search, onNavigate }: UsageViewProps) {
               </div>
             </section>
           </div>
+          )}
 
           <div class="usage-grid">
             <section class="panel">

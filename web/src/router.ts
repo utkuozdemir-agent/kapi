@@ -7,7 +7,17 @@ export interface RouteState {
   search: string
 }
 
-function normalizePath(raw: string): RoutePath {
+function normalizePath(raw: string, isPortal: boolean): RoutePath {
+  if (isPortal) {
+    switch (raw) {
+      case '/activity':
+        return '/activity'
+      case '/usage':
+        return '/usage'
+      default:
+        return '/'
+    }
+  }
   switch (raw) {
     case '/users':
       return '/users'
@@ -24,37 +34,40 @@ function normalizePath(raw: string): RoutePath {
   }
 }
 
-export function useRoute() {
+export function useRoute(isPortal = false) {
   const [route, setRoute] = useState<RouteState>(() => ({
-    path: normalizePath(window.location.pathname),
+    path: normalizePath(window.location.pathname, isPortal),
     search: window.location.search,
   }))
 
   useEffect(() => {
     const onPop = () => {
       setRoute({
-        path: normalizePath(window.location.pathname),
+        path: normalizePath(window.location.pathname, isPortal),
         search: window.location.search,
       })
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [])
+  }, [isPortal])
 
-  const navigate = useCallback((to: string, replace = false) => {
-    const url = new URL(to, window.location.origin)
-    const next: RouteState = {
-      path: normalizePath(url.pathname),
-      search: url.search,
-    }
-    const target = `${next.path}${next.search}`
-    if (replace) {
-      window.history.replaceState(null, '', target)
-    } else {
-      window.history.pushState(null, '', target)
-    }
-    setRoute(next)
-  }, [])
+  const navigate = useCallback(
+    (to: string, replace = false) => {
+      const url = new URL(to, window.location.origin)
+      const next: RouteState = {
+        path: normalizePath(url.pathname, isPortal),
+        search: url.search,
+      }
+      const target = `${next.path}${next.search}`
+      if (replace) {
+        window.history.replaceState(null, '', target)
+      } else {
+        window.history.pushState(null, '', target)
+      }
+      setRoute(next)
+    },
+    [isPortal],
+  )
 
   return { route, navigate }
 }

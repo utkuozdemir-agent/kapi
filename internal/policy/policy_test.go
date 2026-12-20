@@ -203,6 +203,12 @@ func FuzzPolicyActions(f *testing.F) {
 				})
 			case 17:
 				eng.RecordNamedUpstreamHealth("llm", "llm", "omlx", "http://127.0.0.1:8000", op%2 == 0, 1, "")
+			case 18:
+				_ = eng.SetSelfReservation("bob", dur, "focus")
+			case 19:
+				_ = eng.CancelSelfReservation("bob")
+			case 20:
+				_ = eng.SetSelfReservation("carol", dur, "bench")
 			}
 
 			// Core invariants checked on every step.
@@ -810,4 +816,85 @@ func TestUserModelAccessPrecedenceAndPersistence(t *testing.T) {
 	require.True(t, reloaded.IsModelAllowedForUser("bob", "m_closed"))
 	require.NoError(t, reloaded.SetModelMemberEnabledWithOptions("m_closed", false, true))
 	require.False(t, reloaded.IsModelAllowedForUser("bob", "m_closed"))
+}
+
+func TestSelfReservationLifecycleAndPauseInteraction(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	statePath := t.TempDir() + "/state.yaml"
+
+	cfg := testConfig()
+	cfg.Policy.MemberReservationMaxDuration = 0
+	eng, err := policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+
+	// Disabled when cap is 0.
+	require.ErrorIs(t, eng.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrSelfReservationDisabled)
+
+	// Enable with 2h cap.
+	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
+	eng, err = policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+
+	// Duration bounds enforced.
+	require.ErrorIs(t, eng.SetSelfReservation("bob", 0, ""), policy.ErrSelfReservationDuration)
+	require.ErrorIs(t, eng.SetSelfReservation("bob", 3*time.Hour, ""), policy.ErrSelfReservationDuration)
+
+	// Unknown user rejected.
+	require.ErrorIs(t, eng.SetSelfReservation("nobody", 30*time.Minute, ""), policy.ErrUnknownUser)
+
+	// Maintenance blocks self-reservation.
+	require.NoError(t, eng.SetMaintenance(true, "upgrade"))
+	require.ErrorIs(t, eng.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrMaintenanceActive)
+	require.NoError(t, eng.SetMaintenance(false, ""))
+
+	// Paused caller cannot self-reserve.
+	require.NoError(t, eng.SetUserPause("bob", time.Hour, "1h"))
+	require.ErrorIs(t, eng.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrCallerPaused)
+	require.NoError(t, eng.SetUserPause("bob", 0, "off"))
+
+	// Bob can upgrade his own auto-reserve into a self-reservation.
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+	require.NoError(t, eng.SetUserAutoReserve("bob", true))
+	dec, lease := eng.Admit("bob", "bob_cli", "m1", func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
+	require.NoError(t, eng.SetSelfReservation("bob", time.Hour, "training"))
+	snap := eng.Snapshot()
+	require.Equal(t, policy.ReservationManual, snap.ReservationState)
+	require.Equal(t, "bob", snap.ReservationHolderID)
+	require.True(t, snap.ReservationSelfReserved)
+
+	// Carol cannot override or cancel Bob's self-reservation.
+	require.ErrorIs(t, eng.SetSelfReservation("carol", 30*time.Minute, "mine"), policy.ErrReservationConflict)
+	require.ErrorIs(t, eng.CancelSelfReservation("carol"), policy.ErrNoReservation)
+
+	// Persistence preserves self_reserved flag.
+	reloaded, err := policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	require.True(t, reloaded.Snapshot().ReservationSelfReserved)
+
+	// Admin pause cancels a self-reservation held by that user.
+	require.NoError(t, reloaded.SetUserPause("bob", time.Hour, "1h"))
+	require.Equal(t, policy.ReservationOpen, reloaded.Snapshot().ReservationState)
+	require.NoError(t, reloaded.SetUserPause("bob", 0, "off"))
+
+	// Admin-placed manual reservation is NOT canceled by admin pause.
+	require.NoError(t, reloaded.SetReservation("bob", time.Hour))
+	require.False(t, reloaded.Snapshot().ReservationSelfReserved)
+	require.NoError(t, reloaded.SetUserPause("bob", time.Hour, "1h"))
+	require.Equal(t, policy.ReservationManual, reloaded.Snapshot().ReservationState)
+	require.NoError(t, reloaded.SetUserPause("bob", 0, "off"))
+	require.NoError(t, reloaded.CancelReservation())
+
+	// Another user's active auto-reserve conflicts with self-reservation.
+	require.NoError(t, reloaded.SetUserAutoReserve("carol", true))
+	reloaded.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, reloaded.SetModelMemberEnabled("m1", true))
+	dec, lease = reloaded.Admit("carol", "carol_cli", "m1", func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
+	require.ErrorIs(t, reloaded.SetSelfReservation("bob", 30*time.Minute, "focus"), policy.ErrReservationConflict)
+	require.NoError(t, reloaded.CancelSelfReservation("carol"))
+	require.Equal(t, policy.ReservationOpen, reloaded.Snapshot().ReservationState)
 }

@@ -14,3 +14,7 @@ Live usability testing showed that the two-layer baseline plus opposite-timed-ov
 ## Addendum (Step 4, per-user model overrides)
 
 Step 4 supports optional per-user per-model exceptions stored as `user_model_access` rule objects (`{user, model, access}`) with values `allow` or `deny` (omitting a rule means `inherit`). One shared evaluator (`isModelAllowedForUserLocked`) is used across inference admission, `GET /v1/models`, `GET /v1/kapi/status`, and the Control API in strict order: `admin` users are always allowed, then an explicit `(user, model)` override, then the global `model_member_enabled` entry for that model, and finally `policy.default_member_access`. Existing `state.yaml` files without `user_model_access` keep working unchanged.
+
+## Addendum (Bounded self-reservations)
+
+Portal callers can claim an immediate bounded self-reservation via `SetSelfReservation` when `policy.member_reservation_max_duration` is greater than `0`. Self-reservations are marked `self_reserved: true` in `state.yaml`, capped by `member_reservation_max_duration`, rejected during maintenance, while the caller is paused, while any manual reservation is active, or while another user holds Auto-Reserve (upgrading the caller's own Auto-Reserve is allowed). Callers may cancel only their own reservation via `CancelSelfReservation`. An admin **Pause** cancels a user's active self-reservation while leaving admin-placed manual reservations intact.

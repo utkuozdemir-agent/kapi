@@ -63,11 +63,22 @@ func (c controlAPI) GetSharedUsage(
 	_ context.Context, req api.GetSharedUsageRequestObject,
 ) (api.GetSharedUsageResponseObject, error) {
 	rangeLabel, span := parseUsageRange(req.Params.Range)
-	now := c.s.engine.Snapshot().Now
+	target := ""
+	if req.Params.User != nil {
+		target = *req.Params.User
+	}
+
+	return api.GetSharedUsage200JSONResponse(c.s.buildSharedUsageData(rangeLabel, span, target)), nil
+}
+
+func (s *Server) buildSharedUsageData(
+	rangeLabel api.UsageRange, span time.Duration, targetUser string,
+) api.SharedUsageReport {
+	now := s.engine.Snapshot().Now
 
 	var rep activity.UsageReport
-	if c.s.activity != nil {
-		rep = c.s.activity.Usage(activity.UsageQuery{
+	if s.activity != nil {
+		rep = s.activity.Usage(activity.UsageQuery{
 			Since:   now.Add(-span),
 			Until:   now,
 			GroupBy: activity.GroupByUser,
@@ -125,14 +136,13 @@ func (c controlAPI) GetSharedUsage(
 		})
 	}
 
-	if req.Params.User != nil && *req.Params.User != "" && c.s.activity != nil {
-		target := *req.Params.User
-		if userSnap, ok := c.findUserSnapshot(target); ok {
-			selfRep := c.s.activity.Usage(activity.UsageQuery{
+	if targetUser != "" && s.activity != nil {
+		if userSnap, ok := (controlAPI{s: s}).findUserSnapshot(targetUser); ok {
+			selfRep := s.activity.Usage(activity.UsageQuery{
 				Since:   now.Add(-span),
 				Until:   now,
 				GroupBy: activity.GroupByModel,
-				User:    target,
+				User:    targetUser,
 			})
 			rejections := make([]api.SharedRejectionEntry, 0, len(selfRep.Denials))
 			for _, d := range selfRep.Denials {
@@ -143,7 +153,7 @@ func (c controlAPI) GetSharedUsage(
 				})
 			}
 			out.Self = &api.SharedSelfUsage{
-				User:          target,
+				User:          targetUser,
 				UserName:      userSnap,
 				Requests:      selfRep.Summary.Requests,
 				TotalTokens:   selfRep.Summary.TotalTokens,
@@ -154,7 +164,7 @@ func (c controlAPI) GetSharedUsage(
 		}
 	}
 
-	return api.GetSharedUsage200JSONResponse(out), nil
+	return out
 }
 
 func (c controlAPI) findUserSnapshot(id string) (string, bool) {

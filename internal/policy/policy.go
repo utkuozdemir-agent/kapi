@@ -48,11 +48,12 @@ const (
 // Reservation is an exclusive claim on the Upstream held by one User.
 // A nil EndAt represents an indefinite Reservation.
 type Reservation struct {
-	UserID  string     `yaml:"user_id"`
-	StartAt time.Time  `yaml:"start_at"`
-	EndAt   *time.Time `yaml:"end_at,omitempty"`
-	Preset  string     `yaml:"preset,omitempty"`
-	Reason  string     `yaml:"reason,omitempty"`
+	UserID       string     `yaml:"user_id"`
+	StartAt      time.Time  `yaml:"start_at"`
+	EndAt        *time.Time `yaml:"end_at,omitempty"`
+	Preset       string     `yaml:"preset,omitempty"`
+	Reason       string     `yaml:"reason,omitempty"`
+	SelfReserved bool       `yaml:"self_reserved,omitempty"`
 }
 
 // UserPause holds a User's pause state (timed or indefinite when Until is nil).
@@ -259,36 +260,38 @@ type DiscoveredModel struct {
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
 type Snapshot struct {
-	Now                       time.Time
-	Maintenance               bool
-	MaintenanceReason         string
-	ReservationState          ReservationState
-	ReservationHolderID       string
-	ReservationHolder         string
-	ReservationUntil          int64 // 0 = open, -1 = indefinite, >0 = unix seconds
-	ReservationPreset         string
-	ReservationReason         string
-	ReservationCanExtend      bool
-	ReservationStartAt        time.Time
-	AutoReserveActive         bool
-	AutoReserveCooldown       time.Duration
-	AutoReserveHolderCooldown time.Duration
-	Users                     []UserSnapshot
-	DiscoveredModels          []string
-	StaleModels               []string
-	ModelMemberEnabled        map[string]bool
-	ModelKinds                map[string]string
-	ModelUpstreams            map[string]string
-	UserModelAccess           []UserModelAccessRule
-	ModelLastUsed             map[string]time.Time
-	ActiveRequests            map[ActiveKey]int
-	ActiveRequestList         []ActiveRequestSnapshot
-	ActiveSecondsTotal        map[ActiveKey]float64
-	TotalActiveInFlight       int
-	CountedActiveInFlight     int
-	MaxConcurrentRequests     int
-	Upstream                  UpstreamHealth
-	Upstreams                 []NamedUpstreamHealth
+	Now                          time.Time
+	Maintenance                  bool
+	MaintenanceReason            string
+	ReservationState             ReservationState
+	ReservationHolderID          string
+	ReservationHolder            string
+	ReservationUntil             int64 // 0 = open, -1 = indefinite, >0 = unix seconds
+	ReservationPreset            string
+	ReservationReason            string
+	ReservationCanExtend         bool
+	ReservationStartAt           time.Time
+	ReservationSelfReserved      bool
+	AutoReserveActive            bool
+	AutoReserveCooldown          time.Duration
+	AutoReserveHolderCooldown    time.Duration
+	MemberReservationMaxDuration time.Duration
+	Users                        []UserSnapshot
+	DiscoveredModels             []string
+	StaleModels                  []string
+	ModelMemberEnabled           map[string]bool
+	ModelKinds                   map[string]string
+	ModelUpstreams               map[string]string
+	UserModelAccess              []UserModelAccessRule
+	ModelLastUsed                map[string]time.Time
+	ActiveRequests               map[ActiveKey]int
+	ActiveRequestList            []ActiveRequestSnapshot
+	ActiveSecondsTotal           map[ActiveKey]float64
+	TotalActiveInFlight          int
+	CountedActiveInFlight        int
+	MaxConcurrentRequests        int
+	Upstream                     UpstreamHealth
+	Upstreams                    []NamedUpstreamHealth
 }
 
 // Engine enforces all kapi access policies, persists runtime state, and tracks in-flight requests.
@@ -1232,7 +1235,130 @@ var (
 	ErrUnknownModel = errors.New("unknown model")
 	// ErrModelInUse is returned when pruning a Model that the Upstream still advertises.
 	ErrModelInUse = errors.New("model is currently active upstream")
+	// ErrSelfReservationDisabled is returned when policy.member_reservation_max_duration is 0.
+	ErrSelfReservationDisabled = errors.New("self-reservations are disabled")
+	// ErrSelfReservationDuration is returned when a self-reservation duration is non-positive or exceeds the cap.
+	ErrSelfReservationDuration = errors.New("self-reservation duration out of bounds")
+	// ErrMaintenanceActive is returned when a self-reservation is attempted during maintenance mode.
+	ErrMaintenanceActive = errors.New("maintenance mode is active")
+	// ErrCallerPaused is returned when a paused user attempts to create a self-reservation.
+	ErrCallerPaused = errors.New("caller is paused")
+	// ErrReservationConflict is returned when another reservation blocks a self-reservation.
+	ErrReservationConflict = errors.New("another reservation is active")
 )
+
+// SetSelfReservation creates a bounded immediate manual Reservation for userID.
+// Unlike SetReservationWithReason, it refuses to override maintenance, pauses,
+// any active manual reservation, or another user's auto-reserve.
+func (e *Engine) SetSelfReservation(userID string, duration time.Duration, reason string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if _, ok := e.cfg.Users[userID]; !ok {
+		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
+	}
+
+	now := e.now()
+	e.expireLocked(now)
+
+	maxDur := e.cfg.Policy.MemberReservationMaxDuration
+	if maxDur <= 0 {
+		return ErrSelfReservationDisabled
+	}
+
+	if duration <= 0 || duration > maxDur {
+		return ErrSelfReservationDuration
+	}
+
+	if e.state.Maintenance {
+		return ErrMaintenanceActive
+	}
+
+	if blocked, _ := e.isUserBlockedLocked(userID, now); blocked {
+		return ErrCallerPaused
+	}
+
+	if e.state.Reservation != nil {
+		return ErrReservationConflict
+	}
+
+	if e.autoReserve != nil && e.autoReserve.userID != userID {
+		return ErrReservationConflict
+	}
+
+	end := now.Add(duration)
+	res := &Reservation{
+		UserID:       userID,
+		StartAt:      now.Truncate(time.Millisecond),
+		EndAt:        &end,
+		Preset:       formatPreset(duration),
+		Reason:       sanitizeReason(reason),
+		SelfReserved: true,
+	}
+
+	prevRes := e.state.Reservation
+	prevAuto := e.autoReserve
+	e.state.Reservation = res
+	e.autoReserve = nil
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.Reservation = prevRes
+		e.autoReserve = prevAuto
+
+		return err
+	}
+
+	return nil
+}
+
+// CancelSelfReservation clears an active manual Reservation or Auto-Reserve held by userID.
+// It returns ErrNoReservation if userID does not hold an active reservation.
+func (e *Engine) CancelSelfReservation(userID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.expireLocked(e.now())
+
+	holdsManual := e.state.Reservation != nil && e.state.Reservation.UserID == userID
+	holdsAuto := e.autoReserve != nil && e.autoReserve.userID == userID
+	if !holdsManual && !holdsAuto {
+		return ErrNoReservation
+	}
+
+	prevRes := e.state.Reservation
+	prevAuto := e.autoReserve
+	if holdsManual {
+		e.state.Reservation = nil
+	}
+
+	if holdsAuto {
+		e.autoReserve = nil
+	}
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.Reservation = prevRes
+		e.autoReserve = prevAuto
+
+		return err
+	}
+
+	return nil
+}
+
+// AllowedModelsForUser returns the subset of discovered models that userID may access.
+func (e *Engine) AllowedModelsForUser(userID string) map[string]bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	allowed := make(map[string]bool, len(e.discoveredModels))
+	for _, m := range e.discoveredModels {
+		if e.isModelAllowedForUserLocked(userID, m) {
+			allowed[m] = true
+		}
+	}
+
+	return allowed
+}
 
 // ExtendReservation adds delta to the active timed manual Reservation's EndAt.
 func (e *Engine) ExtendReservation(delta time.Duration) error {
@@ -1396,6 +1522,7 @@ func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, p
 
 	cleanReason := sanitizeReason(reason)
 	prev, existed := e.state.UserPauses[userID]
+	prevRes := e.state.Reservation
 	prevAuto := e.autoReserve
 	switch {
 	case preset == "off":
@@ -1415,12 +1542,18 @@ func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, p
 		e.autoReserve = nil
 	}
 
+	if preset != "off" && e.state.Reservation != nil &&
+		e.state.Reservation.UserID == userID && e.state.Reservation.SelfReserved {
+		e.state.Reservation = nil
+	}
+
 	if err := e.saveStateLocked(); err != nil {
 		if existed {
 			e.state.UserPauses[userID] = prev
 		} else {
 			delete(e.state.UserPauses, userID)
 		}
+		e.state.Reservation = prevRes
 		e.autoReserve = prevAuto
 
 		return err
@@ -1775,21 +1908,22 @@ func (e *Engine) Snapshot() Snapshot {
 	e.expireLocked(now)
 
 	snap := Snapshot{
-		Now:                   now,
-		AutoReserveCooldown:   e.cfg.Policy.AutoReserveCooldown,
-		DiscoveredModels:      slices.Clone(e.discoveredModels),
-		StaleModels:           e.staleModelsLocked(),
-		ModelMemberEnabled:    make(map[string]bool, len(e.discoveredModels)),
-		ModelKinds:            maps.Clone(e.modelKinds),
-		ModelUpstreams:        maps.Clone(e.modelUpstreams),
-		UserModelAccess:       slices.Clone(e.state.UserModelAccess),
-		ModelLastUsed:         maps.Clone(e.modelLastUsed),
-		ActiveRequests:        make(map[ActiveKey]int),
-		ActiveSecondsTotal:    make(map[ActiveKey]float64, len(e.completedSeconds)+len(e.active)),
-		TotalActiveInFlight:   len(e.active),
-		CountedActiveInFlight: e.countedActiveLocked(),
-		MaxConcurrentRequests: e.cfg.Upstream.MaxConcurrentRequests,
-		Upstream:              e.upstream,
+		Now:                          now,
+		AutoReserveCooldown:          e.cfg.Policy.AutoReserveCooldown,
+		MemberReservationMaxDuration: e.cfg.Policy.MemberReservationMaxDuration,
+		DiscoveredModels:             slices.Clone(e.discoveredModels),
+		StaleModels:                  e.staleModelsLocked(),
+		ModelMemberEnabled:           make(map[string]bool, len(e.discoveredModels)),
+		ModelKinds:                   maps.Clone(e.modelKinds),
+		ModelUpstreams:               maps.Clone(e.modelUpstreams),
+		UserModelAccess:              slices.Clone(e.state.UserModelAccess),
+		ModelLastUsed:                maps.Clone(e.modelLastUsed),
+		ActiveRequests:               make(map[ActiveKey]int),
+		ActiveSecondsTotal:           make(map[ActiveKey]float64, len(e.completedSeconds)+len(e.active)),
+		TotalActiveInFlight:          len(e.active),
+		CountedActiveInFlight:        e.countedActiveLocked(),
+		MaxConcurrentRequests:        e.cfg.Upstream.MaxConcurrentRequests,
+		Upstream:                     e.upstream,
 	}
 
 	for _, m := range e.discoveredModels {
@@ -1939,6 +2073,7 @@ func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 		snap.ReservationPreset = res.Preset
 		snap.ReservationReason = res.Reason
 		snap.ReservationStartAt = res.StartAt
+		snap.ReservationSelfReserved = res.SelfReserved
 		snap.ReservationUntil = -1
 		if res.EndAt != nil {
 			snap.ReservationUntil = res.EndAt.Unix()

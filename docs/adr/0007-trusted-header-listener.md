@@ -12,3 +12,7 @@
 
 - Callers that need keyless reverse-proxy auth connect to the trusted listener, isolated by a `NetworkPolicy` in Kubernetes or `127.0.0.1` binding on a single host.
 - Outbound upstream requests strip the configured trusted header and `Cookie` on both listeners so proxy credentials never leak upstream.
+
+## Addendum (Member portal surface)
+
+`--trusted-proxy-listen` also serves the embedded SPA in member portal scope (`/`, `/activity`, `/usage`, and static assets) along with the dedicated OpenAPI-validated portal API (`api/portal/openapi.yaml`, mounted under `/api/v1/me/*` and `/api/v1/shared/usage`). Portal HTML injects `<meta name="kapi-scope" content="portal">` before `</head>` as a UI mode switch only. All access boundaries are enforced server-side by the listener router, identity header authentication, and OpenAPI schema validation. Non-inference requests without a valid identity header fail closed with `401` and `Cache-Control: no-store`.

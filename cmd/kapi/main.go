@@ -49,6 +49,24 @@ func main() {
 	}
 }
 
+func loadDemoConfig(flags *pflag.FlagSet, mocks *demo.MockUpstreams) config.Config {
+	proxyListen, _ := flags.GetString("proxy-listen")
+	adminListen, _ := flags.GetString("admin-listen")
+	trustedListen, _ := flags.GetString("trusted-proxy-listen")
+	trustedHeader, _ := flags.GetString("trusted-header")
+
+	cfg := demo.BuildConfig(proxyListen, adminListen, mocks)
+	if trustedListen != "" {
+		cfg.TrustedProxyListen = trustedListen
+		if trustedHeader == "" {
+			trustedHeader = "X-Demo-User"
+		}
+		cfg.TrustedHeader = trustedHeader
+	}
+
+	return cfg
+}
+
 func run() error {
 	var configFiles []string
 
@@ -83,11 +101,9 @@ func run() error {
 		err   error
 	)
 	if demoMode {
-		proxyListen, _ := flags.GetString("proxy-listen")
-		adminListen, _ := flags.GetString("admin-listen")
 		mocks = demo.StartMockUpstreams()
 		defer mocks.Close()
-		cfg = demo.BuildConfig(proxyListen, adminListen, mocks)
+		cfg = loadDemoConfig(flags, mocks)
 		logger.Info("starting kapi in demo mode with synthetic history and mock upstreams")
 	} else {
 		cfg, err = config.Load(configFiles, flags)
@@ -168,6 +184,14 @@ func run() error {
 		ModelURLTemplate: cfg.UI.ModelURLTemplate,
 		Models:           cfg.Models,
 		Config:           &cfg,
+	})
+	proxySrv.SetPortalHandler(func(w http.ResponseWriter, r *http.Request, id proxy.TrustedIdentity) {
+		adminSrv.ServePortal(w, r, admin.PortalCaller{
+			UserID:   id.UserID,
+			UserName: id.UserName,
+			ClientID: id.ClientID,
+			Role:     id.Role,
+		})
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

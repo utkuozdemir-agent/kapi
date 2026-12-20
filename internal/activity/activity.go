@@ -69,19 +69,20 @@ const (
 
 // Query describes filters, ordering, and cursor bounds for Store.Query.
 type Query struct {
-	User     string
-	Client   string
-	Model    string
-	Kind     Kind
-	Endpoint string
-	Result   ResultFilter
-	Reason   string
-	Since    time.Time
-	Until    time.Time
-	Sort     SortOrder
-	Before   uint64
-	After    uint64
-	Limit    int
+	User               string
+	Client             string
+	Model              string
+	Kind               Kind
+	Endpoint           string
+	Result             ResultFilter
+	Reason             string
+	Since              time.Time
+	Until              time.Time
+	Sort               SortOrder
+	Before             uint64
+	After              uint64
+	Limit              int
+	ScopeSummaryToUser bool
 }
 
 // Page holds one filtered, sorted page of request records and retention metadata.
@@ -749,14 +750,18 @@ func (s *Store) Query(q Query) Page {
 	}
 
 	var (
-		total    int
-		denied   int
-		oldestNs sql.NullInt64
+		total       int
+		denied      int
+		oldestNs    sql.NullInt64
+		summarySQL  = `SELECT COUNT(*), COALESCE(SUM(denied), 0), MIN(at_unix_ns) FROM request_events`
+		summaryArgs []any
 	)
-	err := s.db.QueryRowContext(
-		ctx,
-		`SELECT COUNT(*), COALESCE(SUM(denied), 0), MIN(at_unix_ns) FROM request_events`,
-	).Scan(&total, &denied, &oldestNs)
+	if q.ScopeSummaryToUser && q.User != "" {
+		summarySQL += ` WHERE user_id = ?`
+		summaryArgs = append(summaryArgs, q.User)
+		page.Capacity = 0
+	}
+	err := s.db.QueryRowContext(ctx, summarySQL, summaryArgs...).Scan(&total, &denied, &oldestNs)
 	if err != nil {
 		s.reportError("query", err)
 		return page

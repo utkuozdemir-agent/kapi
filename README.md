@@ -60,7 +60,7 @@ Every key, its default and its environment variable are listed in the [configura
 
 ### Optional Trusted-Header Authentication
 
-Behind an authenticating reverse proxy (Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access), enable a separate trusted-header listener so callers need no API key. Bind it to loopback on a single host, or isolate it with a Kubernetes `NetworkPolicy` so only the trusted proxy can reach it:
+Behind an authenticating reverse proxy (Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access), enable a separate trusted-header listener so callers need no API key and also get the member self-service portal (Overview, My Activity, Usage & Team, and optional bounded self-reservations via `policy.member_reservation_max_duration`). Bind it to loopback on a single host, or isolate it with a Kubernetes `NetworkPolicy` so only the trusted proxy can reach it:
 
 ```yaml
 trusted_proxy_listen: "127.0.0.1:8081"

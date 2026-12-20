@@ -1,0 +1,634 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/utkuozdemir/kapi/api"
+	portalapi "github.com/utkuozdemir/kapi/api/portal"
+	"github.com/utkuozdemir/kapi/internal/activity"
+	"github.com/utkuozdemir/kapi/internal/policy"
+)
+
+type portalControlAPI struct {
+	s *Server
+}
+
+func requirePortalCaller(ctx context.Context) (PortalCaller, error) {
+	caller, ok := callerFromContext(ctx)
+	if !ok || caller.UserID == "" {
+		return PortalCaller{}, &apiError{
+			status: http.StatusUnauthorized,
+			code:   "unauthorized",
+			msg:    "missing authenticated portal caller",
+		}
+	}
+
+	return caller, nil
+}
+
+func (c portalControlAPI) GetMyStatus(
+	ctx context.Context, _ portalapi.GetMyStatusRequestObject,
+) (portalapi.GetMyStatusResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	c.s.maybeLazyRefresh(ctx)
+
+	return portalapi.GetMyStatus200JSONResponse(c.s.buildMemberStatus(caller)), nil
+}
+
+func (c portalControlAPI) ListMyActivity(
+	ctx context.Context, req portalapi.ListMyActivityRequestObject,
+) (portalapi.ListMyActivityResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	q := activity.Query{
+		User:               caller.UserID,
+		ScopeSummaryToUser: true,
+	}
+	if req.Params.Client != nil {
+		q.Client = *req.Params.Client
+	}
+	if req.Params.Model != nil {
+		q.Model = *req.Params.Model
+	}
+	if req.Params.Kind != nil {
+		q.Kind = activity.Kind(*req.Params.Kind)
+	}
+	if req.Params.Endpoint != nil {
+		q.Endpoint = *req.Params.Endpoint
+	}
+	if req.Params.Result != nil {
+		q.Result = activity.ResultFilter(*req.Params.Result)
+	}
+	if req.Params.Reason != nil {
+		q.Reason = *req.Params.Reason
+	}
+	if req.Params.Since != nil {
+		q.Since = *req.Params.Since
+	}
+	if req.Params.Until != nil {
+		q.Until = *req.Params.Until
+	}
+	if req.Params.Sort != nil {
+		q.Sort = activity.SortOrder(*req.Params.Sort)
+	}
+	if req.Params.Before != nil {
+		q.Before = uint64(*req.Params.Before) //nolint:gosec // schema requires >= 1
+	}
+	if req.Params.After != nil {
+		q.After = uint64(*req.Params.After) //nolint:gosec // schema requires >= 1
+	}
+	if req.Params.Limit != nil {
+		q.Limit = *req.Params.Limit
+	}
+
+	var page activity.Page
+	if c.s.activity != nil {
+		page = c.s.activity.Query(q)
+	} else {
+		page.Events = []activity.Record{}
+	}
+
+	out := portalapi.ActivityPage{
+		Total:      page.Total,
+		Denied:     page.Denied,
+		Matched:    page.Matched,
+		Capacity:   0,
+		OldestAt:   optional(page.OldestAt),
+		NextBefore: optional(int64(page.NextBefore)), //nolint:gosec // monotonic ID fits in int64
+		Events:     make([]portalapi.ActivityEvent, 0, len(page.Events)),
+	}
+	for _, rec := range page.Events {
+		out.Events = append(out.Events, toPortalActivityEvent(rec))
+	}
+
+	return portalapi.ListMyActivity200JSONResponse(out), nil
+}
+
+func (c portalControlAPI) GetMyActivity(
+	ctx context.Context, req portalapi.GetMyActivityRequestObject,
+) (portalapi.GetMyActivityResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.s.activity == nil {
+		return nil, &apiError{status: http.StatusNotFound, code: "not_found", msg: "activity event not found"}
+	}
+
+	rec, ok := c.s.activity.Get(uint64(req.Id)) //nolint:gosec // schema requires id >= 1
+	if !ok || rec.UserID != caller.UserID {
+		return nil, &apiError{status: http.StatusNotFound, code: "not_found", msg: "activity event not found"}
+	}
+
+	return portalapi.GetMyActivity200JSONResponse(toPortalActivityEvent(rec)), nil
+}
+
+func (c portalControlAPI) GetMyUsage(
+	ctx context.Context, req portalapi.GetMyUsageRequestObject,
+) (portalapi.GetMyUsageResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var rawRange *api.UsageRange
+	if req.Params.Range != nil {
+		r := api.UsageRange(*req.Params.Range)
+		rawRange = &r
+	}
+	rangeLabel, span := parseUsageRange(rawRange)
+	now := c.s.engine.Snapshot().Now
+
+	groupBy := activity.GroupByModel
+	if req.Params.GroupBy != nil {
+		groupBy = activity.UsageGroupBy(*req.Params.GroupBy)
+	}
+
+	q := activity.UsageQuery{
+		Since:              now.Add(-span),
+		Until:              now,
+		GroupBy:            groupBy,
+		User:               caller.UserID,
+		ScopeSummaryToUser: true,
+	}
+	if req.Params.Model != nil {
+		q.Model = *req.Params.Model
+	}
+	if req.Params.Kind != nil {
+		q.Kind = activity.Kind(*req.Params.Kind)
+	}
+
+	var rep activity.UsageReport
+	if c.s.activity != nil {
+		rep = c.s.activity.Usage(q)
+	}
+
+	var out portalapi.UsageReport
+	if err = remarshal(toAPIUsageReport(rangeLabel, rep), &out); err != nil {
+		return nil, err
+	}
+
+	return portalapi.GetMyUsage200JSONResponse(out), nil
+}
+
+func (c portalControlAPI) SetMyReservation(
+	ctx context.Context, req portalapi.SetMyReservationRequestObject,
+) (portalapi.SetMyReservationResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.Body == nil {
+		return nil, badRequest("request body is required")
+	}
+
+	rawDur := req.Body.Duration
+	dur, err := parseDuration("duration", &rawDur)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = c.s.engine.SetSelfReservation(caller.UserID, dur, deref(req.Body.Reason)); err != nil {
+		return nil, err
+	}
+
+	snap := c.s.engine.Snapshot()
+	res := portalMemberReservation(snap, caller.UserID)
+	if res == nil {
+		return nil, &apiError{
+			status: http.StatusInternalServerError,
+			code:   "internal_error",
+			msg:    "reservation missing after creation",
+		}
+	}
+
+	return portalapi.SetMyReservation200JSONResponse(*res), nil
+}
+
+func (c portalControlAPI) CancelMyReservation(
+	ctx context.Context, _ portalapi.CancelMyReservationRequestObject,
+) (portalapi.CancelMyReservationResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = c.s.engine.CancelSelfReservation(caller.UserID); err != nil {
+		return nil, err
+	}
+
+	return portalapi.CancelMyReservation204Response{}, nil
+}
+
+func (c portalControlAPI) GetPortalSharedUsage(
+	ctx context.Context, req portalapi.GetPortalSharedUsageRequestObject,
+) (portalapi.GetPortalSharedUsageResponseObject, error) {
+	caller, err := requirePortalCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var rawRange *api.UsageRange
+	if req.Params.Range != nil {
+		r := api.UsageRange(*req.Params.Range)
+		rawRange = &r
+	}
+	rangeLabel, span := parseUsageRange(rawRange)
+	shared := c.s.buildSharedUsageData(rangeLabel, span, caller.UserID)
+
+	// Never expose admin-only or denied model IDs to portal callers.
+	allowedModels := c.s.engine.AllowedModelsForUser(caller.UserID)
+	filteredModels := make([]api.SharedModelUsage, 0, len(shared.Models))
+	for _, m := range shared.Models {
+		if allowedModels[m.Model] {
+			filteredModels = append(filteredModels, m)
+		}
+	}
+	shared.Models = filteredModels
+
+	var out portalapi.SharedUsageReport
+	if err = remarshal(shared, &out); err != nil {
+		return nil, err
+	}
+
+	return portalapi.GetPortalSharedUsage200JSONResponse(out), nil
+}
+
+func remarshal(src, dst any) error {
+	raw, err := json.Marshal(src)
+	if err != nil {
+		return err
+	}
+
+	return json.Unmarshal(raw, dst)
+}
+
+func toPortalActivityEvent(rec activity.Record) portalapi.ActivityEvent {
+	var listener *portalapi.ActivityEventListener
+	if rec.Listener != "" {
+		l := portalapi.ActivityEventListener(rec.Listener)
+		listener = &l
+	}
+
+	kind := portalapi.Chat
+	if rec.Kind != "" {
+		kind = portalapi.ModelKind(rec.Kind)
+	}
+
+	return portalapi.ActivityEvent{
+		Id:              int64(rec.ID), //nolint:gosec // monotonic ID fits in int64
+		At:              rec.At,
+		Upstream:        rec.Upstream,
+		Listener:        listener,
+		User:            rec.UserID,
+		UserName:        rec.UserName,
+		Client:          rec.ClientID,
+		Model:           rec.Model,
+		Endpoint:        rec.Endpoint,
+		Kind:            kind,
+		Stream:          rec.Stream,
+		Status:          rec.Status,
+		Denied:          rec.Denied,
+		Reason:          optional(rec.Reason),
+		DurationMs:      optional(rec.Duration.Milliseconds()),
+		TtftMs:          optional(rec.TTFT.Milliseconds()),
+		DecodeSeconds:   optional(rec.DecodeSeconds),
+		InputTokens:     optional(rec.InputTokens),
+		CacheReadTokens: optional(rec.CacheReadTokens),
+		OutputTokens:    optional(rec.OutputTokens),
+	}
+}
+
+func portalMemberReservation(snap policy.Snapshot, callerID string) *portalapi.MemberReservation {
+	if snap.ReservationState == policy.ReservationOpen {
+		return nil
+	}
+
+	r := &portalapi.MemberReservation{
+		Kind:         portalapi.Manual,
+		UserName:     snap.ReservationHolder,
+		IsMine:       snap.ReservationHolderID == callerID,
+		SelfReserved: snap.ReservationSelfReserved,
+		Reason:       optional(snap.ReservationReason),
+		StartAt:      optional(snap.ReservationStartAt),
+	}
+	if snap.ReservationState == policy.ReservationAutoReserve {
+		r.Kind = portalapi.Auto
+		r.InUse = &snap.AutoReserveActive
+		if snap.AutoReserveHolderCooldown > 0 {
+			r.Cooldown = optional(formatCooldown(snap.AutoReserveHolderCooldown))
+		}
+		if !snap.AutoReserveActive && snap.ReservationUntil > 0 {
+			t := time.Unix(snap.ReservationUntil, 0).UTC()
+			r.Until = &t
+		}
+	} else if snap.ReservationUntil > 0 {
+		t := time.Unix(snap.ReservationUntil, 0).UTC()
+		r.Until = &t
+	}
+
+	return r
+}
+
+func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
+	snap := s.engine.Snapshot()
+	allowedModels := s.engine.AllowedModelsForUser(caller.UserID)
+
+	ver := s.meta.Version
+	if ver == "" {
+		ver = "dev"
+	}
+
+	me, meAccess := buildMemberCaller(snap, caller)
+	selfRes := buildSelfReservationConfig(snap, caller.UserID, meAccess)
+	myReqs, activeUsers := buildMemberActivitySummary(snap.ActiveRequestList, caller.UserID)
+	topUpstream, upstreams := s.buildMemberUpstreams(snap)
+	models := s.buildMemberModels(snap, allowedModels)
+
+	var ui *portalapi.MemberStatusUI
+	if s.meta.ProxyURL != "" {
+		ui = &portalapi.MemberStatusUI{
+			ProxyUrl: optional(s.meta.ProxyURL),
+		}
+	}
+
+	return portalapi.MemberStatus{
+		Version:             ver,
+		Now:                 snap.Now,
+		Me:                  me,
+		AutoReserveCooldown: optional(formatCooldown(snap.AutoReserveCooldown)),
+		Ui:                  ui,
+		Maintenance: portalapi.Maintenance{
+			Enabled: snap.Maintenance,
+			Reason:  optional(snap.MaintenanceReason),
+		},
+		Upstream:  topUpstream,
+		Upstreams: upstreams,
+		Concurrency: portalapi.Concurrency{
+			InFlight: snap.TotalActiveInFlight,
+			Counted:  snap.CountedActiveInFlight,
+			Max:      snap.MaxConcurrentRequests,
+		},
+		Reservation:     portalMemberReservation(snap, caller.UserID),
+		SelfReservation: selfRes,
+		Models:          models,
+		Requests:        myReqs,
+		ActiveUsers:     activeUsers,
+	}
+}
+
+func buildMemberCaller(snap policy.Snapshot, caller PortalCaller) (portalapi.MemberCaller, policy.AccessState) {
+	var meSnap policy.UserSnapshot
+	foundMe := false
+	for _, u := range snap.Users {
+		if u.ID == caller.UserID {
+			meSnap = u
+			foundMe = true
+
+			break
+		}
+	}
+
+	access := portalapi.Allowed
+	switch meSnap.AccessState {
+	case policy.AccessHoldingReservation:
+		access = portalapi.HoldingReservation
+	case policy.AccessHoldingAutoReserve:
+		access = portalapi.HoldingAutoReserve
+	case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
+		access = portalapi.Waiting
+	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
+		access = portalapi.Paused
+	case policy.AccessAllowed:
+		access = portalapi.Allowed
+	}
+
+	clients := make([]portalapi.Client, 0, len(meSnap.Clients))
+	for _, cl := range meSnap.Clients {
+		clients = append(clients, portalapi.Client{
+			Id:          cl.ID,
+			AutoReserve: cl.AutoReserve,
+		})
+	}
+
+	var pause *portalapi.Pause
+	if meSnap.AccessState == policy.AccessDeniedBlocked || meSnap.AccessState == policy.AccessDeniedBlockedIndef {
+		pause = &portalapi.Pause{
+			Until:  meSnap.PauseUntil,
+			Reason: optional(meSnap.PauseReason),
+		}
+	}
+
+	var availableAt *time.Time
+	var indef *bool
+	switch meSnap.AvailableAt {
+	case -1:
+		v := true
+		indef = &v
+	case 0:
+	default:
+		t := time.Unix(meSnap.AvailableAt, 0).UTC()
+		availableAt = &t
+	}
+
+	var arCooldown *string
+	if meSnap.AutoReserveCooldown > 0 {
+		arCooldown = optional(formatCooldown(meSnap.AutoReserveCooldown))
+	}
+
+	role := portalapi.Member
+	if caller.Role == "admin" || (foundMe && meSnap.Role == "admin") {
+		role = portalapi.Admin
+	}
+
+	me := portalapi.MemberCaller{
+		Id:          caller.UserID,
+		Name:        caller.UserName,
+		Role:        role,
+		Client:      caller.ClientID,
+		Access:      access,
+		AvailableAt: availableAt,
+		Indefinite:  indef,
+		Pause:       pause,
+		AutoReserve: portalapi.UserAutoReserve{
+			Enabled:  meSnap.AutoReserveEnabled,
+			Cooldown: arCooldown,
+		},
+		Clients:         clients,
+		SessionRequests: meSnap.SessionRequests,
+		SessionTokens:   meSnap.SessionTokens,
+	}
+	if me.Name == "" && foundMe {
+		me.Name = meSnap.Name
+	}
+
+	return me, meSnap.AccessState
+}
+
+func buildMemberActivitySummary(
+	list []policy.ActiveRequestSnapshot, callerID string,
+) ([]portalapi.ActiveRequest, []string) {
+	activeSet := make(map[string]struct{})
+	myReqs := []portalapi.ActiveRequest{}
+	for _, r := range list {
+		if r.UserName != "" {
+			activeSet[r.UserName] = struct{}{}
+		}
+		if r.UserID == callerID {
+			myReqs = append(myReqs, portalapi.ActiveRequest{
+				Id:        int64(r.ID), //nolint:gosec // monotonic ID fits in int64
+				User:      r.UserID,
+				UserName:  r.UserName,
+				Client:    r.ClientID,
+				Model:     r.Model,
+				StartedAt: r.StartedAt,
+			})
+		}
+	}
+	activeUsers := make([]string, 0, len(activeSet))
+	for name := range activeSet {
+		activeUsers = append(activeUsers, name)
+	}
+	slices.Sort(activeUsers)
+
+	return myReqs, activeUsers
+}
+
+func (s *Server) buildMemberUpstreams(snap policy.Snapshot) (portalapi.MemberUpstream, *[]portalapi.MemberUpstream) {
+	// Redacted upstream summaries: never expose internal URLs or raw error text.
+	topUpstream := portalapi.MemberUpstream{
+		Id:         optional(defaultUpstreamID(s.meta.UpstreamURL, snap.Upstreams)),
+		Name:       optional(s.meta.UpstreamName),
+		Type:       optional(s.meta.UpstreamType),
+		Healthy:    snap.Upstream.Healthy,
+		CheckedAt:  optional(snap.Upstream.LastCheck),
+		ModelCount: modelCount(snap.Upstream),
+	}
+
+	var upstreams *[]portalapi.MemberUpstream
+	if len(snap.Upstreams) > 0 {
+		list := make([]portalapi.MemberUpstream, 0, len(snap.Upstreams))
+		for _, u := range snap.Upstreams {
+			list = append(list, portalapi.MemberUpstream{
+				Id:         optional(u.ID),
+				Name:       optional(u.Name),
+				Type:       optional(u.Type),
+				Healthy:    u.Healthy,
+				CheckedAt:  optional(u.LastCheck),
+				ModelCount: modelCount(u.UpstreamHealth),
+			})
+		}
+		upstreams = &list
+	}
+
+	return topUpstream, upstreams
+}
+
+func (s *Server) buildMemberModels(snap policy.Snapshot, allowedModels map[string]bool) []portalapi.MemberModel {
+	ranks, scoredTotal := computeOverallRanks(snap.DiscoveredModels, s.meta.Models)
+	models := make([]portalapi.MemberModel, 0, len(allowedModels))
+	for _, m := range snap.DiscoveredModels {
+		if !allowedModels[m] {
+			continue
+		}
+
+		mc := s.meta.Models[m]
+		kind := portalapi.Chat
+		if mc.Kind != "" {
+			kind = portalapi.ModelKind(mc.Kind)
+		} else if dk := snap.ModelKinds[m]; dk != "" {
+			kind = portalapi.ModelKind(dk)
+		}
+
+		pm := portalapi.MemberModel{
+			Id:       m,
+			Kind:     &kind,
+			Upstream: optional(snap.ModelUpstreams[m]),
+			Url:      optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
+		}
+
+		tags := make([]string, 0, len(mc.Tags))
+		for _, raw := range mc.Tags {
+			if t := strings.TrimSpace(raw); t != "" {
+				tags = append(tags, t)
+			}
+		}
+		if len(tags) > 0 {
+			pm.Tags = &tags
+		}
+
+		if mc.Scores.HasAny() {
+			ps := &portalapi.ModelScores{
+				Overall: mc.Scores.Overall,
+				Coding:  mc.Scores.Coding,
+				General: mc.Scores.General,
+				Source:  optional(strings.TrimSpace(mc.Scores.Source)),
+			}
+			if r := ranks[m]; r > 0 && scoredTotal >= 2 {
+				ps.Rank = &r
+				ps.ScoredTotal = &scoredTotal
+			}
+			pm.Scores = ps
+		}
+
+		models = append(models, pm)
+	}
+
+	return models
+}
+
+func buildSelfReservationConfig(
+	snap policy.Snapshot, callerID string, access policy.AccessState,
+) portalapi.SelfReservationConfig {
+	maxDur := snap.MemberReservationMaxDuration
+	cfg := portalapi.SelfReservationConfig{
+		Enabled: maxDur > 0,
+	}
+	if maxDur <= 0 {
+		reason := "Self-reservations are disabled by the administrator."
+		cfg.BlockedReason = &reason
+
+		return cfg
+	}
+
+	maxStr := formatCooldown(maxDur)
+	cfg.MaxDuration = &maxStr
+
+	switch {
+	case snap.Maintenance:
+		reason := "Maintenance mode is active."
+		cfg.BlockedReason = &reason
+	case access == policy.AccessDeniedBlocked || access == policy.AccessDeniedBlockedIndef:
+		reason := "Your access is currently paused."
+		cfg.BlockedReason = &reason
+	case snap.ReservationState == policy.ReservationManual:
+		if snap.ReservationHolderID == callerID {
+			reason := "You already hold a reservation."
+			cfg.BlockedReason = &reason
+		} else {
+			reason := snap.ReservationHolder + " currently holds a reservation."
+			cfg.BlockedReason = &reason
+		}
+	case snap.ReservationState == policy.ReservationAutoReserve && snap.ReservationHolderID != callerID:
+		reason := snap.ReservationHolder + " is currently auto-reserving the server."
+		cfg.BlockedReason = &reason
+	default:
+		cfg.CanReserve = true
+	}
+
+	return cfg
+}

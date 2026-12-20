@@ -248,9 +248,18 @@ clients:
 
 		require.Equal(t, time.Hour, cfg.Policy.MemberAutoReserveMaxDuration)
 		require.Equal(t, 15*time.Minute, cfg.Policy.MemberAutoReserveReacquireCooldown)
+		require.Equal(t, time.Duration(0), cfg.Policy.MemberReservationMaxDuration)
 
 		negMax := raw + "\npolicy:\n  member_auto_reserve_max_duration: -1m\n"
 		_, err = config.LoadBytes([]byte(negMax))
+		require.Error(t, err)
+
+		selfResCfg, err := config.LoadBytes([]byte(raw + "\npolicy:\n  member_reservation_max_duration: 2h\n"))
+		require.NoError(t, err)
+		require.Equal(t, 2*time.Hour, selfResCfg.Policy.MemberReservationMaxDuration)
+
+		negSelfRes := raw + "\npolicy:\n  member_reservation_max_duration: -1m\n"
+		_, err = config.LoadBytes([]byte(negSelfRes))
 		require.Error(t, err)
 	})
 

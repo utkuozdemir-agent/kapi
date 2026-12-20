@@ -298,3 +298,24 @@ func TestStoreReportsErrorWithoutBlocking(t *testing.T) {
 	// Double Close is idempotent.
 	require.NoError(t, s.Close())
 }
+
+func TestStoreQueryScopeSummaryToUser(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	s := activity.NewStore(100, func() time.Time { return now })
+	t.Cleanup(func() { _ = s.Close() })
+
+	s.Record(activity.Record{At: now.Add(-10 * time.Hour), UserID: "alice", Status: 200})
+	s.Record(activity.Record{At: now.Add(-9 * time.Hour), UserID: "alice", Status: 503, Denied: true})
+	s.Record(activity.Record{At: now.Add(-2 * time.Hour), UserID: "bob", Status: 200})
+
+	page := s.Query(activity.Query{
+		User:               "bob",
+		ScopeSummaryToUser: true,
+	})
+	require.Equal(t, 1, page.Total)
+	require.Equal(t, 0, page.Denied)
+	require.Equal(t, 0, page.Capacity)
+	require.Equal(t, now.Add(-2*time.Hour), page.OldestAt)
+	require.Len(t, page.Events, 1)
+	require.Equal(t, "bob", page.Events[0].UserID)
+}
