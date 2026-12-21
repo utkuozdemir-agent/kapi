@@ -2,8 +2,14 @@ kapi has been deployed.
 
 Proxy Service: {{ include "kapi.fullname" . }}:{{ .Values.service.proxyPort }}
 {{- if .Values.config.trusted_proxy_listen }}
-Trusted-Header Proxy Service: {{ include "kapi.fullname" . }}-trusted:{{ .Values.service.trustedProxyPort | default 8081 }} (restrict ingress to your auth proxy pod with a NetworkPolicy)
+Trusted-Header Proxy Service: {{ include "kapi.fullname" . }}-trusted:{{ .Values.service.trustedProxyPort | default 8081 }}
+{{- if not .Values.networkPolicy.enabled }}
+WARNING: trusted_proxy_listen is enabled without networkPolicy.enabled=true. Restrict ingress to your authenticating reverse proxy pod.
+{{- end }}
 {{- end }}
 Admin & Metrics Service: {{ include "kapi.fullname" . }}-admin:{{ .Values.service.adminPort }}
+{{- if not .Values.networkPolicy.enabled }}
+NOTE: The admin Service has no login. Enable networkPolicy.enabled=true or isolate it to trusted networks.
+{{- end }}
 
 Pass client API keys and upstream credentials via envFrom (for example KAPI_UPSTREAM__API_KEY and KAPI_CLIENTS__<id>__KEY).

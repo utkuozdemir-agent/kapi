@@ -1,7 +1,32 @@
 apiVersion: v2
 name: kapi
-description: Self-hosted LLM access gate, proxy, and Prometheus metrics exporter
+description: Self-hosted LLM access gate, reverse proxy, and Prometheus metrics exporter.
 type: application
 version: 0.11.1
 appVersion: "v0.11.1"
+home: https://github.com/utkuozdemir/kapi
 icon: https://raw.githubusercontent.com/utkuozdemir/kapi/main/internal/admin/static/logo.png
+keywords:
+  - llm
+  - openai
+  - proxy
+  - omlx
+  - ollama
+  - vllm
+  - llamacpp
+  - prometheus
+  - homelab
+sources:
+  - https://github.com/utkuozdemir/kapi
+maintainers:
+  - name: Utku Ozdemir
+    email: utkuozdemir@gmail.com
+    url: https://utkuozdemir.org
+annotations:
+  artifacthub.io/license: MIT
+  artifacthub.io/category: ai-machine-learning
+  artifacthub.io/links: |
+    - name: Source code
+      url: https://github.com/utkuozdemir/kapi
+    - name: Configuration reference
+      url: https://github.com/utkuozdemir/kapi/blob/main/docs/configuration.md

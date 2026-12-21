@@ -217,7 +217,11 @@ export interface paths {
         delete: operations["deleteUser"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Rename an auto-provisioned user.
+         * @description Static users declared in config cannot be renamed and return 409.
+         */
+        patch: operations["renameUser"];
         trace?: never;
     };
     "/users/{user}/pause": {
@@ -508,6 +512,12 @@ export interface components {
         };
         UserSelfReserveRequest: {
             enabled: boolean;
+        };
+        RenameUserRequest: {
+            name: string;
+        };
+        RenameUserResponse: {
+            name: string;
         };
         /** @description A model ID as the upstream lists it, such as `org/model`. */
         ModelID: string;
@@ -1711,6 +1721,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    renameUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameUserRequest"];
+            };
+        };
+        responses: {
+            /** @description The auto-provisioned user is renamed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RenameUserResponse"];
+                };
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];

@@ -373,6 +373,30 @@ paths:
   /users/{user}:
     parameters:
       - $ref: "#/components/parameters/UserID"
+    patch:
+      operationId: renameUser
+      summary: Rename an auto-provisioned user.
+      description: Static users declared in config cannot be renamed and return 409.
+      tags: [users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenameUserRequest"
+      responses:
+        "200":
+          description: The auto-provisioned user is renamed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenameUserResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
     delete:
       operationId: deleteUser
       summary: Remove an auto-provisioned user and its owned runtime state.
@@ -783,6 +807,21 @@ components:
       properties:
         enabled:
           type: boolean
+    RenameUserRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+    RenameUserResponse:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
     ModelID:
       type: string
       pattern: '\S'

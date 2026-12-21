@@ -1,0 +1,47 @@
+{{- $fullName := include "kapi.fullname" . -}}
+{{- $routes := list
+  (dict "cfg" .Values.httpRoute.admin "suffix" "-admin" "serviceName" (printf "%s-admin" $fullName) "port" .Values.service.adminPort)
+  (dict "cfg" .Values.httpRoute.proxy "suffix" "-proxy" "serviceName" $fullName "port" .Values.service.proxyPort)
+  (dict "cfg" .Values.httpRoute.trustedProxy "suffix" "-trusted" "serviceName" (printf "%s-trusted" $fullName) "port" (.Values.service.trustedProxyPort | default 8081))
+-}}
+{{- range $routes }}
+{{- $r := . -}}
+{{- if $r.cfg.enabled }}
+{{- if and (eq $r.suffix "-trusted") (not $.Values.config.trusted_proxy_listen) }}
+{{- fail "httpRoute.trustedProxy.enabled requires config.trusted_proxy_listen to be set" }}
+{{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fullName }}{{ $r.suffix }}
+  labels:
+    {{- include "kapi.labels" $ | nindent 4 }}
+  {{- $annotations := mergeOverwrite (dict) ($.Values.commonAnnotations | default dict) ($r.cfg.annotations | default dict) }}
+  {{- if $annotations }}
+  annotations:
+    {{- toYaml $annotations | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $r.cfg.parentRefs }}
+  parentRefs:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $r.cfg.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- if $r.cfg.rules }}
+    {{- toYaml $r.cfg.rules | nindent 4 }}
+    {{- else }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ $r.serviceName }}
+          port: {{ $r.port }}
+    {{- end }}
+{{- end }}
+{{- end }}

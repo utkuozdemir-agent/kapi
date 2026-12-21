@@ -1,67 +1,47 @@
-{{- if .Values.ingress.admin.enabled }}
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: {{ include "kapi.fullname" . }}-admin
-  labels:
-    {{- include "kapi.labels" . | nindent 4 }}
-  {{- with .Values.ingress.admin.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-spec:
-  {{- if .Values.ingress.admin.className }}
-  ingressClassName: {{ .Values.ingress.admin.className }}
-  {{- end }}
-  {{- with .Values.ingress.admin.tls }}
-  tls:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  rules:
-    {{- range .Values.ingress.admin.hosts }}
-    - host: {{ . }}
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "kapi.fullname" $ }}-admin
-                port:
-                  name: admin
-    {{- end }}
+{{- $fullName := include "kapi.fullname" . -}}
+{{- $routes := list
+  (dict "cfg" .Values.ingress.admin "suffix" "-admin" "serviceName" (printf "%s-admin" $fullName) "portName" "admin")
+  (dict "cfg" .Values.ingress.proxy "suffix" "-proxy" "serviceName" $fullName "portName" "proxy")
+  (dict "cfg" .Values.ingress.trustedProxy "suffix" "-trusted" "serviceName" (printf "%s-trusted" $fullName) "portName" "trusted-proxy")
+-}}
+{{- range $routes }}
+{{- $r := . -}}
+{{- if $r.cfg.enabled }}
+{{- if and (eq $r.suffix "-trusted") (not $.Values.config.trusted_proxy_listen) }}
+{{- fail "ingress.trustedProxy.enabled requires config.trusted_proxy_listen to be set" }}
 {{- end }}
 ---
-{{- if .Values.ingress.proxy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "kapi.fullname" . }}-proxy
+  name: {{ $fullName }}{{ $r.suffix }}
   labels:
-    {{- include "kapi.labels" . | nindent 4 }}
-  {{- with .Values.ingress.proxy.annotations }}
+    {{- include "kapi.labels" $ | nindent 4 }}
+  {{- $annotations := mergeOverwrite (dict) ($.Values.commonAnnotations | default dict) ($r.cfg.annotations | default dict) }}
+  {{- if $annotations }}
   annotations:
-    {{- toYaml . | nindent 4 }}
+    {{- toYaml $annotations | nindent 4 }}
   {{- end }}
 spec:
-  {{- if .Values.ingress.proxy.className }}
-  ingressClassName: {{ .Values.ingress.proxy.className }}
+  {{- with $r.cfg.className }}
+  ingressClassName: {{ . }}
   {{- end }}
-  {{- with .Values.ingress.proxy.tls }}
+  {{- with $r.cfg.tls }}
   tls:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   rules:
-    {{- range .Values.ingress.proxy.hosts }}
-    - host: {{ . }}
+    {{- range $r.cfg.hosts }}
+    - host: {{ . | quote }}
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: {{ include "kapi.fullname" $ }}
+                name: {{ $r.serviceName }}
                 port:
-                  name: proxy
+                  name: {{ $r.portName }}
     {{- end }}
+{{- end }}
 {{- end }}

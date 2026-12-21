@@ -1,17 +1,70 @@
+# -- Override the chart name used in labels and resource names.
+nameOverride: ""
+# -- Override the full release name used in resource names.
+fullnameOverride: ""
+
+# -- Additional labels applied to every rendered resource.
+commonLabels: {}
+# -- Additional annotations applied to every rendered resource.
+commonAnnotations: {}
+
 image:
+  # -- Container image repository.
   repository: ghcr.io/utkuozdemir/kapi
+  # -- Image tag. Defaults to Chart.appVersion when empty.
   tag: ""
+  # -- Optional image digest (for example `sha256:...`). When set, overrides `image.tag`.
+  digest: ""
+  # -- Container image pull policy.
   pullPolicy: IfNotPresent
 
+# -- Optional list of imagePullSecrets for pulling from private registries.
+imagePullSecrets: []
+
+# -- Container timezone environment variable (`TZ`).
 timezone: UTC
 
-envFrom: []
+serviceAccount:
+  # -- Create a dedicated ServiceAccount for the pod.
+  create: true
+  # -- Mount the ServiceAccount API token into the pod.
+  automount: false
+  # -- Explicit ServiceAccount name. Generated when empty and `serviceAccount.create` is true.
+  name: ""
+  # -- Annotations added to the ServiceAccount.
+  annotations: {}
 
+# -- Additional annotations added to the pod template.
+podAnnotations: {}
+# -- Additional labels added to the pod template.
+podLabels: {}
+# -- Optional PriorityClass name for the pod.
+priorityClassName: ""
+# -- Optional RuntimeClass name for the pod.
+runtimeClassName: ""
+
+# -- Additional CLI arguments passed to `kapi`.
+extraArgs: []
+# -- Extra environment variables added to the `kapi` container.
+env: []
+# -- Extra `envFrom` entries (for example Secrets holding API keys like `KAPI_UPSTREAM__API_KEY`).
+envFrom: []
+# -- Extra volumes added to the pod.
+extraVolumes: []
+# -- Extra volume mounts added to the `kapi` container.
+extraVolumeMounts: []
+
+# -- Existing ConfigMap name containing `config.yaml`. When set, skips rendering a ConfigMap.
+# Keep `config.*_listen` matching the external ConfigMap so Services, probes, and NetworkPolicy stay in sync.
+existingConfigMap: ""
+
+# -- Configuration rendered into `config.yaml` when `existingConfigMap` is empty.
+# See https://github.com/utkuozdemir/kapi/blob/main/docs/configuration.md for all keys.
 config:
   proxy_listen: ":8080"
   # Optional trusted-header proxy listener for authenticating reverse proxies
   # (such as Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access).
-  # Binding ":8081" in-cluster requires a NetworkPolicy restricting ingress to the proxy pod.
+  # Pair with networkPolicy.enabled=true to restrict ingress to the proxy pod.
   # trusted_proxy_listen: ":8081"
   # trusted_header: "Tailscale-User-Login"
   admin_listen: ":9090"
@@ -29,34 +82,166 @@ config:
   clients: {}
 
 persistence:
+  # -- Persist `/data` (`state.yaml` and optional `events.db`) on a PersistentVolumeClaim.
   enabled: true
+  # -- Existing PersistentVolumeClaim name to reuse instead of creating one.
+  existingClaim: ""
+  # -- StorageClass name for the created PersistentVolumeClaim. Empty uses the cluster default.
   storageClassName: ""
+  # -- Access modes for the created PersistentVolumeClaim.
+  accessModes:
+    - ReadWriteOnce
+  # -- Requested storage size for the created PersistentVolumeClaim.
   size: 1Gi
+  # -- Annotations added to the created PersistentVolumeClaim.
+  annotations: {}
 
 service:
+  # -- Kubernetes Service type for the API-key inference proxy Service. Admin and trusted-proxy Services stay ClusterIP.
+  type: ClusterIP
+  # -- Service port for the API-key inference proxy.
   proxyPort: 8080
+  # -- Service port for the optional trusted-header proxy and member portal.
   trustedProxyPort: 8081
+  # -- Service port for the admin console, Control API, MCP, and `/metrics`.
   adminPort: 9090
+  # -- Annotations added to all rendered Services.
+  annotations: {}
 
 ingress:
   admin:
+    # -- Enable Ingress for the admin console (restrict to trusted networks).
     enabled: false
+    # -- IngressClass name for the admin Ingress.
     className: ""
+    # -- Annotations for the admin Ingress.
     annotations: {}
+    # -- Hostnames routed to the admin Service.
     hosts: []
+    # -- TLS configuration for the admin Ingress.
     tls: []
   proxy:
+    # -- Enable Ingress for the API-key inference proxy.
     enabled: false
+    # -- IngressClass name for the proxy Ingress.
     className: ""
+    # -- Annotations for the proxy Ingress.
     annotations: {}
+    # -- Hostnames routed to the proxy Service.
     hosts: []
+    # -- TLS configuration for the proxy Ingress.
+    tls: []
+  trustedProxy:
+    # -- Enable Ingress for the trusted-header proxy and member portal.
+    # The ingress controller must authenticate users and overwrite `config.trusted_header`.
+    enabled: false
+    # -- IngressClass name for the trusted-proxy Ingress.
+    className: ""
+    # -- Annotations for the trusted-proxy Ingress.
+    annotations: {}
+    # -- Hostnames routed to the trusted-proxy Service.
+    hosts: []
+    # -- TLS configuration for the trusted-proxy Ingress.
     tls: []
 
-serviceMonitor:
-  enabled: false
-  interval: 15s
-  labels: {}
+httpRoute:
+  admin:
+    # -- Enable Gateway API HTTPRoute for the admin Service.
+    enabled: false
+    # -- Annotations for the admin HTTPRoute.
+    annotations: {}
+    # -- Gateway API parentRefs for the admin HTTPRoute.
+    parentRefs: []
+    # -- Hostnames matched by the admin HTTPRoute.
+    hostnames: []
+    # -- Custom Gateway API rules. Defaults to routing `/` to the admin Service.
+    rules: []
+  proxy:
+    # -- Enable Gateway API HTTPRoute for the proxy Service.
+    enabled: false
+    # -- Annotations for the proxy HTTPRoute.
+    annotations: {}
+    # -- Gateway API parentRefs for the proxy HTTPRoute.
+    parentRefs: []
+    # -- Hostnames matched by the proxy HTTPRoute.
+    hostnames: []
+    # -- Custom Gateway API rules. Defaults to routing `/` to the proxy Service.
+    rules: []
+  trustedProxy:
+    # -- Enable Gateway API HTTPRoute for the trusted-proxy Service.
+    enabled: false
+    # -- Annotations for the trusted-proxy HTTPRoute.
+    annotations: {}
+    # -- Gateway API parentRefs for the trusted-proxy HTTPRoute.
+    parentRefs: []
+    # -- Hostnames matched by the trusted-proxy HTTPRoute.
+    hostnames: []
+    # -- Custom Gateway API rules. Defaults to routing `/` to the trusted-proxy Service.
+    rules: []
 
+networkPolicy:
+  # -- Create a NetworkPolicy isolating the proxy, trusted-proxy, and admin ports.
+  enabled: false
+  # -- Policy types enforced by the NetworkPolicy.
+  policyTypes:
+    - Ingress
+  proxy:
+    # -- Allowed ingress `from` peers for the proxy port. Empty allows all sources.
+    from: []
+  trustedProxy:
+    # -- Allowed ingress `from` peers for the trusted-proxy port. Empty denies all ingress when enabled.
+    from: []
+  admin:
+    # -- Allowed ingress `from` peers for the admin/metrics port. Empty denies all ingress when enabled.
+    from: []
+  # -- Optional egress rules (used when `Egress` is listed in `policyTypes`).
+  egress: []
+
+podDisruptionBudget:
+  # -- Enable a PodDisruptionBudget for the Deployment.
+  enabled: false
+  # -- Minimum available pods (integer or percentage string).
+  minAvailable: null
+  # -- Maximum unavailable pods (integer or percentage string).
+  maxUnavailable: null
+
+serviceMonitor:
+  # -- Create a Prometheus Operator ServiceMonitor scraping `/metrics` on the admin port.
+  enabled: false
+  # -- Optional namespace override for the ServiceMonitor.
+  namespace: ""
+  # -- Scrape interval.
+  interval: 15s
+  # -- Optional scrape timeout.
+  scrapeTimeout: ""
+  # -- Additional labels added to the ServiceMonitor.
+  labels: {}
+  # -- Optional relabelings applied before scraping.
+  relabelings: []
+  # -- Optional metricRelabelings applied after scraping.
+  metricRelabelings: []
+
+# -- Liveness probe configuration for the `kapi` container.
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: admin
+  initialDelaySeconds: 5
+  periodSeconds: 15
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+# -- Readiness probe configuration for the `kapi` container.
+readinessProbe:
+  httpGet:
+    path: /healthz
+    port: admin
+  initialDelaySeconds: 2
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+# -- Container resource requests and limits.
 resources:
   requests:
     cpu: 20m
@@ -64,8 +249,10 @@ resources:
   limits:
     memory: 128Mi
 
+# -- Pod termination grace period in seconds.
 terminationGracePeriodSeconds: 60
 
+# -- Pod-level security context.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532
@@ -74,9 +261,22 @@ podSecurityContext:
   seccompProfile:
     type: RuntimeDefault
 
+# -- Container-level security context.
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
   capabilities:
     drop:
       - ALL
+
+# -- Node selector constraints for scheduling.
+nodeSelector: {}
+# -- Tolerations for scheduling.
+tolerations: []
+# -- Affinity rules for scheduling.
+affinity: {}
+# -- Topology spread constraints for scheduling.
+topologySpreadConstraints: []
+
+# -- Extra Kubernetes manifests rendered through `tpl` alongside the chart resources.
+extraObjects: []

@@ -1,0 +1,41 @@
+{{ template "chart.header" . }}
+
+{{ template "chart.description" . }}
+
+## Installing
+
+From the OCI registry on GHCR:
+
+```bash
+helm install kapi oci://ghcr.io/utkuozdemir/charts/kapi
+```
+
+If the GHCR package is private, authenticate first with `helm registry login ghcr.io`.
+
+With a custom values file:
+
+```bash
+helm upgrade --install kapi oci://ghcr.io/utkuozdemir/charts/kapi \
+  --namespace kapi --create-namespace \
+  -f values.yaml
+```
+
+## Listener architecture
+
+`kapi` splits traffic across up to three dedicated Services so public inference never exposes the loginless admin console:
+
+- **Proxy (`service.proxyPort`, default `8080`):** API-key inference routes (`/v1/*`, `/openai/v1/*`, `/healthz`). Ignores identity headers.
+- **Trusted-header proxy (`service.trustedProxyPort`, default `8081`):** Enabled only when `config.trusted_proxy_listen` and `config.trusted_header` are set. Serves header-authenticated inference and the member self-service portal.
+- **Admin (`service.adminPort`, default `9090`):** Loginless control UI, Control API (`/api/v1`), optional `/mcp`, and Prometheus `/metrics`.
+
+When exposing `trusted_proxy_listen` in-cluster, enable `networkPolicy.enabled: true` and allow ingress on `trustedProxy.from` only from your authenticating reverse proxy pod. Similarly, restrict `admin.from` to trusted networks and your Prometheus scraper.
+
+## Secrets and configuration
+
+Pass API keys and upstream credentials via `envFrom` referencing a Kubernetes Secret (for example `KAPI_UPSTREAM__API_KEY` and `KAPI_CLIENTS__<id>__KEY`). See [configuration reference](https://github.com/utkuozdemir/kapi/blob/main/docs/configuration.md) for all config keys and environment variable mappings.
+
+## Persistence
+
+`kapi` runs as a single replica with `strategy.type: Recreate` because `state.yaml` and the optional embedded SQLite database (`storage.path: /data/events.db`) are owned by one process. Disable `persistence.enabled` for stateless deployments or set `persistence.existingClaim` to reuse a pre-created PVC.
+
+{{ template "chart.valuesSection" . }}

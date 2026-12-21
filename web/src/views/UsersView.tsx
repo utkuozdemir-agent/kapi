@@ -65,6 +65,8 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
   const [busyUser, setBusyUser] = useState<string | null>(null)
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
   const [userEvents, setUserEvents] = useState<ActivityEvent[]>([])
+  const [renamingUserId, setRenamingUserId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
 
   const defaultCooldown = status.auto_reserve_cooldown || '10m'
   const globalSelfReserveSecs = status.member_reservation_max_duration_seconds ?? 0
@@ -117,6 +119,27 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
       await onRefresh()
     } catch (err: unknown) {
       onNotify('err', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const renameProvisionedUser = async (u: User, e: Event) => {
+    e.preventDefault()
+    const trimmed = renameDraft.trim()
+    if (!trimmed) {
+      onNotify('err', 'Display name must not be empty')
+      return
+    }
+    setBusyUser(u.id)
+    try {
+      await apiRequest('PATCH', `/users/${encodeURIComponent(u.id)}`, { name: trimmed })
+      setRenamingUserId(null)
+      setRenameDraft('')
+      onNotify('ok', `Renamed ${u.id} to ${trimmed}`)
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyUser(null)
     }
   }
 
@@ -741,7 +764,10 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
         open={selectedUser !== null}
         title={selectedUser?.name ?? ''}
         subtitle={selectedUser ? `${selectedUser.id} · ${selectedUser.role}` : ''}
-        onClose={() => setSelectedUserId(null)}
+        onClose={() => {
+          setRenamingUserId(null)
+          setSelectedUserId(null)
+        }}
       >
         {selectedUser && (
           <div>
@@ -785,16 +811,56 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                     View portal as {selectedUser.name}
                   </button>
                   {selectedUser.provisioned && (
-                    <button
-                      type="button"
-                      class="btn sm danger"
-                      disabled={busyUser === selectedUser.id}
-                      onClick={() => void removeProvisionedUser(selectedUser)}
-                    >
-                      Remove user
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        class="btn sm"
+                        disabled={busyUser === selectedUser.id}
+                        onClick={() => {
+                          setRenameDraft(selectedUser.name)
+                          setRenamingUserId((prev) => (prev === selectedUser.id ? null : selectedUser.id))
+                        }}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        class="btn sm danger"
+                        disabled={busyUser === selectedUser.id}
+                        onClick={() => void removeProvisionedUser(selectedUser)}
+                      >
+                        Remove user
+                      </button>
+                    </>
                   )}
                 </div>
+                {selectedUser.provisioned && renamingUserId === selectedUser.id && (
+                  <form
+                    class="row-actions"
+                    style={{ marginTop: '8px' }}
+                    onSubmit={(e) => void renameProvisionedUser(selectedUser, e)}
+                  >
+                    <input
+                      type="text"
+                      class="input sm"
+                      maxLength={64}
+                      aria-label="New display name"
+                      value={renameDraft}
+                      onInput={(e) => setRenameDraft((e.currentTarget as HTMLInputElement).value)}
+                    />
+                    <button type="submit" class="btn sm primary" disabled={busyUser === selectedUser.id}>
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      class="btn sm"
+                      disabled={busyUser === selectedUser.id}
+                      onClick={() => setRenamingUserId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                )}
               </dd>
               <dt>Session usage</dt>
               <dd class="mono num">

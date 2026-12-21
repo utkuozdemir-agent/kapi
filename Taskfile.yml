@@ -92,3 +92,19 @@ tasks:
     deps: [web]
     cmds:
       - TZ=UTC go run ./scripts/screenshot -out docs/screenshots/admin-ui.png
+
+  chart:docs:
+    desc: regenerate charts/kapi/README.md from values.yaml comments using helm-docs
+    cmds:
+      - helm-docs --chart-search-root charts
+
+  chart:lint:
+    desc: lint and template-test the Helm chart across CI value fixtures
+    cmds:
+      - |
+        set -eu
+        for f in charts/kapi/ci/*.yaml; do
+          echo "==> helm lint/template $f"
+          helm lint --strict charts/kapi -f "$f"
+          helm template kapi charts/kapi -f "$f" > /dev/null
+        done

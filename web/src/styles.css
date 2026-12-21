@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0d1117;
   --surface: #131820;
   --card: #161b22;
@@ -26,8 +27,37 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #f0f2f5;
+  --card: #ffffff;
+  --hover: #f3f5f8;
+  --text: #1c2128;
+  --muted: #636c76;
+  --line: #d8dee4;
+  --line-subtle: #e8ecf0;
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --fail: #cf222e;
+  --info: #0969da;
+  --purple: #8250df;
+  --ok-bg: rgba(26, 127, 55, 0.1);
+  --warn-bg: rgba(154, 103, 0, 0.12);
+  --fail-bg: rgba(207, 34, 46, 0.1);
+  --info-bg: rgba(9, 105, 218, 0.1);
+  --purple-bg: rgba(130, 80, 223, 0.1);
+  --muted-bg: rgba(99, 108, 118, 0.1);
+  --on: #0969da;
+  --on-text: #ffffff;
+  --tip-bg: #ffffff;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23636c76' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5L6 8l3.5-3.5'/%3E%3C/svg%3E");
+  --shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+}
+
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
     --bg: #f6f7f9;
     --surface: #f0f2f5;
     --card: #ffffff;
@@ -376,6 +406,46 @@ a:hover {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 2px;
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+}
+
+.theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.theme-toggle-btn:hover {
+  color: var(--text);
+}
+
+.theme-toggle-btn.active {
+  color: var(--text);
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.theme-toggle-btn:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
 }
 
 .preview-bar {

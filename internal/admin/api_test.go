@@ -614,6 +614,38 @@ func TestAPIDeleteProvisionedUser(t *testing.T) {
 	}
 	require.True(t, foundProv)
 
+	// Rename provisioned user returns 200 and updates snapshot.
+	renReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodPatch,
+		ts.URL+"/api/v1/users/"+bob.UserID,
+		strings.NewReader(`{"name":"Bobby"}`),
+	)
+	require.NoError(t, err)
+	renReq.Header.Set("Content-Type", "application/json")
+	renResp, err := http.DefaultClient.Do(renReq)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, renResp.StatusCode)
+	_ = renResp.Body.Close()
+
+	info, ok := eng.LookupTrustedIdentity("bob@example.com")
+	require.True(t, ok)
+	require.Equal(t, "Bobby", info.UserName)
+
+	// Renaming static user returns 409.
+	staticRenReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodPatch,
+		ts.URL+"/api/v1/users/alice",
+		strings.NewReader(`{"name":"Alicia"}`),
+	)
+	require.NoError(t, err)
+	staticRenReq.Header.Set("Content-Type", "application/json")
+	staticRenResp, err := http.DefaultClient.Do(staticRenReq)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusConflict, staticRenResp.StatusCode)
+	_ = staticRenResp.Body.Close()
+
 	// Delete provisioned user returns 204.
 	delReq, err := http.NewRequestWithContext(
 		context.Background(),
@@ -627,7 +659,7 @@ func TestAPIDeleteProvisionedUser(t *testing.T) {
 	defer func() { _ = delResp.Body.Close() }()
 	require.Equal(t, http.StatusNoContent, delResp.StatusCode)
 
-	_, ok := eng.LookupTrustedIdentity("bob@example.com")
+	_, ok = eng.LookupTrustedIdentity("bob@example.com")
 	require.False(t, ok)
 }
 

@@ -32,8 +32,12 @@ var (
 	ErrInvalidIdentity = errors.New("invalid identity")
 	// ErrUserLimitReached reports that the cap on auto-provisioned users has been reached.
 	ErrUserLimitReached = errors.New("auto-provisioned user limit reached")
-	// ErrStaticUser reports that a user declared in static config cannot be deleted via the API.
-	ErrStaticUser = errors.New("static user cannot be deleted")
+	// ErrStaticUser reports that a user declared in static config cannot be modified via the API.
+	ErrStaticUser = errors.New("static user cannot be modified")
+	// ErrInvalidDisplayName reports that a requested display name is empty after sanitization.
+	ErrInvalidDisplayName = errors.New("display name must not be empty")
+	// ErrDisplayNameTaken reports that another user already uses the requested display name.
+	ErrDisplayNameTaken = errors.New("display name is already in use")
 )
 
 // RuntimeUser holds a persisted auto-provisioned User in state.yaml.
@@ -527,6 +531,59 @@ func (e *Engine) DeleteProvisionedUser(userID string) error {
 	}
 
 	return nil
+}
+
+// RenameProvisionedUser updates the persisted display name of an auto-provisioned user.
+// Static users declared in config cannot be renamed via the API.
+func (e *Engine) RenameProvisionedUser(userID, rawName string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	u, ok := e.cfg.Users[userID]
+	if !ok {
+		return "", fmt.Errorf("%w %q", ErrUnknownUser, userID)
+	}
+	if !e.provisionedUsers[userID] {
+		return "", ErrStaticUser
+	}
+
+	cleaned := cleanDisplayName(rawName)
+	if cleaned == "" {
+		return "", ErrInvalidDisplayName
+	}
+
+	for uid, other := range e.cfg.Users {
+		if uid == userID {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(other.Name), cleaned) {
+			return "", fmt.Errorf("%w: %q", ErrDisplayNameTaken, cleaned)
+		}
+	}
+
+	if u.Name == cleaned {
+		return cleaned, nil
+	}
+
+	prevRU, ok := e.state.RuntimeUsers[userID]
+	if !ok {
+		return "", ErrStaticUser
+	}
+	ru := prevRU
+	ru.Name = cleaned
+	e.state.RuntimeUsers[userID] = ru
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.RuntimeUsers[userID] = prevRU
+
+		return "", err
+	}
+
+	u.Name = cleaned
+	e.cfg.Users[userID] = u
+	e.rebuildRuntimeKeyIndexLocked()
+
+	return cleaned, nil
 }
 
 func deriveProvisionedUserID(normIdent string) string {

@@ -758,6 +758,16 @@ type RefreshModelsResponse struct {
 	Models []string `json:"models"`
 }
 
+// RenameUserRequest defines model for RenameUserRequest.
+type RenameUserRequest struct {
+	Name string `json:"name"`
+}
+
+// RenameUserResponse defines model for RenameUserResponse.
+type RenameUserResponse struct {
+	Name string `json:"name"`
+}
+
 // Reservation defines model for Reservation.
 type Reservation struct {
 	// Cooldown Auto-Reserve only. How long it is held after the holder's last triggering request ends.
@@ -1283,6 +1293,9 @@ type UpdateReservationJSONRequestBody = ReservationUpdate
 // SetReservationJSONRequestBody defines body for SetReservation for application/json ContentType.
 type SetReservationJSONRequestBody = ReservationRequest
 
+// RenameUserJSONRequestBody defines body for RenameUser for application/json ContentType.
+type RenameUserJSONRequestBody = RenameUserRequest
+
 // SetUserAutoReserveJSONRequestBody defines body for SetUserAutoReserve for application/json ContentType.
 type SetUserAutoReserveJSONRequestBody = AutoReserveRequest
 
@@ -1565,6 +1578,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with DELETE /users/{user} (the `DeleteUser` operationId).
 	DeleteUser(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RenameUserWithBody Rename an auto-provisioned user.
+	//
+	// Static users declared in config cannot be renamed and return 409.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
+	RenameUserWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RenameUser Rename an auto-provisioned user.
+	//
+	// Static users declared in config cannot be renamed and return 409.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
+	RenameUser(ctx context.Context, user UserID, body RenameUserJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SetUserAutoReserveWithBody Turn a user's Auto-Reserve on or off, or set its cooldown.
 	//
@@ -2127,6 +2158,44 @@ func (c *ControlClient) GetUsage(ctx context.Context, params *GetUsageParams, re
 // Corresponds with DELETE /users/{user} (the `DeleteUser` operationId).
 func (c *ControlClient) DeleteUser(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteUserRequest(c.Server, user)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RenameUserWithBody Rename an auto-provisioned user.
+//
+// Static users declared in config cannot be renamed and return 409.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
+func (c *ControlClient) RenameUserWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRenameUserRequestWithBody(c.Server, user, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RenameUser Rename an auto-provisioned user.
+//
+// Static users declared in config cannot be renamed and return 409.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
+func (c *ControlClient) RenameUser(ctx context.Context, user UserID, body RenameUserJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRenameUserRequest(c.Server, user, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3461,6 +3530,53 @@ func NewDeleteUserRequest(server string, user UserID) (*http.Request, error) {
 	return req, nil
 }
 
+// NewRenameUserRequest calls the generic RenameUser builder with application/json body
+func NewRenameUserRequest(server string, user UserID, body RenameUserJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRenameUserRequestWithBody(server, user, "application/json", bodyReader)
+}
+
+// NewRenameUserRequestWithBody constructs an http.Request for the RenameUser method, with any body, and a specified content type
+func NewRenameUserRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewSetUserAutoReserveRequest calls the generic SetUserAutoReserve builder with application/json body
 func NewSetUserAutoReserveRequest(server string, user UserID, body SetUserAutoReserveJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -4013,6 +4129,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with DELETE /users/{user} (the `DeleteUser` operationId).
 	DeleteUserWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*DeleteUserHTTPResponse, error)
+
+	// RenameUserWithBodyWithResponse Rename an auto-provisioned user.
+	//
+	// Static users declared in config cannot be renamed and return 409.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
+	RenameUserWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RenameUserHTTPResponse, error)
+
+	// RenameUserWithResponse Rename an auto-provisioned user.
+	//
+	// Static users declared in config cannot be renamed and return 409.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
+	RenameUserWithResponse(ctx context.Context, user UserID, body RenameUserJSONRequestBody, reqEditors ...RequestEditorFn) (*RenameUserHTTPResponse, error)
 
 	// SetUserAutoReserveWithBodyWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
 	//
@@ -5148,6 +5282,68 @@ func (r DeleteUserHTTPResponse) ContentType() string {
 	return ""
 }
 
+type RenameUserHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RenameUserResponse
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RenameUserHTTPResponse) GetJSON200() *RenameUserResponse {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r RenameUserHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RenameUserHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r RenameUserHTTPResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r RenameUserHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RenameUserHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RenameUserHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RenameUserHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type SetUserAutoReserveHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5875,6 +6071,36 @@ func (c *ClientWithResponses) DeleteUserWithResponse(ctx context.Context, user U
 		return nil, err
 	}
 	return ParseDeleteUserHTTPResponse(rsp)
+}
+
+// RenameUserWithBodyWithResponse Rename an auto-provisioned user.
+//
+// Static users declared in config cannot be renamed and return 409.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
+func (c *ClientWithResponses) RenameUserWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RenameUserHTTPResponse, error) {
+	rsp, err := c.RenameUserWithBody(ctx, user, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRenameUserHTTPResponse(rsp)
+}
+
+// RenameUserWithResponse Rename an auto-provisioned user.
+//
+// Static users declared in config cannot be renamed and return 409.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
+func (c *ClientWithResponses) RenameUserWithResponse(ctx context.Context, user UserID, body RenameUserJSONRequestBody, reqEditors ...RequestEditorFn) (*RenameUserHTTPResponse, error) {
+	rsp, err := c.RenameUser(ctx, user, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRenameUserHTTPResponse(rsp)
 }
 
 // SetUserAutoReserveWithBodyWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
@@ -6767,6 +6993,53 @@ func ParseDeleteUserHTTPResponse(rsp *http.Response) (*DeleteUserHTTPResponse, e
 	return response, nil
 }
 
+// ParseRenameUserHTTPResponse parses an HTTP response from a RenameUserWithResponse call
+func ParseRenameUserHTTPResponse(rsp *http.Response) (*RenameUserHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RenameUserHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RenameUserResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseSetUserAutoReserveHTTPResponse parses an HTTP response from a SetUserAutoReserveWithResponse call
 func ParseSetUserAutoReserveHTTPResponse(rsp *http.Response) (*SetUserAutoReserveHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -7077,6 +7350,9 @@ type ServerInterface interface {
 	// DeleteUser Remove an auto-provisioned user and its owned runtime state.
 	// (DELETE /users/{user})
 	DeleteUser(w http.ResponseWriter, r *http.Request, user UserID)
+	// RenameUser Rename an auto-provisioned user.
+	// (PATCH /users/{user})
+	RenameUser(w http.ResponseWriter, r *http.Request, user UserID)
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(w http.ResponseWriter, r *http.Request, user UserID)
@@ -7878,6 +8154,32 @@ func (siw *ServerInterfaceWrapper) DeleteUser(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// RenameUser operation middleware
+func (siw *ServerInterfaceWrapper) RenameUser(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user UserID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RenameUser(w, r, user)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SetUserAutoReserve operation middleware
 func (siw *ServerInterfaceWrapper) SetUserAutoReserve(w http.ResponseWriter, r *http.Request) {
 
@@ -8195,6 +8497,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/policy/self-reservation", wrapper.ResetSelfReservationPolicy)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/policy/self-reservation", wrapper.SetSelfReservationPolicy)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}", wrapper.DeleteUser)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/users/{user}", wrapper.RenameUser)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/pause", wrapper.ResumeUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/pause", wrapper.PauseUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve", wrapper.SetUserAutoReserve)
@@ -9075,6 +9378,71 @@ func (response DeleteUser409JSONResponse) VisitDeleteUserResponse(w http.Respons
 	return err
 }
 
+type RenameUserRequestObject struct {
+	User UserID `json:"user"`
+	Body *RenameUserJSONRequestBody
+}
+
+type RenameUserResponseObject interface {
+	VisitRenameUserResponse(w http.ResponseWriter) error
+}
+
+type RenameUser200JSONResponse RenameUserResponse
+
+func (response RenameUser200JSONResponse) VisitRenameUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RenameUser400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response RenameUser400JSONResponse) VisitRenameUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RenameUser404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RenameUser404JSONResponse) VisitRenameUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RenameUser409JSONResponse struct{ ConflictJSONResponse }
+
+func (response RenameUser409JSONResponse) VisitRenameUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SetUserAutoReserveRequestObject struct {
 	User UserID `json:"user"`
 	Body *SetUserAutoReserveJSONRequestBody
@@ -9432,6 +9800,9 @@ type StrictServerInterface interface {
 	// DeleteUser Remove an auto-provisioned user and its owned runtime state.
 	// (DELETE /users/{user})
 	DeleteUser(ctx context.Context, request DeleteUserRequestObject) (DeleteUserResponseObject, error)
+	// RenameUser Rename an auto-provisioned user.
+	// (PATCH /users/{user})
+	RenameUser(ctx context.Context, request RenameUserRequestObject) (RenameUserResponseObject, error)
 	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
 	// (PUT /users/{user}/auto-reserve)
 	SetUserAutoReserve(ctx context.Context, request SetUserAutoReserveRequestObject) (SetUserAutoReserveResponseObject, error)
@@ -10083,6 +10454,39 @@ func (sh *strictHandler) DeleteUser(w http.ResponseWriter, r *http.Request, user
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(DeleteUserResponseObject); ok {
 		if err := validResponse.VisitDeleteUserResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RenameUser operation middleware
+func (sh *strictHandler) RenameUser(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request RenameUserRequestObject
+
+	request.User = user
+
+	var body RenameUserJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RenameUser(ctx, request.(RenameUserRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RenameUser")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RenameUserResponseObject); ok {
+		if err := validResponse.VisitRenameUserResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks'
 
 import { apiRequest, type Status } from '../api'
 import { Popover } from './Popover'
+import { ThemeToggle } from './ThemeToggle'
 import { UpstreamChip } from './UpstreamChip'
 
 interface HeaderProps {
@@ -117,6 +118,7 @@ export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser 
       </div>
 
       <div class="header-actions">
+        <ThemeToggle />
         {status.users.length > 0 && (
           <select
             id="admin-view-as"

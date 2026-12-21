@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks'
 
 import type { MemberStatus } from '../portalApi'
 import { copyTextToClipboard, portalBaseURL } from '../portalBaseUrl'
+import { ThemeToggle } from './ThemeToggle'
 import { UpstreamChip } from './UpstreamChip'
 
 interface PortalHeaderProps {
@@ -84,6 +85,7 @@ export function PortalHeader({ status, previewMode, onNavigate, onNotify }: Port
       </div>
 
       <div class="header-actions">
+        <ThemeToggle />
         <span class="pill" title={status.me.client ? `Client: ${status.me.client}` : undefined}>
           You · {status.me.name}
         </span>

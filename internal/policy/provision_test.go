@@ -304,3 +304,74 @@ func FuzzProvisionTrustedIdentity(f *testing.F) {
 		require.NotEmpty(t, info.UserName)
 	})
 }
+
+func TestRenameProvisionedUser(t *testing.T) {
+	t.Parallel()
+
+	stateFile := filepath.Join(t.TempDir(), "state.yaml")
+	eng, err := policy.New(testProvisionConfig(config.TrustedAutoProvisionAllow), stateFile, time.Now)
+	require.NoError(t, err)
+
+	bob, err := eng.ResolveTrustedIdentity("bob@example.com", "Robert Smith")
+	require.NoError(t, err)
+	_, secret, err := eng.CreateUserAPIKey(bob.UserID, "laptop")
+	require.NoError(t, err)
+
+	// Static and unknown users are rejected.
+	_, err = eng.RenameProvisionedUser("alice", "Alicia")
+	require.ErrorIs(t, err, policy.ErrStaticUser)
+	_, err = eng.RenameProvisionedUser("missing", "Ghost")
+	require.ErrorIs(t, err, policy.ErrUnknownUser)
+
+	// Empty or control-only names are rejected.
+	_, err = eng.RenameProvisionedUser(bob.UserID, "  \n\t ")
+	require.ErrorIs(t, err, policy.ErrInvalidDisplayName)
+
+	// Case-insensitive collision with another user is rejected.
+	_, err = eng.RenameProvisionedUser(bob.UserID, "alice")
+	require.ErrorIs(t, err, policy.ErrDisplayNameTaken)
+
+	// Valid rename updates portal API key index and persists across engine reload.
+	got, err := eng.RenameProvisionedUser(bob.UserID, "Bob")
+	require.NoError(t, err)
+	require.Equal(t, "Bob", got)
+
+	keyInfo, ok := eng.AuthenticateRuntimeKey([]byte(secret))
+	require.True(t, ok)
+	require.Equal(t, "Bob", keyInfo.UserName)
+
+	// Re-applying the same name is a no-op.
+	got, err = eng.RenameProvisionedUser(bob.UserID, "Bob")
+	require.NoError(t, err)
+	require.Equal(t, "Bob", got)
+
+	eng2, err := policy.New(testProvisionConfig(config.TrustedAutoProvisionAllow), stateFile, time.Now)
+	require.NoError(t, err)
+	info, ok := eng2.LookupTrustedIdentity("bob@example.com")
+	require.True(t, ok)
+	require.Equal(t, "Bob", info.UserName)
+}
+
+func FuzzRenameProvisionedUser(f *testing.F) {
+	f.Add("Bob")
+	f.Add("  \n\t ")
+	f.Add("alice")
+	f.Add("Bad\r\nName")
+	f.Add(strings.Repeat("x", 128))
+
+	f.Fuzz(func(t *testing.T, rawName string) {
+		eng, err := policy.New(testProvisionConfig(config.TrustedAutoProvisionAllow), "", time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bob, err := eng.ResolveTrustedIdentity("bob@example.com", "Robert")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := eng.RenameProvisionedUser(bob.UserID, rawName)
+		if err != nil {
+			return
+		}
+		require.NotEmpty(t, got)
+	})
+}

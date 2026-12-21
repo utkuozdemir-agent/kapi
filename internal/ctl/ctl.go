@@ -519,6 +519,8 @@ func (r runner) cmdUser(ctx context.Context, args []string) error {
 		}
 
 		return r.checkStatus(resp.StatusCode(), resp.Body)
+	case "rename":
+		return r.cmdUserRename(ctx, args[1:])
 	case "delete":
 		if len(args) != 2 {
 			return errUsage("usage: user delete <user>")
@@ -532,6 +534,32 @@ func (r runner) cmdUser(ctx context.Context, args []string) error {
 	default:
 		return errUsage("unknown user subcommand %q", args[0])
 	}
+}
+
+func (r runner) cmdUserRename(ctx context.Context, args []string) error {
+	if len(args) < 2 {
+		return errUsage("usage: user rename <user> <name>")
+	}
+	name := strings.Join(args[1:], " ")
+	resp, err := r.client.RenameUserWithResponse(ctx, args[0], api.RenameUserJSONRequestBody{Name: name})
+	if err != nil {
+		return err
+	}
+	if err := r.checkStatus(resp.StatusCode(), resp.Body); err != nil {
+		return err
+	}
+	if r.opts.asJSON {
+		_, err = fmt.Fprintf(r.stdout, "%s\n", strings.TrimSpace(string(resp.Body)))
+
+		return err
+	}
+	storedName := name
+	if resp.JSON200 != nil && resp.JSON200.Name != "" {
+		storedName = resp.JSON200.Name
+	}
+	_, err = fmt.Fprintf(r.stdout, "Renamed %s to %s\n", args[0], storedName)
+
+	return err
 }
 
 func (r runner) cmdUserPause(ctx context.Context, args []string) error {
@@ -968,6 +996,7 @@ Commands:
   user auto-reserve <user> on|off [--cooldown <dur>]
   user self-reserve <user> on|off
   user reset-budgets <user>
+  user rename <user> <name>
   user delete <user>
   client revoke <id>
   policy self-reservation (--max-duration <dur> | --disable)

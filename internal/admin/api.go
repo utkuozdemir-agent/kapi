@@ -207,6 +207,8 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 		writeAPIError(w, ae.status, ae.code, ae.msg)
 	case errors.Is(err, policy.ErrGroupRequired):
 		writeAPIError(w, http.StatusBadRequest, "group_required", err.Error())
+	case errors.Is(err, policy.ErrInvalidDisplayName):
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, policy.ErrUnknownUser),
 		errors.Is(err, policy.ErrGroupNotFound),
 		errors.Is(err, policy.ErrUnknownModel),
@@ -217,7 +219,8 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 		errors.Is(err, policy.ErrStaleReservation),
 		errors.Is(err, policy.ErrModelInUse),
 		errors.Is(err, policy.ErrNoAutoReserveClient),
-		errors.Is(err, policy.ErrStaticUser):
+		errors.Is(err, policy.ErrStaticUser),
+		errors.Is(err, policy.ErrDisplayNameTaken):
 		writeAPIError(w, http.StatusConflict, "conflict", err.Error())
 	default:
 		s.logger.Error("control API request failed", "method", r.Method, "path", r.URL.Path, "error", err)
@@ -646,6 +649,21 @@ func (c controlAPI) ResetUserBudgets(
 	}
 
 	return api.ResetUserBudgets204Response{}, nil
+}
+
+func (c controlAPI) RenameUser(
+	_ context.Context, req api.RenameUserRequestObject,
+) (api.RenameUserResponseObject, error) {
+	if req.Body == nil {
+		return nil, badRequest("request body is required")
+	}
+
+	name, err := c.s.engine.RenameProvisionedUser(req.User, req.Body.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	return api.RenameUser200JSONResponse{Name: name}, nil
 }
 
 func (c controlAPI) DeleteUser(

@@ -150,7 +150,7 @@ func TestMCPReadOnlyAndReadWrite(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, status)
 	rwTools := out["result"].(map[string]any)["tools"].([]any)
-	require.Len(t, rwTools, 25)
+	require.Len(t, rwTools, 26)
 
 	status, out = mcpPost(t, rwURL, "", map[string]any{
 		"jsonrpc": "2.0", "id": 2, "method": "tools/call",

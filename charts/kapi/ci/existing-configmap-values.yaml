@@ -1,0 +1,4 @@
+existingConfigMap: my-kapi-config
+persistence:
+  enabled: true
+  existingClaim: my-kapi-data

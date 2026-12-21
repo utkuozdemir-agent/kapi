@@ -1,0 +1,66 @@
+config:
+  proxy_listen: ":8181"
+  trusted_proxy_listen: ":8282"
+  trusted_header: "Tailscale-User-Login"
+  admin_listen: ":9191"
+  state_file: "/data/state.yaml"
+  storage:
+    path: "/data/events.db"
+    retention: 30d
+  upstream:
+    url: "http://llm.internal:8000"
+  users:
+    alice:
+      name: Alice
+      role: admin
+  clients:
+    alice_cli:
+      user: alice
+      identity: alice@example.com
+networkPolicy:
+  enabled: true
+  trustedProxy:
+    from:
+      - podSelector:
+          matchLabels:
+            app: auth-proxy
+  admin:
+    from:
+      - podSelector:
+          matchLabels:
+            app: prometheus
+ingress:
+  proxy:
+    enabled: true
+    hosts:
+      - api.example.com
+  trustedProxy:
+    enabled: true
+    hosts:
+      - portal.example.com
+httpRoute:
+  admin:
+    enabled: true
+    parentRefs:
+      - name: internal-gateway
+    hostnames:
+      - kapi-admin.example.com
+serviceMonitor:
+  enabled: true
+  interval: 30s
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+extraVolumes:
+  - name: tmp
+    emptyDir: {}
+extraVolumeMounts:
+  - name: tmp
+    mountPath: /tmp
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: '{{ include "kapi.fullname" . }}-extra'
+    data:
+      hello: world

@@ -1,0 +1,5 @@
+# Artifact Hub repository metadata. Add repositoryID after registering the
+# repository on https://artifacthub.io/.
+owners:
+  - name: utkuozdemir
+    email: utkuozdemir@gmail.com

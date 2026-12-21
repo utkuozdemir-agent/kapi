@@ -10,6 +10,7 @@ import {
   type UsageReport,
 } from '../api'
 import { Chart, readChartTheme, type ECOption } from '../components/Chart'
+import { useResolvedThemeVersion } from '../theme'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { UsageInsightsPanels } from '../components/UsageInsightsPanels'
@@ -319,7 +320,8 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
     void loadData(controller.signal)
   }, [loadData])
 
-  const theme = useMemo(() => readChartTheme(), [params.shared]) // eslint-disable-line react-hooks/exhaustive-deps
+  const themeVersion = useResolvedThemeVersion()
+  const theme = useMemo(() => readChartTheme(), [params.shared, themeVersion]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeReport = params.shared ? sharedReport : adminReport
   const summary = params.shared ? sharedReport?.server : adminReport?.summary

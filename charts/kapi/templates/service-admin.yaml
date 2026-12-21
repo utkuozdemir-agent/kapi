@@ -4,6 +4,11 @@ metadata:
   name: {{ include "kapi.fullname" . }}-admin
   labels:
     {{- include "kapi.labels" . | nindent 4 }}
+  {{- $annotations := mergeOverwrite (dict) (.Values.commonAnnotations | default dict) (.Values.service.annotations | default dict) }}
+  {{- if $annotations }}
+  annotations:
+    {{- toYaml $annotations | nindent 4 }}
+  {{- end }}
 spec:
   type: ClusterIP
   selector:

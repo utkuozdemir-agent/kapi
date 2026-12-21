@@ -481,6 +481,46 @@ func registerReservationAndMaintTools(
 	})
 }
 
+func registerProvisionedUserTools(
+	srv *mcp.Server,
+	client *api.ClientWithResponses,
+	writeAnn *mcp.ToolAnnotations,
+	destructiveAnn *mcp.ToolAnnotations,
+) {
+	type userIDInput struct {
+		User string `json:"user" jsonschema:"auto-provisioned user ID"`
+	}
+	type renameUserInput struct {
+		User string `json:"user" jsonschema:"auto-provisioned user ID"`
+		Name string `json:"name" jsonschema:"new display name"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "rename_user",
+		Description: "Rename an auto-provisioned user's display name.",
+		Annotations: writeAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in renameUserInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.RenameUserWithResponse(ctx, in.User, api.RenameUserJSONRequestBody{Name: in.Name})
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return jsonResult(resp.StatusCode(), resp.Body)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "delete_user",
+		Description: "Remove an auto-provisioned user and its owned runtime state.",
+		Annotations: destructiveAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userIDInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.DeleteUserWithResponse(ctx, in.User)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return jsonResult(resp.StatusCode(), resp.Body)
+	})
+}
+
 func registerUserAndModelTools(
 	srv *mcp.Server,
 	client *api.ClientWithResponses,
@@ -566,18 +606,7 @@ func registerUserAndModelTools(
 		return jsonResult(resp.StatusCode(), resp.Body)
 	})
 
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "delete_user",
-		Description: "Remove an auto-provisioned user and its owned runtime state.",
-		Annotations: destructiveAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userIDInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.DeleteUserWithResponse(ctx, in.User)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return jsonResult(resp.StatusCode(), resp.Body)
-	})
+	registerProvisionedUserTools(srv, client, writeAnn, destructiveAnn)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "revoke_client_key",
