@@ -105,7 +105,7 @@
       "description": "User and model currently running an in-flight inference request, or Idle when no request is active.",
       "gridPos": { "x": 12, "y": 1, "w": 6, "h": 4 },
       "options": { "colorMode": "value", "graphMode": "none", "textMode": "name" },
-      "targets": [{ "refId": "A", "instant": true, "legendFormat": "{{who}}", "expr": "label_join(sum by (user, model) (kapi_active_requests) > 0, \"who\", \" · \", \"user\", \"model\") or label_replace(vector(0), \"who\", \"Idle\", \"\", \"\")" }]
+      "targets": [{ "refId": "A", "instant": true, "legendFormat": "{{who}}", "expr": "label_join((sum by (user, model) (kapi_active_requests) > 0) * on(user) group_left(name) kapi_user_info, \"who\", \" · \", \"name\", \"model\") or label_replace(vector(0), \"who\", \"Idle\", \"\", \"\")" }]
     },
     {
       "id": 4,
@@ -126,7 +126,7 @@
       "type": "bargauge",
       "title": "Tokens by User",
       "gridPos": { "x": 0, "y": 6, "w": 12, "h": 7 },
-      "targets": [{ "refId": "A", "instant": true, "expr": "sum by (user) (increase_pure(kapi_input_tokens_total{user=~\"$user\", client=~\"$client\", model=~\"$model\"}[$__range])) + sum by (user) (increase_pure(kapi_output_tokens_total{user=~\"$user\", client=~\"$client\", model=~\"$model\"}[$__range]))" }]
+      "targets": [{ "refId": "A", "instant": true, "legendFormat": "{{name}}", "expr": "(sum by (user) (increase_pure(kapi_input_tokens_total{user=~\"$user\", client=~\"$client\", model=~\"$model\"}[$__range])) + sum by (user) (increase_pure(kapi_output_tokens_total{user=~\"$user\", client=~\"$client\", model=~\"$model\"}[$__range]))) * on(user) group_left(name) kapi_user_info" }]
     },
     {
       "id": 11,

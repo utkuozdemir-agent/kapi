@@ -90,6 +90,9 @@ type Server struct {
 	modelRoutes       map[string][]*upstreamTarget
 	upstreamHealthy   map[string]bool
 	lastModels        map[string][]policy.DiscoveredModel
+	cachedModels      []policy.DiscoveredModel
+	cachedRawItems    map[string]map[string]json.RawMessage
+	hasHealthyModels  bool
 	engine            *policy.Engine
 	metrics           *metrics.Collector
 	activity          *activity.Store
@@ -746,7 +749,7 @@ func (s *Server) fetchOneUpstreamModels(ctx context.Context, target *upstreamTar
 	return res
 }
 
-func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []policy.DiscoveredModel, int, error) {
+func (s *Server) fetchAllModels(ctx context.Context) ([]policy.DiscoveredModel, int, error) {
 	results := make([]upstreamModelsResult, len(s.upstreams))
 	var wg sync.WaitGroup
 
@@ -760,7 +763,7 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 
 	// If caller canceled the discovery context, avoid clobbering health or cached routes.
 	if ctx.Err() != nil {
-		return results, nil, 0, ctx.Err()
+		return nil, 0, ctx.Err()
 	}
 
 	candidatesByModel := make(map[string][]modelCandidate)
@@ -824,18 +827,22 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 
 	if healthyCount == 0 {
 		s.upstreamHealthy = healthyByID
+		s.hasHealthyModels = false
 		s.routeMu.Unlock()
-		return results, nil, 0, lastErr
+		return nil, 0, lastErr
 	}
 
 	routes, routeIDs, merged := s.buildMergedModelRoutes(modelOrder, candidatesByModel)
 
 	s.modelRoutes = routes
 	s.upstreamHealthy = healthyByID
+	s.cachedModels = merged
+	s.cachedRawItems = indexRawModelItems(results)
+	s.hasHealthyModels = true
 	s.engine.UpdateDiscoveredModelsWithRoutes(merged, routeIDs)
 	s.routeMu.Unlock()
 
-	return results, merged, healthyCount, nil
+	return merged, healthyCount, nil
 }
 
 type modelCandidate struct {
@@ -931,7 +938,7 @@ func parseRawModelItems(body []byte) []json.RawMessage {
 
 // RefreshModels queries all configured upstreams' GET /v1/models and updates the model catalog and routing table.
 func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
-	_, merged, healthyCount, err := s.fetchAllModels(ctx)
+	merged, healthyCount, err := s.fetchAllModels(ctx)
 	if healthyCount == 0 {
 		return nil, err
 	}
@@ -1111,17 +1118,30 @@ func recordLlamaCPPRuntime(engine *policy.Engine, upstreamID string, models []po
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientEntry) {
-	results, merged, healthyCount, err := s.fetchAllModels(r.Context())
-	if healthyCount == 0 {
-		if err != nil {
-			s.logger.Warn("upstream /v1/models discovery failed", "error", err)
-		}
-		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream unreachable", false)
+	s.routeMu.RLock()
+	hasHealthy := s.hasHealthyModels
+	cachedMerged := s.cachedModels
+	cachedRaw := s.cachedRawItems
+	s.routeMu.RUnlock()
 
-		return
+	if !hasHealthy {
+		_, healthyCount, err := s.fetchAllModels(r.Context())
+		if healthyCount == 0 {
+			if err != nil {
+				s.logger.Warn("upstream /v1/models discovery failed", "error", err)
+			}
+			writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream unreachable", false)
+
+			return
+		}
+
+		s.routeMu.RLock()
+		cachedMerged = s.cachedModels
+		cachedRaw = s.cachedRawItems
+		s.routeMu.RUnlock()
 	}
 
-	items := s.selectRawModelItems(results, merged, cl)
+	items := s.selectRawModelItemsFromCache(cachedMerged, cachedRaw, cl)
 
 	payload := struct {
 		Object string            `json:"object"`
@@ -1143,11 +1163,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientE
 	_, _ = w.Write(out)
 }
 
-func (s *Server) selectRawModelItems(
-	results []upstreamModelsResult,
-	merged []policy.DiscoveredModel,
-	cl clientEntry,
-) []json.RawMessage {
+func indexRawModelItems(results []upstreamModelsResult) map[string]map[string]json.RawMessage {
 	rawByUpstream := make(map[string]map[string]json.RawMessage, len(results))
 	for _, res := range results {
 		if res.err != nil {
@@ -1169,6 +1185,14 @@ func (s *Server) selectRawModelItems(
 		rawByUpstream[res.target.id] = m
 	}
 
+	return rawByUpstream
+}
+
+func (s *Server) selectRawModelItemsFromCache(
+	merged []policy.DiscoveredModel,
+	rawByUpstream map[string]map[string]json.RawMessage,
+	cl clientEntry,
+) []json.RawMessage {
 	items := make([]json.RawMessage, 0, len(merged))
 	for _, dm := range merged {
 		if cl.role != config.RoleAdmin && !s.engine.IsModelAllowedForUser(cl.userID, dm.ID) {
@@ -1178,11 +1202,8 @@ func (s *Server) selectRawModelItems(
 			items = append(items, item)
 			continue
 		}
-		for _, res := range results {
-			if res.err != nil {
-				continue
-			}
-			if item := rawByUpstream[res.target.id][dm.ID]; len(item) > 0 {
+		for _, up := range s.upstreams {
+			if item := rawByUpstream[up.id][dm.ID]; len(item) > 0 {
 				items = append(items, item)
 				break
 			}

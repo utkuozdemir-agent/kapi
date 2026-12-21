@@ -1196,9 +1196,10 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, bobImgRec.Code)
 	require.NoError(t, eng.CancelReservation())
 
-	// Partial outage: when image upstream is down, /v1/models still returns 200 with chat-1,
-	// and img-1 routes are preserved so image requests never misroute to the chat server.
+	// Partial outage: when image upstream is down, refresh updates health while /v1/models still
+	// returns 200 with chat-1, and img-1 routes are preserved so image requests never misroute to chat.
 	imgDown.Store(true)
+	_, _ = srv.RefreshModels(t.Context())
 	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
 	req2.Header.Set("Authorization", "Bearer sk-alice")
 	rec2 := httptest.NewRecorder()
@@ -1494,4 +1495,64 @@ func TestUpstream5xxDoesNotLogResponseBody(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
 	require.NotContains(t, logBuf.String(), canary)
 	require.NotContains(t, logBuf.String(), "body_snippet")
+}
+
+func TestModelsServedFromCacheWithLiveFallback(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1","object":"model","custom_field":"keep"}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer up.Close()
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessDeny
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice"},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	srv, err := proxy.New(cfg, eng, nil, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// Cold cache falls back to one live upstream probe.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"custom_field":"keep"`)
+	require.Equal(t, int32(1), hits.Load())
+
+	// Subsequent GET /v1/models requests serve from cache without probing upstream.
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	req2.Header.Set("Authorization", "Bearer sk-bob")
+	h.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusOK, rec2.Code)
+	require.NotContains(t, rec2.Body.String(), `"m1"`)
+	require.Equal(t, int32(1), hits.Load())
+
+	// Live member access changes take effect immediately against the cached catalog.
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	req3.Header.Set("Authorization", "Bearer sk-bob")
+	h.ServeHTTP(rec3, req3)
+	require.Equal(t, http.StatusOK, rec3.Code)
+	require.Contains(t, rec3.Body.String(), `"m1"`)
+	require.Equal(t, int32(1), hits.Load())
 }

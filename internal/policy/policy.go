@@ -1366,7 +1366,7 @@ func (e *Engine) release(reqID uint64) {
 	elapsed := elapsedDur.Seconds()
 	if elapsed > 0 {
 		key := ActiveKey{
-			User:   req.userName,
+			User:   req.userID,
 			Client: req.metricsClientID,
 			Model:  req.model,
 		}
@@ -3097,8 +3097,7 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 	reqList := make([]ActiveRequestSnapshot, 0, len(e.active))
 
 	for _, req := range e.active {
-		uName := req.userName
-		key := ActiveKey{User: uName, Client: req.metricsClientID, Model: req.model}
+		key := ActiveKey{User: req.userID, Client: req.metricsClientID, Model: req.model}
 		snap.ActiveRequests[key]++
 
 		if elapsed := now.Sub(req.startedAt).Seconds(); elapsed > 0 {
@@ -3122,7 +3121,7 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 		reqList = append(reqList, ActiveRequestSnapshot{
 			ID:             req.id,
 			UserID:         req.userID,
-			UserName:       uName,
+			UserName:       req.userName,
 			ClientID:       req.clientID,
 			Model:          req.model,
 			Group:          req.groupID,

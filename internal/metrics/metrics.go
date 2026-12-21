@@ -33,6 +33,7 @@ type Collector struct {
 
 	reservationStateDesc      *prometheus.Desc
 	reservationUntilDesc      *prometheus.Desc
+	userInfoDesc              *prometheus.Desc
 	userAccessStateDesc       *prometheus.Desc
 	userAvailableAtDesc       *prometheus.Desc
 	modelMemberEnabledDesc    *prometheus.Desc
@@ -112,6 +113,12 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			"kapi_reservation_until_timestamp_seconds",
 			"Unix timestamp when global reservation ends (0=open, -1=indefinite).",
 			nil, nil,
+		),
+		userInfoDesc: prometheus.NewDesc(
+			"kapi_user_info",
+			"Static metadata for configured and runtime users (value is always 1).",
+			[]string{"user", "name"},
+			nil,
 		),
 		userAccessStateDesc: prometheus.NewDesc(
 			"kapi_user_access_state",
@@ -228,6 +235,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.reservationStateDesc
 	ch <- c.reservationUntilDesc
+	ch <- c.userInfoDesc
 	ch <- c.userAccessStateDesc
 	ch <- c.userAvailableAtDesc
 	ch <- c.modelMemberEnabledDesc
@@ -263,20 +271,23 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 
 	for _, u := range snap.Users {
 		ch <- prometheus.MustNewConstMetric(
-			c.userAccessStateDesc, prometheus.GaugeValue, float64(u.AccessState), u.Name,
+			c.userInfoDesc, prometheus.GaugeValue, 1, u.ID, u.Name,
 		)
 		ch <- prometheus.MustNewConstMetric(
-			c.userAvailableAtDesc, prometheus.GaugeValue, float64(u.AvailableAt), u.Name,
+			c.userAccessStateDesc, prometheus.GaugeValue, float64(u.AccessState), u.ID,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.userAvailableAtDesc, prometheus.GaugeValue, float64(u.AvailableAt), u.ID,
 		)
 		for _, bs := range u.Budgets {
 			ch <- prometheus.MustNewConstMetric(
-				c.userBudgetUsedDesc, prometheus.GaugeValue, bs.UsedSeconds, u.Name, bs.ID,
+				c.userBudgetUsedDesc, prometheus.GaugeValue, bs.UsedSeconds, u.ID, bs.ID,
 			)
 			ch <- prometheus.MustNewConstMetric(
-				c.userBudgetLimitDesc, prometheus.GaugeValue, bs.LimitSeconds, u.Name, bs.ID,
+				c.userBudgetLimitDesc, prometheus.GaugeValue, bs.LimitSeconds, u.ID, bs.ID,
 			)
 			ch <- prometheus.MustNewConstMetric(
-				c.userBudgetAvailDesc, prometheus.GaugeValue, float64(bs.AvailableAt), u.Name, bs.ID,
+				c.userBudgetAvailDesc, prometheus.GaugeValue, float64(bs.AvailableAt), u.ID, bs.ID,
 			)
 		}
 	}
@@ -350,7 +361,7 @@ func (c *Collector) collectGroups(ch chan<- prometheus.Metric, snap policy.Snaps
 				continue
 			}
 			ch <- prometheus.MustNewConstMetric(
-				c.groupUserAccessStateDesc, prometheus.GaugeValue, float64(st), g.ID, u.Name,
+				c.groupUserAccessStateDesc, prometheus.GaugeValue, float64(st), g.ID, u.ID,
 			)
 		}
 	}
@@ -417,38 +428,38 @@ func (c *Collector) RecordStorageError(op string) {
 func (c *Collector) Record(rec activity.Record) {
 	normModel := c.engine.NormalizeModel(rec.Model)
 	if rec.Denied {
-		c.deniedRequestsTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel, rec.Reason).Inc()
+		c.deniedRequestsTotal.WithLabelValues(rec.UserID, rec.ClientID, normModel, rec.Reason).Inc()
 
 		return
 	}
 
-	c.requestsTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel, rec.Endpoint, strconv.Itoa(rec.Status)).Inc()
-	c.requestDurationSecs.WithLabelValues(rec.UserName, rec.ClientID, normModel).Observe(rec.Duration.Seconds())
+	c.requestsTotal.WithLabelValues(rec.UserID, rec.ClientID, normModel, rec.Endpoint, strconv.Itoa(rec.Status)).Inc()
+	c.requestDurationSecs.WithLabelValues(rec.UserID, rec.ClientID, normModel).Observe(rec.Duration.Seconds())
 
 	if rec.HasUsage {
-		c.ensureTokenSeries(rec.UserName, rec.ClientID, normModel)
+		c.ensureTokenSeries(rec.UserID, rec.ClientID, normModel)
 
 		if rec.InputTokens > 0 {
-			c.inputTokensTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(float64(rec.InputTokens))
+			c.inputTokensTotal.WithLabelValues(rec.UserID, rec.ClientID, normModel).Add(float64(rec.InputTokens))
 		}
 
 		if rec.CacheReadTokens > 0 {
-			c.cacheReadTokens.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(float64(rec.CacheReadTokens))
+			c.cacheReadTokens.WithLabelValues(rec.UserID, rec.ClientID, normModel).Add(float64(rec.CacheReadTokens))
 		}
 
 		if rec.OutputTokens > 0 {
-			c.outputTokensTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(float64(rec.OutputTokens))
+			c.outputTokensTotal.WithLabelValues(rec.UserID, rec.ClientID, normModel).Add(float64(rec.OutputTokens))
 		}
 	}
 
 	if rec.Stream {
 		if ttftSec := rec.TTFT.Seconds(); ttftSec > 0 {
-			c.ttftSeconds.WithLabelValues(rec.UserName, rec.ClientID, normModel).Observe(ttftSec)
+			c.ttftSeconds.WithLabelValues(rec.UserID, rec.ClientID, normModel).Observe(ttftSec)
 		}
 
 		if rec.DecodeSeconds > 0 && rec.OutputTokens > 0 {
-			c.decodeSecondsTotal.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(rec.DecodeSeconds)
-			c.streamOutputTokens.WithLabelValues(rec.UserName, rec.ClientID, normModel).Add(float64(rec.OutputTokens))
+			c.decodeSecondsTotal.WithLabelValues(rec.UserID, rec.ClientID, normModel).Add(rec.DecodeSeconds)
+			c.streamOutputTokens.WithLabelValues(rec.UserID, rec.ClientID, normModel).Add(float64(rec.OutputTokens))
 		}
 	}
 }

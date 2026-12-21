@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/utkuozdemir/kapi/internal/activity"
@@ -36,6 +37,7 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 
 	require.NoError(t, eng.SetReservation("alice", 2*time.Hour))
 	col.Record(activity.Record{
+		UserID:          "alice",
 		UserName:        "Alice",
 		ClientID:        "alice_cli",
 		Model:           "m1",
@@ -61,10 +63,13 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 
 	require.Equal(t, 1, names["kapi_reservation_state"])
 	require.Equal(t, 1, names["kapi_max_concurrent_requests"])
+	require.Equal(t, 2, names["kapi_user_info"])
 	require.Equal(t, 2, names["kapi_user_access_state"])
 	require.Equal(t, 1, names["kapi_input_tokens_total"])
 	require.Equal(t, 1, names["kapi_stream_output_tokens_total"])
 	require.Equal(t, 1, names["kapi_decode_seconds_total"])
+
+	assertUserInfoAndIDLabels(t, mfs)
 
 	col.RecordStorageError("write")
 	mfs, err = reg.Gather()
@@ -115,5 +120,35 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 		require.NotEqual(t, "kapi_upstream_memory_used_bytes", mf.GetName())
 		require.NotEqual(t, "kapi_upstream_memory_limit_bytes", mf.GetName())
 		require.NotEqual(t, "kapi_model_loaded", mf.GetName())
+	}
+}
+
+func metricLabel(m *dto.Metric, key string) string {
+	for _, lp := range m.GetLabel() {
+		if lp.GetName() == key {
+			return lp.GetValue()
+		}
+	}
+
+	return ""
+}
+
+func assertUserInfoAndIDLabels(t *testing.T, mfs []*dto.MetricFamily) {
+	t.Helper()
+
+	for _, mf := range mfs {
+		switch mf.GetName() {
+		case "kapi_user_info":
+			seen := make(map[string]string)
+			for _, m := range mf.GetMetric() {
+				require.InDelta(t, 1.0, m.GetGauge().GetValue(), 0.001)
+				seen[metricLabel(m, "user")] = metricLabel(m, "name")
+			}
+			require.Equal(t, map[string]string{"alice": "Alice", "bob": "Bob"}, seen)
+		case "kapi_user_access_state", "kapi_input_tokens_total":
+			for _, m := range mf.GetMetric() {
+				require.Contains(t, []string{"alice", "bob"}, metricLabel(m, "user"))
+			}
+		}
 	}
 }

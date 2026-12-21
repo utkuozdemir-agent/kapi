@@ -94,7 +94,7 @@ func TestRuntimeAPIKeysLifecycle(t *testing.T) {
 	require.Equal(
 		t,
 		1,
-		snap.ActiveRequests[policy.ActiveKey{User: "Alice", Client: policy.PortalMetricsClientLabel, Model: "m1"}],
+		snap.ActiveRequests[policy.ActiveKey{User: "alice", Client: policy.PortalMetricsClientLabel, Model: "m1"}],
 	)
 	require.Equal(t, cl1.ID, snap.ActiveRequestList[0].ClientID)
 

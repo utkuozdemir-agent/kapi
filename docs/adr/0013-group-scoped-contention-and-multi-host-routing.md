@@ -24,3 +24,7 @@ Previously, `kapi` modeled every configured upstream as sharing one global conte
 - In multi-group deployments, existing top-level gauges (`kapi_reservation_state`, `kapi_reservation_until_timestamp_seconds`, `kapi_max_concurrent_requests`) stay emitted for backwards compatibility and reflect the first resolved group. Dashboards and alerts should use the additive `kapi_group_*` gauges.
 - Multi-host deployments get isolated reservations, Auto-Reserve, and concurrency limits per physical machine, plus health-based failover for duplicate models without contention spillover.
 - Fair queueing across contending users remains deferred to a future change (issue #40).
+
+## Addendum: Stable user IDs in Prometheus labels (2026-12-21)
+
+Decision 7 originally kept existing Prometheus labels unchanged. Because auto-provisioned and configured users can now be renamed at runtime, labeling metrics with the mutable display name splits a user's history across two series on rename. The `user` label on all `kapi_*` metrics (including `ActiveKey.User`) now carries the stable user ID instead of the display name, and `Collector.Collect` emits `kapi_user_info{user,name}` with value `1` so Grafana dashboards can join display names onto ID-keyed series. This is a one-time pre-v1.0 series break.

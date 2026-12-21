@@ -133,7 +133,7 @@
           "refId": "A",
           "instant": true,
           "legendFormat": "{{who}}",
-          "expr": "label_join(sum by (user, model) (kapi_active_requests) > 0, \"who\", \" · \", \"user\", \"model\") or label_replace(vector(0), \"who\", \"Idle\", \"\", \"\")"
+          "expr": "label_join((sum by (user, model) (kapi_active_requests) > 0) * on(user) group_left(name) kapi_user_info, \"who\", \" · \", \"name\", \"model\") or label_replace(vector(0), \"who\", \"Idle\", \"\", \"\")"
         }
       ]
     },
@@ -181,7 +181,8 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "sum by (user) (increase_pure(kapi_input_tokens_total{}[$__range])) + sum by (user) (increase_pure(kapi_output_tokens_total{}[$__range]))"
+          "legendFormat": "{{name}}",
+          "expr": "(sum by (user) (increase_pure(kapi_input_tokens_total{}[$__range])) + sum by (user) (increase_pure(kapi_output_tokens_total{}[$__range]))) * on(user) group_left(name) kapi_user_info"
         }
       ]
     },

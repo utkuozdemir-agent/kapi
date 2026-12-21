@@ -271,19 +271,19 @@ func verifyStreamingAndMetrics(t *testing.T, stack *testStack, st *mockUpstreamS
 	metricsText := doGetText(t, stack.adminTS.URL+"/metrics")
 	if !strings.Contains(
 		metricsText,
-		`kapi_input_tokens_total{client="bob_web",model="m-alpha",user="Bob"} 152`,
+		`kapi_input_tokens_total{client="bob_web",model="m-alpha",user="bob"} 152`,
 	) {
 		t.Fatalf("missing expected input tokens metric in:\n%s", metricsText)
 	}
 	if !strings.Contains(
 		metricsText,
-		`kapi_cache_read_input_tokens_total{client="bob_web",model="m-alpha",user="Bob"} 40`,
+		`kapi_cache_read_input_tokens_total{client="bob_web",model="m-alpha",user="bob"} 40`,
 	) {
 		t.Fatalf("missing expected cache_read tokens metric in:\n%s", metricsText)
 	}
 	if !strings.Contains(
 		metricsText,
-		`kapi_output_tokens_total{client="bob_web",model="m-alpha",user="Bob"} 33`,
+		`kapi_output_tokens_total{client="bob_web",model="m-alpha",user="bob"} 33`,
 	) {
 		t.Fatalf("missing expected output tokens metric in:\n%s", metricsText)
 	}
@@ -582,8 +582,10 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	}
 
 	metricsText := doGetText(t, adminTS.URL+"/metrics")
-	if !strings.Contains(metricsText, `client="carol_ts"`) || !strings.Contains(metricsText, `user="Carol"`) {
-		t.Fatalf("expected carol_ts / Carol metrics in /metrics output")
+	if !strings.Contains(metricsText, `client="carol_ts"`) ||
+		!strings.Contains(metricsText, `user="carol"`) ||
+		!strings.Contains(metricsText, `kapi_user_info{name="Carol",user="carol"} 1`) {
+		t.Fatalf("expected carol_ts / carol / kapi_user_info metrics in /metrics output")
 	}
 
 	// Enable maintenance mode: new inference returns 503 and /v1/kapi/status reports maintenance.
