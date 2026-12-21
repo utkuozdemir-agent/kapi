@@ -207,7 +207,7 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 		writeAPIError(w, ae.status, ae.code, ae.msg)
 	case errors.Is(err, policy.ErrGroupRequired):
 		writeAPIError(w, http.StatusBadRequest, "group_required", err.Error())
-	case errors.Is(err, policy.ErrInvalidDisplayName):
+	case errors.Is(err, policy.ErrInvalidDisplayName), errors.Is(err, policy.ErrInvalidCapacity):
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, policy.ErrUnknownUser),
 		errors.Is(err, policy.ErrGroupNotFound),
@@ -850,6 +850,44 @@ func (c controlAPI) RefreshModels(
 	return api.RefreshModels200JSONResponse{Models: ids}, nil
 }
 
+func (c controlAPI) SetGroupCapacity(
+	_ context.Context, req api.SetGroupCapacityRequestObject,
+) (api.SetGroupCapacityResponseObject, error) {
+	var timeout time.Duration
+	if req.Body.QueueTimeout != nil && strings.TrimSpace(*req.Body.QueueTimeout) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(*req.Body.QueueTimeout))
+		if err != nil || d <= 0 {
+			return nil, &apiError{
+				status: http.StatusBadRequest,
+				code:   "invalid_request",
+				msg:    "queue_timeout must be a positive Go duration",
+			}
+		}
+		timeout = d
+	}
+
+	if err := c.s.engine.SetGroupCapacity(
+		req.Group,
+		req.Body.MaxConcurrentRequests,
+		req.Body.MaxQueuedRequests,
+		timeout,
+	); err != nil {
+		return nil, err
+	}
+
+	return api.SetGroupCapacity204Response{}, nil
+}
+
+func (c controlAPI) ResetGroupCapacity(
+	_ context.Context, req api.ResetGroupCapacityRequestObject,
+) (api.ResetGroupCapacityResponseObject, error) {
+	if err := c.s.engine.ResetGroupCapacity(req.Group); err != nil {
+		return nil, err
+	}
+
+	return api.ResetGroupCapacity204Response{}, nil
+}
+
 func (c controlAPI) AbortRequests(
 	_ context.Context, req api.AbortRequestsRequestObject,
 ) (api.AbortRequestsResponseObject, error) {
@@ -979,7 +1017,7 @@ func (s *Server) buildStatus() api.Status {
 		st.Upstreams = &ups
 	}
 
-	if len(snap.Groups) > 1 {
+	if len(snap.Groups) > 0 {
 		groups := make([]api.GroupStatus, 0, len(snap.Groups))
 		for _, g := range snap.Groups {
 			groups = append(groups, apiGroupStatus(g, snap.AutoReserveCooldown))
@@ -1002,6 +1040,10 @@ func (s *Server) buildStatus() api.Status {
 	}
 
 	st.Requests = buildAdminActiveRequests(snap.ActiveRequestList)
+	if len(snap.QueuedRequests) > 0 {
+		queue := buildAdminQueuedRequests(snap.QueuedRequests)
+		st.Queue = &queue
+	}
 
 	return st
 }
@@ -1086,6 +1128,25 @@ func buildAdminActiveRequests(list []policy.ActiveRequestSnapshot) []api.ActiveR
 	return out
 }
 
+func buildAdminQueuedRequests(list []policy.QueuedRequestSnapshot) []api.QueuedRequest {
+	out := make([]api.QueuedRequest, 0, len(list))
+	for _, q := range list {
+		out = append(out, api.QueuedRequest{
+			Id:        int64(q.ID), //nolint:gosec // request IDs are a counter that never reaches 2^63
+			User:      q.UserID,
+			UserName:  q.UserName,
+			Client:    q.ClientID,
+			Model:     q.Model,
+			Group:     q.Group,
+			Upstream:  optional(q.Upstream),
+			QueuedAt:  q.QueuedAt,
+			TimeoutAt: q.TimeoutAt,
+		})
+	}
+
+	return out
+}
+
 func applyAdminModelMeta(
 	am *api.Model,
 	mc config.ModelConfig,
@@ -1121,6 +1182,7 @@ func apiReservation(snap policy.Snapshot) *api.Reservation {
 		ReservationUntil:          snap.ReservationUntil,
 		AutoReserveActive:         snap.AutoReserveActive,
 		AutoReserveHolderCooldown: snap.AutoReserveHolderCooldown,
+		AutoReserveMaxUntil:       snap.AutoReserveMaxUntil,
 	}, snap.AutoReserveCooldown)
 }
 
@@ -1141,6 +1203,7 @@ func apiUpstreamRuntime(m map[string]policy.UpstreamRuntime, upstreamID string) 
 }
 
 func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.GroupStatus {
+	maxQueued := g.MaxQueuedRequests
 	gs := api.GroupStatus{
 		Id:          g.ID,
 		Name:        g.Name,
@@ -1150,6 +1213,14 @@ func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.G
 			Counted:  g.CountedActiveInFlight,
 			Max:      g.MaxConcurrentRequests,
 		},
+		MaxQueuedRequests: &maxQueued,
+	}
+	if g.MaxQueuedRequests > 0 && g.QueueTimeout > 0 {
+		gs.QueueTimeout = optional(formatCooldown(g.QueueTimeout))
+	}
+	if g.CapacityOverridden {
+		v := true
+		gs.CapacityOverridden = &v
 	}
 	if g.QueuedRequests > 0 {
 		q := g.QueuedRequests
@@ -1491,13 +1562,19 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 		gs := make([]api.ConfigGroup, 0, len(resolvedGroups))
 		for _, g := range resolvedGroups {
 			groupCaps[g.ID] = g.MaxConcurrentRequests
-			gs = append(gs, api.ConfigGroup{
+			maxQueued := g.MaxQueuedRequests
+			cg := api.ConfigGroup{
 				Id:                    g.ID,
 				Name:                  g.Name,
 				AutoReserve:           g.AutoReserve,
 				MaxConcurrentRequests: g.MaxConcurrentRequests,
+				MaxQueuedRequests:     &maxQueued,
 				Upstreams:             slices.Clone(g.Upstreams),
-			})
+			}
+			if g.MaxQueuedRequests > 0 && g.QueueTimeout > 0 {
+				cg.QueueTimeout = optional(formatCooldown(g.QueueTimeout))
+			}
+			gs = append(gs, cg)
 		}
 		apiGroups = &gs
 	}

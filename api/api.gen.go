@@ -457,7 +457,7 @@ type Concurrency struct {
 	// InFlight All in-flight requests.
 	InFlight int `json:"in_flight"`
 
-	// Max The configured upstream concurrency limit, 0 when unlimited.
+	// Max The effective concurrency limit, 0 when unlimited.
 	Max int `json:"max"`
 
 	// StreamedTokens Approximate aggregate output token chunks streamed across active requests.
@@ -484,11 +484,15 @@ type ConfigClient struct {
 
 // ConfigGroup defines model for ConfigGroup.
 type ConfigGroup struct {
-	AutoReserve           bool     `json:"auto_reserve"`
-	Id                    string   `json:"id"`
-	MaxConcurrentRequests int      `json:"max_concurrent_requests"`
-	Name                  string   `json:"name"`
-	Upstreams             []string `json:"upstreams"`
+	AutoReserve           bool   `json:"auto_reserve"`
+	Id                    string `json:"id"`
+	MaxConcurrentRequests int    `json:"max_concurrent_requests"`
+	MaxQueuedRequests     *int   `json:"max_queued_requests,omitempty"`
+	Name                  string `json:"name"`
+
+	// QueueTimeout A Go duration string such as `30m` or `2h`, greater than zero.
+	QueueTimeout *Duration `json:"queue_timeout,omitempty"`
+	Upstreams    []string  `json:"upstreams"`
 }
 
 // ConfigMCP defines model for ConfigMCP.
@@ -613,12 +617,33 @@ type ErrorUsage struct {
 	Status int     `json:"status"`
 }
 
+// GroupCapacityRequest defines model for GroupCapacityRequest.
+type GroupCapacityRequest struct {
+	// MaxConcurrentRequests Maximum parallel counted inference requests for the group. Use 0 for unlimited.
+	MaxConcurrentRequests int `json:"max_concurrent_requests"`
+
+	// MaxQueuedRequests Maximum requests waiting in the group fair queue. Requires max_concurrent_requests > 0 when > 0.
+	MaxQueuedRequests int `json:"max_queued_requests"`
+
+	// QueueTimeout Maximum wait time in the queue. Defaults to 30s when max_queued_requests > 0 and omitted.
+	QueueTimeout *Duration `json:"queue_timeout,omitempty"`
+}
+
 // GroupStatus defines model for GroupStatus.
 type GroupStatus struct {
-	AutoReserve bool        `json:"auto_reserve"`
-	Concurrency Concurrency `json:"concurrency"`
-	Id          ID          `json:"id"`
-	Name        string      `json:"name"`
+	AutoReserve bool `json:"auto_reserve"`
+
+	// CapacityOverridden True when runtime capacity or fair-queue overrides from state.yaml are active for this group.
+	CapacityOverridden *bool       `json:"capacity_overridden,omitempty"`
+	Concurrency        Concurrency `json:"concurrency"`
+	Id                 ID          `json:"id"`
+
+	// MaxQueuedRequests Effective maximum queued requests for this group (0 when fair queueing is disabled).
+	MaxQueuedRequests *int   `json:"max_queued_requests,omitempty"`
+	Name              string `json:"name"`
+
+	// QueueTimeout Effective maximum wait time for requests parked in this group's fair queue.
+	QueueTimeout *Duration `json:"queue_timeout,omitempty"`
 
 	// QueuedRequests Number of inference requests currently waiting in this group's fair queue.
 	QueuedRequests *int         `json:"queued_requests,omitempty"`
@@ -755,6 +780,19 @@ type PauseRequest struct {
 	// Duration A Go duration string such as `30m` or `2h`, greater than zero.
 	Duration *Duration `json:"duration,omitempty"`
 	Reason   *Reason   `json:"reason,omitempty"`
+}
+
+// QueuedRequest defines model for QueuedRequest.
+type QueuedRequest struct {
+	Client    string    `json:"client"`
+	Group     ID        `json:"group"`
+	Id        int64     `json:"id"`
+	Model     string    `json:"model"`
+	QueuedAt  time.Time `json:"queued_at"`
+	TimeoutAt time.Time `json:"timeout_at"`
+	Upstream  *string   `json:"upstream,omitempty"`
+	User      ID        `json:"user"`
+	UserName  string    `json:"user_name"`
 }
 
 // Reason defines model for Reason.
@@ -952,16 +990,19 @@ type Status struct {
 	AutoReserveCooldown *Duration   `json:"auto_reserve_cooldown,omitempty"`
 	Concurrency         Concurrency `json:"concurrency"`
 
-	// Groups Per-group contention and reservation status when multiple groups are configured.
+	// Groups Per-group contention, capacity, and reservation status for all configured groups.
 	Groups      *[]GroupStatus `json:"groups,omitempty"`
 	Maintenance Maintenance    `json:"maintenance"`
 
 	// MemberReservationMaxDuration A Go duration string such as `30m` or `2h`, greater than zero.
-	MemberReservationMaxDuration        *Duration       `json:"member_reservation_max_duration,omitempty"`
-	MemberReservationMaxDurationSeconds *int            `json:"member_reservation_max_duration_seconds,omitempty"`
-	Models                              []Model         `json:"models"`
-	Now                                 time.Time       `json:"now"`
-	Requests                            []ActiveRequest `json:"requests"`
+	MemberReservationMaxDuration        *Duration `json:"member_reservation_max_duration,omitempty"`
+	MemberReservationMaxDurationSeconds *int      `json:"member_reservation_max_duration_seconds,omitempty"`
+	Models                              []Model   `json:"models"`
+	Now                                 time.Time `json:"now"`
+
+	// Queue Requests currently waiting in group fair queues (admin only).
+	Queue    *[]QueuedRequest `json:"queue,omitempty"`
+	Requests []ActiveRequest  `json:"requests"`
 
 	// Reservation The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone.
 	Reservation *Reservation `json:"reservation"`
@@ -1303,6 +1344,9 @@ type GetUsageParams struct {
 	TzOffsetMinutes *int          `form:"tz_offset_minutes,omitempty" json:"tz_offset_minutes,omitempty"`
 }
 
+// SetGroupCapacityJSONRequestBody defines body for SetGroupCapacity for application/json ContentType.
+type SetGroupCapacityJSONRequestBody = GroupCapacityRequest
+
 // EnableMaintenanceJSONRequestBody defines body for EnableMaintenance for application/json ContentType.
 type EnableMaintenanceJSONRequestBody = MaintenanceRequest
 
@@ -1427,6 +1471,35 @@ type ClientInterface interface {
 	// Corresponds with GET /config (the `GetConfig` operationId).
 	GetConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ResetGroupCapacity Reset a contention group back to its configured capacity and fair-queue limits.
+	//
+	// Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
+	//
+	// Corresponds with DELETE /groups/{group}/capacity (the `ResetGroupCapacity` operationId).
+	ResetGroupCapacity(ctx context.Context, group ID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetGroupCapacityWithBody Set runtime concurrency and fair-queue limits for a contention group.
+	//
+	// Overrides the configured concurrency limit and fair-queue settings for the named group and
+	// persists the override in state.yaml. When the submitted values match the configured defaults,
+	// any existing override is removed.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
+	SetGroupCapacityWithBody(ctx context.Context, group ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetGroupCapacity Set runtime concurrency and fair-queue limits for a contention group.
+	//
+	// Overrides the configured concurrency limit and fair-queue settings for the named group and
+	// persists the override in state.yaml. When the submitted values match the configured defaults,
+	// any existing override is removed.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
+	SetGroupCapacity(ctx context.Context, group ID, body SetGroupCapacityJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// DisableMaintenance End maintenance drain mode.
 	//
 	// Corresponds with DELETE /maintenance (the `DisableMaintenance` operationId).
@@ -1526,15 +1599,15 @@ type ClientInterface interface {
 	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
 	SetSelfReservationPolicy(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AbortRequests Cancel in-flight requests.
+	// AbortRequests Cancel in-flight and queued requests.
 	//
-	// During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
-	// if any, keep running.
+	// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+	// holder, if any, keep running or waiting.
 	//
 	// Corresponds with DELETE /requests (the `AbortRequests` operationId).
 	AbortRequests(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CancelRequest Cancel one in-flight request.
+	// CancelRequest Cancel one in-flight or queued request.
 	//
 	// Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
 	CancelRequest(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1776,6 +1849,65 @@ func (c *ControlClient) GetConfig(ctx context.Context, reqEditors ...RequestEdit
 	return c.Client.Do(req)
 }
 
+// ResetGroupCapacity Reset a contention group back to its configured capacity and fair-queue limits.
+//
+// Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
+//
+// Corresponds with DELETE /groups/{group}/capacity (the `ResetGroupCapacity` operationId).
+func (c *ControlClient) ResetGroupCapacity(ctx context.Context, group ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResetGroupCapacityRequest(c.Server, group)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetGroupCapacityWithBody Set runtime concurrency and fair-queue limits for a contention group.
+//
+// Overrides the configured concurrency limit and fair-queue settings for the named group and
+// persists the override in state.yaml. When the submitted values match the configured defaults,
+// any existing override is removed.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
+func (c *ControlClient) SetGroupCapacityWithBody(ctx context.Context, group ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetGroupCapacityRequestWithBody(c.Server, group, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetGroupCapacity Set runtime concurrency and fair-queue limits for a contention group.
+//
+// Overrides the configured concurrency limit and fair-queue settings for the named group and
+// persists the override in state.yaml. When the submitted values match the configured defaults,
+// any existing override is removed.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
+func (c *ControlClient) SetGroupCapacity(ctx context.Context, group ID, body SetGroupCapacityJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetGroupCapacityRequest(c.Server, group, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // DisableMaintenance End maintenance drain mode.
 //
 // Corresponds with DELETE /maintenance (the `DisableMaintenance` operationId).
@@ -2005,10 +2137,10 @@ func (c *ControlClient) SetSelfReservationPolicy(ctx context.Context, body SetSe
 	return c.Client.Do(req)
 }
 
-// AbortRequests Cancel in-flight requests.
+// AbortRequests Cancel in-flight and queued requests.
 //
-// During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
-// if any, keep running.
+// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+// holder, if any, keep running or waiting.
 //
 // Corresponds with DELETE /requests (the `AbortRequests` operationId).
 func (c *ControlClient) AbortRequests(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2023,7 +2155,7 @@ func (c *ControlClient) AbortRequests(ctx context.Context, params *AbortRequests
 	return c.Client.Do(req)
 }
 
-// CancelRequest Cancel one in-flight request.
+// CancelRequest Cancel one in-flight or queued request.
 //
 // Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
 func (c *ControlClient) CancelRequest(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2752,6 +2884,87 @@ func NewGetConfigRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewResetGroupCapacityRequest constructs an http.Request for the ResetGroupCapacity method
+func NewResetGroupCapacityRequest(server string, group ID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "group", group, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/groups/" + pathParam0 + "/capacity"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetGroupCapacityRequest calls the generic SetGroupCapacity builder with application/json body
+func NewSetGroupCapacityRequest(server string, group ID, body SetGroupCapacityJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetGroupCapacityRequestWithBody(server, group, "application/json", bodyReader)
+}
+
+// NewSetGroupCapacityRequestWithBody constructs an http.Request for the SetGroupCapacity method, with any body, and a specified content type
+func NewSetGroupCapacityRequestWithBody(server string, group ID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "group", group, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/groups/" + pathParam0 + "/capacity"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -3993,6 +4206,37 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /config (the `GetConfig` operationId).
 	GetConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetConfigHTTPResponse, error)
 
+	// ResetGroupCapacityWithResponse Reset a contention group back to its configured capacity and fair-queue limits.
+	//
+	// Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /groups/{group}/capacity (the `ResetGroupCapacity` operationId).
+	ResetGroupCapacityWithResponse(ctx context.Context, group ID, reqEditors ...RequestEditorFn) (*ResetGroupCapacityHTTPResponse, error)
+
+	// SetGroupCapacityWithBodyWithResponse Set runtime concurrency and fair-queue limits for a contention group.
+	//
+	// Overrides the configured concurrency limit and fair-queue settings for the named group and
+	// persists the override in state.yaml. When the submitted values match the configured defaults,
+	// any existing override is removed.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
+	SetGroupCapacityWithBodyWithResponse(ctx context.Context, group ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetGroupCapacityHTTPResponse, error)
+
+	// SetGroupCapacityWithResponse Set runtime concurrency and fair-queue limits for a contention group.
+	//
+	// Overrides the configured concurrency limit and fair-queue settings for the named group and
+	// persists the override in state.yaml. When the submitted values match the configured defaults,
+	// any existing override is removed.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
+	SetGroupCapacityWithResponse(ctx context.Context, group ID, body SetGroupCapacityJSONRequestBody, reqEditors ...RequestEditorFn) (*SetGroupCapacityHTTPResponse, error)
+
 	// DisableMaintenanceWithResponse End maintenance drain mode.
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -4102,17 +4346,17 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
 	SetSelfReservationPolicyWithResponse(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error)
 
-	// AbortRequestsWithResponse Cancel in-flight requests.
+	// AbortRequestsWithResponse Cancel in-flight and queued requests.
 	//
-	// During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
-	// if any, keep running.
+	// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+	// holder, if any, keep running or waiting.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /requests (the `AbortRequests` operationId).
 	AbortRequestsWithResponse(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*AbortRequestsHTTPResponse, error)
 
-	// CancelRequestWithResponse Cancel one in-flight request.
+	// CancelRequestWithResponse Cancel one in-flight or queued request.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -4500,6 +4744,102 @@ func (r GetConfigHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetConfigHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ResetGroupCapacityHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ResetGroupCapacityHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ResetGroupCapacityHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r ResetGroupCapacityHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ResetGroupCapacityHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ResetGroupCapacityHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ResetGroupCapacityHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetGroupCapacityHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetGroupCapacityHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetGroupCapacityHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetGroupCapacityHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetGroupCapacityHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetGroupCapacityHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetGroupCapacityHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -5792,6 +6132,55 @@ func (c *ClientWithResponses) GetConfigWithResponse(ctx context.Context, reqEdit
 	return ParseGetConfigHTTPResponse(rsp)
 }
 
+// ResetGroupCapacityWithResponse Reset a contention group back to its configured capacity and fair-queue limits.
+//
+// Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /groups/{group}/capacity (the `ResetGroupCapacity` operationId).
+func (c *ClientWithResponses) ResetGroupCapacityWithResponse(ctx context.Context, group ID, reqEditors ...RequestEditorFn) (*ResetGroupCapacityHTTPResponse, error) {
+	rsp, err := c.ResetGroupCapacity(ctx, group, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseResetGroupCapacityHTTPResponse(rsp)
+}
+
+// SetGroupCapacityWithBodyWithResponse Set runtime concurrency and fair-queue limits for a contention group.
+//
+// Overrides the configured concurrency limit and fair-queue settings for the named group and
+// persists the override in state.yaml. When the submitted values match the configured defaults,
+// any existing override is removed.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
+func (c *ClientWithResponses) SetGroupCapacityWithBodyWithResponse(ctx context.Context, group ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetGroupCapacityHTTPResponse, error) {
+	rsp, err := c.SetGroupCapacityWithBody(ctx, group, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetGroupCapacityHTTPResponse(rsp)
+}
+
+// SetGroupCapacityWithResponse Set runtime concurrency and fair-queue limits for a contention group.
+//
+// Overrides the configured concurrency limit and fair-queue settings for the named group and
+// persists the override in state.yaml. When the submitted values match the configured defaults,
+// any existing override is removed.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
+func (c *ClientWithResponses) SetGroupCapacityWithResponse(ctx context.Context, group ID, body SetGroupCapacityJSONRequestBody, reqEditors ...RequestEditorFn) (*SetGroupCapacityHTTPResponse, error) {
+	rsp, err := c.SetGroupCapacity(ctx, group, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetGroupCapacityHTTPResponse(rsp)
+}
+
 // DisableMaintenanceWithResponse End maintenance drain mode.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -5979,10 +6368,10 @@ func (c *ClientWithResponses) SetSelfReservationPolicyWithResponse(ctx context.C
 	return ParseSetSelfReservationPolicyHTTPResponse(rsp)
 }
 
-// AbortRequestsWithResponse Cancel in-flight requests.
+// AbortRequestsWithResponse Cancel in-flight and queued requests.
 //
-// During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
-// if any, keep running.
+// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+// holder, if any, keep running or waiting.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -5995,7 +6384,7 @@ func (c *ClientWithResponses) AbortRequestsWithResponse(ctx context.Context, par
 	return ParseAbortRequestsHTTPResponse(rsp)
 }
 
-// CancelRequestWithResponse Cancel one in-flight request.
+// CancelRequestWithResponse Cancel one in-flight or queued request.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -6457,6 +6846,78 @@ func ParseGetConfigHTTPResponse(rsp *http.Response) (*GetConfigHTTPResponse, err
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseResetGroupCapacityHTTPResponse parses an HTTP response from a ResetGroupCapacityWithResponse call
+func ParseResetGroupCapacityHTTPResponse(rsp *http.Response) (*ResetGroupCapacityHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ResetGroupCapacityHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetGroupCapacityHTTPResponse parses an HTTP response from a SetGroupCapacityWithResponse call
+func ParseSetGroupCapacityHTTPResponse(rsp *http.Response) (*SetGroupCapacityHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetGroupCapacityHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -7363,6 +7824,12 @@ type ServerInterface interface {
 	// GetConfig Return the effective configuration with secrets redacted.
 	// (GET /config)
 	GetConfig(w http.ResponseWriter, r *http.Request)
+	// ResetGroupCapacity Reset a contention group back to its configured capacity and fair-queue limits.
+	// (DELETE /groups/{group}/capacity)
+	ResetGroupCapacity(w http.ResponseWriter, r *http.Request, group ID)
+	// SetGroupCapacity Set runtime concurrency and fair-queue limits for a contention group.
+	// (PUT /groups/{group}/capacity)
+	SetGroupCapacity(w http.ResponseWriter, r *http.Request, group ID)
 	// DisableMaintenance End maintenance drain mode.
 	// (DELETE /maintenance)
 	DisableMaintenance(w http.ResponseWriter, r *http.Request)
@@ -7390,10 +7857,10 @@ type ServerInterface interface {
 	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
 	// (PUT /policy/self-reservation)
 	SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request)
-	// AbortRequests Cancel in-flight requests.
+	// AbortRequests Cancel in-flight and queued requests.
 	// (DELETE /requests)
 	AbortRequests(w http.ResponseWriter, r *http.Request, params AbortRequestsParams)
-	// CancelRequest Cancel one in-flight request.
+	// CancelRequest Cancel one in-flight or queued request.
 	// (DELETE /requests/{id})
 	CancelRequest(w http.ResponseWriter, r *http.Request, id int64)
 	// CancelReservation Cancel the active manual reservation or Auto-Reserve.
@@ -7727,6 +8194,58 @@ func (siw *ServerInterfaceWrapper) GetConfig(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ResetGroupCapacity operation middleware
+func (siw *ServerInterfaceWrapper) ResetGroupCapacity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "group" -------------
+	var group ID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "group", r.PathValue("group"), &group, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResetGroupCapacity(w, r, group)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetGroupCapacity operation middleware
+func (siw *ServerInterfaceWrapper) SetGroupCapacity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "group" -------------
+	var group ID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "group", r.PathValue("group"), &group, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetGroupCapacity(w, r, group)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8607,6 +9126,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models/access", wrapper.SetUserModelAccess)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/models/refresh", wrapper.RefreshModels)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/requests", wrapper.AbortRequests)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/groups/{group}/capacity", wrapper.ResetGroupCapacity)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/groups/{group}/capacity", wrapper.SetGroupCapacity)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/requests/{id}", wrapper.CancelRequest)
 
 	return m
@@ -8768,6 +9289,95 @@ func (response GetConfig200JSONResponse) VisitGetConfigResponse(w http.ResponseW
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResetGroupCapacityRequestObject struct {
+	Group ID `json:"group"`
+}
+
+type ResetGroupCapacityResponseObject interface {
+	VisitResetGroupCapacityResponse(w http.ResponseWriter) error
+}
+
+type ResetGroupCapacity204Response struct {
+}
+
+func (response ResetGroupCapacity204Response) VisitResetGroupCapacityResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type ResetGroupCapacity400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ResetGroupCapacity400JSONResponse) VisitResetGroupCapacityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResetGroupCapacity404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ResetGroupCapacity404JSONResponse) VisitResetGroupCapacityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetGroupCapacityRequestObject struct {
+	Group ID `json:"group"`
+	Body  *SetGroupCapacityJSONRequestBody
+}
+
+type SetGroupCapacityResponseObject interface {
+	VisitSetGroupCapacityResponse(w http.ResponseWriter) error
+}
+
+type SetGroupCapacity204Response struct {
+}
+
+func (response SetGroupCapacity204Response) VisitSetGroupCapacityResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type SetGroupCapacity400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetGroupCapacity400JSONResponse) VisitSetGroupCapacityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetGroupCapacity404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetGroupCapacity404JSONResponse) VisitSetGroupCapacityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -9843,6 +10453,12 @@ type StrictServerInterface interface {
 	// GetConfig Return the effective configuration with secrets redacted.
 	// (GET /config)
 	GetConfig(ctx context.Context, request GetConfigRequestObject) (GetConfigResponseObject, error)
+	// ResetGroupCapacity Reset a contention group back to its configured capacity and fair-queue limits.
+	// (DELETE /groups/{group}/capacity)
+	ResetGroupCapacity(ctx context.Context, request ResetGroupCapacityRequestObject) (ResetGroupCapacityResponseObject, error)
+	// SetGroupCapacity Set runtime concurrency and fair-queue limits for a contention group.
+	// (PUT /groups/{group}/capacity)
+	SetGroupCapacity(ctx context.Context, request SetGroupCapacityRequestObject) (SetGroupCapacityResponseObject, error)
 	// DisableMaintenance End maintenance drain mode.
 	// (DELETE /maintenance)
 	DisableMaintenance(ctx context.Context, request DisableMaintenanceRequestObject) (DisableMaintenanceResponseObject, error)
@@ -9870,10 +10486,10 @@ type StrictServerInterface interface {
 	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
 	// (PUT /policy/self-reservation)
 	SetSelfReservationPolicy(ctx context.Context, request SetSelfReservationPolicyRequestObject) (SetSelfReservationPolicyResponseObject, error)
-	// AbortRequests Cancel in-flight requests.
+	// AbortRequests Cancel in-flight and queued requests.
 	// (DELETE /requests)
 	AbortRequests(ctx context.Context, request AbortRequestsRequestObject) (AbortRequestsResponseObject, error)
-	// CancelRequest Cancel one in-flight request.
+	// CancelRequest Cancel one in-flight or queued request.
 	// (DELETE /requests/{id})
 	CancelRequest(ctx context.Context, request CancelRequestRequestObject) (CancelRequestResponseObject, error)
 	// CancelReservation Cancel the active manual reservation or Auto-Reserve.
@@ -10061,6 +10677,65 @@ func (sh *strictHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetConfigResponseObject); ok {
 		if err := validResponse.VisitGetConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResetGroupCapacity operation middleware
+func (sh *strictHandler) ResetGroupCapacity(w http.ResponseWriter, r *http.Request, group ID) {
+	var request ResetGroupCapacityRequestObject
+
+	request.Group = group
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ResetGroupCapacity(ctx, request.(ResetGroupCapacityRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResetGroupCapacity")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResetGroupCapacityResponseObject); ok {
+		if err := validResponse.VisitResetGroupCapacityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetGroupCapacity operation middleware
+func (sh *strictHandler) SetGroupCapacity(w http.ResponseWriter, r *http.Request, group ID) {
+	var request SetGroupCapacityRequestObject
+
+	request.Group = group
+
+	var body SetGroupCapacityJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetGroupCapacity(ctx, request.(SetGroupCapacityRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetGroupCapacity")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetGroupCapacityResponseObject); ok {
+		if err := validResponse.VisitSetGroupCapacityResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

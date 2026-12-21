@@ -126,7 +126,7 @@ func registerReadTools(srv *mcp.Server, client *api.ClientWithResponses) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_status",
-		Description: "Get current kapi status including maintenance, reservation, upstreams, users, models, and active requests.",
+		Description: "Get current kapi status including maintenance, reservation, groups, capacity, upstreams, users, models, active requests, and queued requests.",
 		Annotations: readAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.GetStatusWithResponse(ctx)
@@ -274,6 +274,17 @@ type cancelReservationInput struct {
 	User  *string `json:"user,omitempty"  jsonschema:"Only cancel if held by this user ID"`
 }
 
+type setGroupCapacityInput struct {
+	Group                 string  `json:"group"                   jsonschema:"Contention group ID"`
+	MaxConcurrentRequests int     `json:"max_concurrent_requests" jsonschema:"Max parallel counted inference requests (0 for unlimited)"`
+	MaxQueuedRequests     int     `json:"max_queued_requests"     jsonschema:"Max requests waiting in fair queue (0 to disable queueing)"`
+	QueueTimeout          *string `json:"queue_timeout,omitempty" jsonschema:"Optional positive Go duration (defaults to 30s when queueing is enabled)"`
+}
+
+type groupIDInput struct {
+	Group string `json:"group" jsonschema:"Contention group ID"`
+}
+
 type abortRequestsInput struct {
 	Group *string `json:"group,omitempty" jsonschema:"Optional contention group ID"`
 }
@@ -362,6 +373,7 @@ func registerWriteTools(srv *mcp.Server, client *api.ClientWithResponses) {
 	destructiveAnn := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: new(true)}
 
 	registerReservationAndMaintTools(srv, client, writeAnn, destructiveAnn)
+	registerGroupCapacityTools(srv, client, writeAnn)
 	registerUserAndModelTools(srv, client, writeAnn, destructiveAnn)
 }
 
@@ -686,7 +698,7 @@ func registerUserAndModelTools(
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "cancel_request",
-		Description: "Cancel one in-flight inference request by ID.",
+		Description: "Cancel one in-flight or queued inference request by ID.",
 		Annotations: destructiveAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in idInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.CancelRequestWithResponse(ctx, in.ID)
@@ -699,12 +711,48 @@ func registerUserAndModelTools(
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "abort_requests",
-		Description: "Abort in-flight requests (all during maintenance, or non-holder requests otherwise).",
+		Description: "Abort in-flight and queued requests (all during maintenance, or non-holder requests otherwise).",
 		Annotations: destructiveAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in abortRequestsInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.AbortRequestsWithResponse(ctx, &api.AbortRequestsParams{
 			Group: normalizeOptionalString(in.Group),
 		})
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return jsonResult(resp.StatusCode(), resp.Body)
+	})
+}
+
+func registerGroupCapacityTools(
+	srv *mcp.Server,
+	client *api.ClientWithResponses,
+	writeAnn *mcp.ToolAnnotations,
+) {
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "set_group_capacity",
+		Description: "Set runtime concurrency and fair-queue limits for a contention group.",
+		Annotations: writeAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setGroupCapacityInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.SetGroupCapacityWithResponse(ctx, in.Group, api.SetGroupCapacityJSONRequestBody{
+			MaxConcurrentRequests: in.MaxConcurrentRequests,
+			MaxQueuedRequests:     in.MaxQueuedRequests,
+			QueueTimeout:          normalizeOptionalString(in.QueueTimeout),
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return jsonResult(resp.StatusCode(), resp.Body)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "reset_group_capacity",
+		Description: "Reset a contention group back to its configured capacity and fair-queue limits.",
+		Annotations: writeAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in groupIDInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.ResetGroupCapacityWithResponse(ctx, in.Group)
 		if err != nil {
 			return nil, nil, err
 		}

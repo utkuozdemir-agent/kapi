@@ -141,7 +141,7 @@ func TestMCPReadOnlyAndReadWrite(t *testing.T) {
 	require.Contains(t, out, "error")
 	require.False(t, roEng.Snapshot().Maintenance)
 
-	// Read-write mode exposes 24 tools and executes validated writes.
+	// Read-write mode exposes 28 tools and executes validated writes.
 	rwSrv, rwEng := newMCPTestServer(t, config.MCPModeReadWrite)
 	rwURL := rwSrv.URL + "/mcp"
 
@@ -150,7 +150,14 @@ func TestMCPReadOnlyAndReadWrite(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, status)
 	rwTools := out["result"].(map[string]any)["tools"].([]any)
-	require.Len(t, rwTools, 26)
+	require.Len(t, rwTools, 28)
+
+	toolNames := make(map[string]bool, len(rwTools))
+	for _, item := range rwTools {
+		toolNames[item.(map[string]any)["name"].(string)] = true
+	}
+	require.True(t, toolNames["set_group_capacity"])
+	require.True(t, toolNames["reset_group_capacity"])
 
 	status, out = mcpPost(t, rwURL, "", map[string]any{
 		"jsonrpc": "2.0", "id": 2, "method": "tools/call",

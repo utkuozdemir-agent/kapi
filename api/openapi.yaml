@@ -640,10 +640,10 @@ paths:
   /requests:
     delete:
       operationId: abortRequests
-      summary: Cancel in-flight requests.
+      summary: Cancel in-flight and queued requests.
       description: |
-        During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
-        if any, keep running.
+        During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+        holder, if any, keep running or waiting.
       tags: [requests]
       parameters:
         - name: group
@@ -662,10 +662,57 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+  /groups/{group}/capacity:
+    put:
+      operationId: setGroupCapacity
+      summary: Set runtime concurrency and fair-queue limits for a contention group.
+      description: |
+        Overrides the configured concurrency limit and fair-queue settings for the named group and
+        persists the override in state.yaml. When the submitted values match the configured defaults,
+        any existing override is removed.
+      tags: [groups]
+      parameters:
+        - name: group
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GroupCapacityRequest"
+      responses:
+        "204":
+          description: The capacity limits are updated.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: resetGroupCapacity
+      summary: Reset a contention group back to its configured capacity and fair-queue limits.
+      description: |
+        Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
+      tags: [groups]
+      parameters:
+        - name: group
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "204":
+          description: The group uses its configured limits.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /requests/{id}:
     delete:
       operationId: cancelRequest
-      summary: Cancel one in-flight request.
+      summary: Cancel one in-flight or queued request.
       tags: [requests]
       parameters:
         - name: id
@@ -884,6 +931,48 @@ components:
           type: array
           items:
             type: string
+    GroupCapacityRequest:
+      type: object
+      additionalProperties: false
+      required: [max_concurrent_requests, max_queued_requests]
+      properties:
+        max_concurrent_requests:
+          type: integer
+          minimum: 0
+          description: Maximum parallel counted inference requests for the group. Use 0 for unlimited.
+        max_queued_requests:
+          type: integer
+          minimum: 0
+          description: Maximum requests waiting in the group fair queue. Requires max_concurrent_requests > 0 when > 0.
+        queue_timeout:
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: Maximum wait time in the queue. Defaults to 30s when max_queued_requests > 0 and omitted.
+    QueuedRequest:
+      type: object
+      required: [id, user, user_name, client, model, group, queued_at, timeout_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        user:
+          $ref: "#/components/schemas/ID"
+        user_name:
+          type: string
+        client:
+          type: string
+        model:
+          type: string
+        group:
+          $ref: "#/components/schemas/ID"
+        upstream:
+          type: string
+        queued_at:
+          type: string
+          format: date-time
+        timeout_at:
+          type: string
+          format: date-time
     AbortRequestsResponse:
       type: object
       required: [aborted]
@@ -919,7 +1008,7 @@ components:
             $ref: "#/components/schemas/Upstream"
         groups:
           type: array
-          description: Per-group contention and reservation status when multiple groups are configured.
+          description: Per-group contention, capacity, and reservation status for all configured groups.
           items:
             $ref: "#/components/schemas/GroupStatus"
         concurrency:
@@ -951,6 +1040,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ActiveRequest"
+        queue:
+          type: array
+          description: Requests currently waiting in group fair queues (admin only).
+          items:
+            $ref: "#/components/schemas/QueuedRequest"
     StatusUI:
       type: object
       properties:
@@ -1004,6 +1098,17 @@ components:
           type: boolean
         concurrency:
           $ref: "#/components/schemas/Concurrency"
+        max_queued_requests:
+          type: integer
+          minimum: 0
+          description: Effective maximum queued requests for this group (0 when fair queueing is disabled).
+        queue_timeout:
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: Effective maximum wait time for requests parked in this group's fair queue.
+        capacity_overridden:
+          type: boolean
+          description: True when runtime capacity or fair-queue overrides from state.yaml are active for this group.
         queued_requests:
           type: integer
           description: Number of inference requests currently waiting in this group's fair queue.
@@ -1047,7 +1152,7 @@ components:
           description: In-flight requests that count against `max` (embeddings do not).
         max:
           type: integer
-          description: The configured upstream concurrency limit, 0 when unlimited.
+          description: The effective concurrency limit, 0 when unlimited.
         streaming:
           type: integer
           description: Number of in-flight requests currently streaming output tokens.
@@ -2342,6 +2447,11 @@ components:
           type: boolean
         max_concurrent_requests:
           type: integer
+        max_queued_requests:
+          type: integer
+          minimum: 0
+        queue_timeout:
+          $ref: "#/components/schemas/Duration"
         upstreams:
           type: array
           items:

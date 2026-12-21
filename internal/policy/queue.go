@@ -30,10 +30,14 @@ type admitResult struct {
 }
 
 type queueWaiter struct {
-	seq       uint64
+	id        uint64
 	userID    string
+	userName  string
 	clientID  string
 	model     string
+	groupID   string
+	queuedAt  time.Time
+	timeoutAt time.Time
 	cancel    context.CancelFunc
 	opts      AdmitOptions
 	bodyBytes int64
@@ -95,16 +99,17 @@ func (e *Engine) AdmitWait(
 ) (Decision, *Lease) {
 	e.mu.Lock()
 	now := e.now()
-	dec, lease := e.admitLocked(userID, clientID, model, cancel, opts, now, false)
+	dec, lease := e.admitLocked(userID, clientID, model, cancel, opts, now, false, 0)
 	if dec.Allowed || dec.Reason != "server_busy" {
 		e.mu.Unlock()
 		return dec, lease
 	}
 
 	groupID := e.resolveAdmitGroupLocked(model, opts)
-	g := e.groupMap[groupID]
+	g, ok := e.effectiveGroupLocked(groupID)
 	bodyBytes := max(int64(opts.BodyBytes), 0)
-	if opts.ExemptConcurrency ||
+	if !ok ||
+		opts.ExemptConcurrency ||
 		g.MaxConcurrentRequests <= 0 ||
 		g.MaxQueuedRequests <= 0 ||
 		len(e.waiters[groupID]) >= g.MaxQueuedRequests ||
@@ -113,12 +118,21 @@ func (e *Engine) AdmitWait(
 		return dec, nil
 	}
 
-	e.nextWaiterSeq++
+	timeout := g.QueueTimeout
+	if timeout <= 0 {
+		timeout = defaultQueueTimeout
+	}
+
+	e.nextReqID++
 	w := &queueWaiter{
-		seq:       e.nextWaiterSeq,
+		id:        e.nextReqID,
 		userID:    userID,
+		userName:  e.cfg.Users[userID].Name,
 		clientID:  clientID,
 		model:     model,
+		groupID:   groupID,
+		queuedAt:  now,
+		timeoutAt: now.Add(timeout),
 		cancel:    cancel,
 		opts:      opts,
 		bodyBytes: bodyBytes,
@@ -126,10 +140,6 @@ func (e *Engine) AdmitWait(
 	}
 	e.waiters[groupID] = append(e.waiters[groupID], w)
 	e.queuedBodyBytes += w.bodyBytes
-	timeout := g.QueueTimeout
-	if timeout <= 0 {
-		timeout = defaultQueueTimeout
-	}
 	e.mu.Unlock()
 
 	timer := time.NewTimer(timeout)
@@ -159,10 +169,11 @@ func (e *Engine) AdmitWait(
 		removed := e.removeWaiterLocked(groupID, w)
 		var capDec Decision
 		if removed {
+			curMaxConc := e.groupMaxConcurrentLocked(groupID)
 			capDec = e.capacityDeniedLocked(
 				groupID,
 				e.groupTargetLabelLocked(groupID),
-				g.MaxConcurrentRequests,
+				curMaxConc,
 				e.now(),
 			)
 		}
@@ -198,11 +209,8 @@ func (e *Engine) removeWaiterLocked(groupID string, target *queueWaiter) bool {
 
 func (e *Engine) dispatchLocked(groupID string, now time.Time) {
 	maxConc := e.groupMaxConcurrentLocked(groupID)
-	if maxConc <= 0 {
-		return
-	}
 
-	for len(e.waiters[groupID]) > 0 && e.countedActiveInGroupLocked(groupID) < maxConc {
+	for len(e.waiters[groupID]) > 0 && (maxConc <= 0 || e.countedActiveInGroupLocked(groupID) < maxConc) {
 		list := e.waiters[groupID]
 		activeByUser := make(map[string]int)
 		for _, req := range e.active {
@@ -233,10 +241,19 @@ func (e *Engine) dispatchLocked(groupID string, now time.Time) {
 		w := list[bestIdx]
 		e.removeWaiterLocked(groupID, w)
 
-		dec, lease := e.admitLocked(w.userID, w.clientID, w.model, w.cancel, w.opts, now, true)
+		dec, lease := e.admitLocked(w.userID, w.clientID, w.model, w.cancel, w.opts, now, true, w.id)
 		w.ch <- admitResult{dec: dec, lease: lease}
 		if !dec.Allowed && dec.Reason == "server_busy" {
 			break
 		}
+	}
+}
+
+func requestAbortedDecision() Decision {
+	return Decision{
+		HTTPStatus: http.StatusServiceUnavailable,
+		Reason:     "request_aborted",
+		Message:    "Request canceled by administrator",
+		NoRetry:    true,
 	}
 }

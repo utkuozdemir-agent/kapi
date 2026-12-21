@@ -81,23 +81,31 @@ type UserModelAccessRule struct {
 	Access ModelAccess `yaml:"access"`
 }
 
+// GroupCapacityOverride stores persisted runtime concurrency and fair-queue overrides for one group.
+type GroupCapacityOverride struct {
+	MaxConcurrentRequests int    `yaml:"max_concurrent_requests"`
+	MaxQueuedRequests     int    `yaml:"max_queued_requests"`
+	QueueTimeout          string `yaml:"queue_timeout,omitempty"`
+}
+
 // PersistedState is atomically written to state.yaml.
 type PersistedState struct {
-	Maintenance                  bool                     `yaml:"maintenance,omitempty"`
-	MaintenanceReason            string                   `yaml:"maintenance_reason,omitempty"`
-	Reservation                  *Reservation             `yaml:"reservation,omitempty"`
-	Reservations                 map[string]*Reservation  `yaml:"reservations,omitempty"`
-	UserPauses                   map[string]*UserPause    `yaml:"user_pauses,omitempty"`
-	ModelMemberEnabled           map[string]bool          `yaml:"model_member_enabled,omitempty"`
-	ModelMemberChangedAt         map[string]time.Time     `yaml:"model_member_changed_at,omitempty"`
-	UserModelAccess              []UserModelAccessRule    `yaml:"user_model_access,omitempty"`
-	UserAutoReserveEnabled       map[string]bool          `yaml:"user_auto_reserve_enabled,omitempty"`
-	UserAutoReserveCooldown      map[string]string        `yaml:"user_auto_reserve_cooldown,omitempty"`
-	MemberReservationMaxDuration string                   `yaml:"member_reservation_max_duration,omitempty"`
-	UserSelfReserveEnabled       map[string]bool          `yaml:"user_self_reserve_enabled,omitempty"`
-	BudgetResetAt                map[string]time.Time     `yaml:"budget_reset_at,omitempty"`
-	RuntimeUsers                 map[string]RuntimeUser   `yaml:"runtime_users,omitempty"`
-	RuntimeClients               map[string]RuntimeClient `yaml:"runtime_clients,omitempty"`
+	Maintenance                  bool                             `yaml:"maintenance,omitempty"`
+	MaintenanceReason            string                           `yaml:"maintenance_reason,omitempty"`
+	Reservation                  *Reservation                     `yaml:"reservation,omitempty"`
+	Reservations                 map[string]*Reservation          `yaml:"reservations,omitempty"`
+	GroupCapacityOverrides       map[string]GroupCapacityOverride `yaml:"group_capacity_overrides,omitempty"`
+	UserPauses                   map[string]*UserPause            `yaml:"user_pauses,omitempty"`
+	ModelMemberEnabled           map[string]bool                  `yaml:"model_member_enabled,omitempty"`
+	ModelMemberChangedAt         map[string]time.Time             `yaml:"model_member_changed_at,omitempty"`
+	UserModelAccess              []UserModelAccessRule            `yaml:"user_model_access,omitempty"`
+	UserAutoReserveEnabled       map[string]bool                  `yaml:"user_auto_reserve_enabled,omitempty"`
+	UserAutoReserveCooldown      map[string]string                `yaml:"user_auto_reserve_cooldown,omitempty"`
+	MemberReservationMaxDuration string                           `yaml:"member_reservation_max_duration,omitempty"`
+	UserSelfReserveEnabled       map[string]bool                  `yaml:"user_self_reserve_enabled,omitempty"`
+	BudgetResetAt                map[string]time.Time             `yaml:"budget_reset_at,omitempty"`
+	RuntimeUsers                 map[string]RuntimeUser           `yaml:"runtime_users,omitempty"`
+	RuntimeClients               map[string]RuntimeClient         `yaml:"runtime_clients,omitempty"`
 }
 
 type autoReserveState struct {
@@ -331,12 +339,28 @@ type DiscoveredModel struct {
 	LoadState     ModelLoadState
 }
 
+// QueuedRequestSnapshot captures one request waiting in a group's fair queue.
+type QueuedRequestSnapshot struct {
+	ID        uint64
+	UserID    string
+	UserName  string
+	ClientID  string
+	Model     string
+	Group     string
+	Upstream  string
+	QueuedAt  time.Time
+	TimeoutAt time.Time
+}
+
 // GroupSnapshot is the point-in-time state of one contention group.
 type GroupSnapshot struct {
 	ID                        string
 	Name                      string
 	AutoReserve               bool
 	MaxConcurrentRequests     int
+	MaxQueuedRequests         int
+	QueueTimeout              time.Duration
+	CapacityOverridden        bool
 	CountedActiveInFlight     int
 	TotalActiveInFlight       int
 	QueuedRequests            int
@@ -371,6 +395,7 @@ type Snapshot struct {
 	AutoReserveActive            bool
 	AutoReserveCooldown          time.Duration
 	AutoReserveHolderCooldown    time.Duration
+	AutoReserveMaxUntil          *time.Time
 	MemberReservationMaxDuration time.Duration
 	Groups                       []GroupSnapshot
 	GroupUserAccess              map[string]map[string]AccessState
@@ -388,6 +413,7 @@ type Snapshot struct {
 	ModelLastUsed                map[string]time.Time
 	ActiveRequests               map[ActiveKey]int
 	ActiveRequestList            []ActiveRequestSnapshot
+	QueuedRequests               []QueuedRequestSnapshot
 	ActiveSecondsTotal           map[ActiveKey]float64
 	TotalActiveInFlight          int
 	CountedActiveInFlight        int
@@ -431,7 +457,6 @@ type Engine struct {
 	completedSeconds        map[ActiveKey]float64
 	drainCh                 chan struct{}
 	waiters                 map[string][]*queueWaiter
-	nextWaiterSeq           uint64
 	queuedBodyBytes         int64
 	groupEWMA               map[string]*ewmaDuration
 
@@ -639,6 +664,8 @@ func (e *Engine) ensureDefaults() []string {
 	if e.state.UserSelfReserveEnabled == nil {
 		e.state.UserSelfReserveEnabled = make(map[string]bool)
 	}
+
+	warnings = append(warnings, e.validateGroupCapacityOverridesLocked()...)
 
 	for id := range e.cfg.Users {
 		if raw, ok := e.state.UserAutoReserveCooldown[id]; ok {
@@ -1058,8 +1085,137 @@ func (e *Engine) groupAutoReserveAllowedLocked(groupID string) bool {
 	return true
 }
 
+func (e *Engine) validateGroupCapacityOverridesLocked() []string {
+	if e.state.GroupCapacityOverrides == nil {
+		e.state.GroupCapacityOverrides = make(map[string]GroupCapacityOverride)
+
+		return nil
+	}
+
+	var warnings []string
+	for gid, ov := range e.state.GroupCapacityOverrides {
+		cfgGroup, ok := e.groupMap[gid]
+		if !ok {
+			delete(e.state.GroupCapacityOverrides, gid)
+			warnings = append(warnings, fmt.Sprintf("ignoring state.yaml capacity override for unknown group %q", gid))
+
+			continue
+		}
+
+		var parsedTimeout time.Duration
+		if raw := strings.TrimSpace(ov.QueueTimeout); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				delete(e.state.GroupCapacityOverrides, gid)
+				warnings = append(
+					warnings,
+					fmt.Sprintf(
+						"ignoring state.yaml capacity override for group %q: invalid queue_timeout %q",
+						gid,
+						ov.QueueTimeout,
+					),
+				)
+
+				continue
+			}
+			parsedTimeout = d
+		}
+
+		if err := validateGroupCapacity(ov.MaxConcurrentRequests, ov.MaxQueuedRequests, parsedTimeout); err != nil {
+			delete(e.state.GroupCapacityOverrides, gid)
+			warnings = append(warnings, fmt.Sprintf("ignoring state.yaml capacity override for group %q: %v", gid, err))
+
+			continue
+		}
+
+		cfgTimeout := normalizeQueueTimeout(cfgGroup.MaxQueuedRequests, cfgGroup.QueueTimeout)
+		effTimeout := normalizeQueueTimeout(ov.MaxQueuedRequests, parsedTimeout)
+		if ov.MaxConcurrentRequests != cfgGroup.MaxConcurrentRequests ||
+			ov.MaxQueuedRequests != cfgGroup.MaxQueuedRequests ||
+			effTimeout != cfgTimeout {
+			warnings = append(warnings, fmt.Sprintf(
+				"state.yaml capacity override is active for group %q (max_concurrent=%d, max_queued=%d, queue_timeout=%s)",
+				gid,
+				ov.MaxConcurrentRequests,
+				ov.MaxQueuedRequests,
+				effTimeout,
+			))
+		}
+	}
+
+	return warnings
+}
+
+func normalizeQueueTimeout(maxQueued int, timeout time.Duration) time.Duration {
+	if maxQueued <= 0 {
+		return 0
+	}
+	if timeout <= 0 {
+		return defaultQueueTimeout
+	}
+
+	return timeout
+}
+
+func validateGroupCapacity(maxConc, maxQueued int, queueTimeout time.Duration) error {
+	if maxConc < 0 {
+		return fmt.Errorf("%w: max_concurrent_requests must be >= 0", ErrInvalidCapacity)
+	}
+	if maxQueued < 0 {
+		return fmt.Errorf("%w: max_queued_requests must be >= 0", ErrInvalidCapacity)
+	}
+	if maxQueued > 0 && maxConc <= 0 {
+		return fmt.Errorf("%w: max_queued_requests requires max_concurrent_requests > 0", ErrInvalidCapacity)
+	}
+	if queueTimeout < 0 {
+		return fmt.Errorf("%w: queue_timeout must be >= 0", ErrInvalidCapacity)
+	}
+
+	return nil
+}
+
+func parseOverrideTimeout(raw string) time.Duration {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil || d <= 0 {
+		return 0
+	}
+
+	return d
+}
+
+func (e *Engine) effectiveGroupLocked(groupID string) (config.NamedGroup, bool) {
+	g, ok := e.groupMap[groupID]
+	if !ok {
+		return config.NamedGroup{}, false
+	}
+	if ov, hasOv := e.state.GroupCapacityOverrides[groupID]; hasOv {
+		g.MaxConcurrentRequests = ov.MaxConcurrentRequests
+		g.MaxQueuedRequests = ov.MaxQueuedRequests
+		g.QueueTimeout = normalizeQueueTimeout(ov.MaxQueuedRequests, parseOverrideTimeout(ov.QueueTimeout))
+
+		return g, true
+	}
+
+	g.QueueTimeout = normalizeQueueTimeout(g.MaxQueuedRequests, g.QueueTimeout)
+
+	return g, true
+}
+
+func (e *Engine) allocateReqIDLocked(reuseReqID uint64) uint64 {
+	if reuseReqID > 0 {
+		return reuseReqID
+	}
+	e.nextReqID++
+
+	return e.nextReqID
+}
+
 func (e *Engine) groupMaxConcurrentLocked(groupID string) int {
-	if g, ok := e.groupMap[groupID]; ok {
+	if g, ok := e.effectiveGroupLocked(groupID); ok {
 		return g.MaxConcurrentRequests
 	}
 
@@ -1130,7 +1286,7 @@ func (e *Engine) AdmitWithOptions(
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	return e.admitLocked(userID, clientID, model, cancel, opts, e.now(), false)
+	return e.admitLocked(userID, clientID, model, cancel, opts, e.now(), false, 0)
 }
 
 func (e *Engine) admitLocked(
@@ -1139,6 +1295,7 @@ func (e *Engine) admitLocked(
 	opts AdmitOptions,
 	now time.Time,
 	fromQueue bool,
+	reuseReqID uint64,
 ) (Decision, *Lease) {
 	e.expireLocked(now)
 
@@ -1165,12 +1322,7 @@ func (e *Engine) admitLocked(
 
 	// Step 0: Maintenance drain mode stops all new admissions while letting in-flight requests finish.
 	if e.state.Maintenance {
-		return Decision{
-			HTTPStatus:  http.StatusServiceUnavailable,
-			Reason:      "maintenance",
-			Message:     formatMaintenanceDenied(e.state.MaintenanceReason),
-			AvailableAt: -1,
-		}, nil
+		return e.maintenanceDeniedDecisionLocked(), nil
 	}
 
 	// Step 1: Active manual Reservation on the target group.
@@ -1266,8 +1418,7 @@ func (e *Engine) admitLocked(
 		now,
 	)
 
-	e.nextReqID++
-	reqID := e.nextReqID
+	reqID := e.allocateReqIDLocked(reuseReqID)
 	req := &activeReq{
 		id:                reqID,
 		userID:            userID,
@@ -1589,30 +1740,56 @@ func (e *Engine) AbortRequests() int {
 	return e.AbortRequestsInGroup("")
 }
 
-// AbortRequestsInGroup cancels in-flight requests in groupID (or all groups when groupID is empty)
+// AbortRequestsInGroup cancels in-flight and queued requests in groupID (or all groups when groupID is empty)
 // and returns how many were canceled. During maintenance it cancels every targeted request.
-// Otherwise requests of each group's Reservation or Auto-Reserve holder keep running.
+// Otherwise requests of each group's Reservation or Auto-Reserve holder keep running and waiting.
 func (e *Engine) AbortRequestsInGroup(groupID string) int {
 	e.mu.Lock()
 	now := e.now()
 	e.expireLocked(now)
 
 	gid := strings.ToLower(strings.TrimSpace(groupID))
+	excludedForGroup := func(group string) string {
+		if e.state.Maintenance {
+			return ""
+		}
+		if res := e.state.Reservations[group]; res != nil && !now.Before(res.StartAt) {
+			return res.UserID
+		}
+		if ar := e.autoReserve[group]; ar != nil {
+			return ar.userID
+		}
+
+		return ""
+	}
+
+	// Remove and resolve eligible queued waiters before canceling active requests so
+	// lease releases cannot promote waiters that are being aborted.
+	waiterCount := 0
+	abortedDec := requestAbortedDecision()
+	for wg, list := range e.waiters {
+		if gid != "" && wg != gid {
+			continue
+		}
+		exclude := excludedForGroup(wg)
+		for _, w := range slices.Clone(list) {
+			if exclude != "" && w.userID == exclude {
+				continue
+			}
+			if e.removeWaiterLocked(wg, w) {
+				w.ch <- admitResult{dec: abortedDec}
+				waiterCount++
+			}
+		}
+	}
+
 	cancels := make([]context.CancelFunc, 0, len(e.active))
 	for _, req := range e.active {
 		if gid != "" && req.groupID != gid {
 			continue
 		}
-		if !e.state.Maintenance {
-			exclude := ""
-			if res := e.state.Reservations[req.groupID]; res != nil && !now.Before(res.StartAt) {
-				exclude = res.UserID
-			} else if ar := e.autoReserve[req.groupID]; ar != nil {
-				exclude = ar.userID
-			}
-			if exclude != "" && req.userID == exclude {
-				continue
-			}
+		if exclude := excludedForGroup(req.groupID); exclude != "" && req.userID == exclude {
+			continue
 		}
 		if req.cancel != nil {
 			cancels = append(cancels, req.cancel)
@@ -1624,7 +1801,7 @@ func (e *Engine) AbortRequestsInGroup(groupID string) int {
 		cancel()
 	}
 
-	return len(cancels)
+	return waiterCount + len(cancels)
 }
 
 // CancelRequest cancels a single in-flight request by ID.
@@ -1648,6 +1825,19 @@ func (e *Engine) cancelRequest(reqID uint64, ownerUserID string) bool {
 	var cancelFn context.CancelFunc
 	if req, ok := e.active[reqID]; ok && req.cancel != nil && (ownerUserID == "" || req.userID == ownerUserID) {
 		cancelFn = req.cancel
+	} else if ownerUserID == "" {
+		// Admin cancel can also remove parked queued requests.
+		for gid, list := range e.waiters {
+			for _, w := range list {
+				if w.id == reqID {
+					e.removeWaiterLocked(gid, w)
+					w.ch <- admitResult{dec: requestAbortedDecision()}
+					e.mu.Unlock()
+
+					return true
+				}
+			}
+		}
 	}
 	e.mu.Unlock()
 
@@ -1728,8 +1918,19 @@ func (e *Engine) RecordNamedUpstreamHealth(
 	}
 }
 
+func (e *Engine) maintenanceDeniedDecisionLocked() Decision {
+	return Decision{
+		HTTPStatus:  http.StatusServiceUnavailable,
+		Reason:      "maintenance",
+		Message:     formatMaintenanceDenied(e.state.MaintenanceReason),
+		AvailableAt: -1,
+		NoRetry:     true,
+	}
+}
+
 // SetMaintenance toggles maintenance drain mode (persisted in state.yaml).
-// When enabled, no new inference requests are admitted while active requests finish cleanly.
+// When enabled, no new inference requests are admitted while active requests finish cleanly,
+// and parked queued requests are immediately rejected.
 func (e *Engine) SetMaintenance(enabled bool, reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1750,6 +1951,100 @@ func (e *Engine) SetMaintenance(enabled bool, reason string) error {
 
 		return err
 	}
+
+	if enabled {
+		dec := e.maintenanceDeniedDecisionLocked()
+		for gid, list := range e.waiters {
+			for _, w := range slices.Clone(list) {
+				if e.removeWaiterLocked(gid, w) {
+					w.ch <- admitResult{dec: dec}
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// SetGroupCapacity persists runtime concurrency and fair-queue overrides for groupID.
+// When the requested values match the configured defaults, the override entry is removed.
+// After persistence succeeds, parked waiters in the group are immediately dispatched.
+func (e *Engine) SetGroupCapacity(groupID string, maxConc, maxQueued int, queueTimeout time.Duration) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	gid := strings.ToLower(strings.TrimSpace(groupID))
+	cfgGroup, ok := e.groupMap[gid]
+	if !ok {
+		return fmt.Errorf("%w %q", ErrGroupNotFound, gid)
+	}
+
+	normTimeout := normalizeQueueTimeout(maxQueued, queueTimeout)
+	if err := validateGroupCapacity(maxConc, maxQueued, normTimeout); err != nil {
+		return err
+	}
+
+	if e.state.GroupCapacityOverrides == nil {
+		e.state.GroupCapacityOverrides = make(map[string]GroupCapacityOverride)
+	}
+
+	prevOv, hadPrev := e.state.GroupCapacityOverrides[gid]
+	cfgTimeout := normalizeQueueTimeout(cfgGroup.MaxQueuedRequests, cfgGroup.QueueTimeout)
+	if maxConc == cfgGroup.MaxConcurrentRequests &&
+		maxQueued == cfgGroup.MaxQueuedRequests &&
+		normTimeout == cfgTimeout {
+		delete(e.state.GroupCapacityOverrides, gid)
+	} else {
+		timeoutStr := ""
+		if maxQueued > 0 {
+			timeoutStr = normTimeout.String()
+		}
+		e.state.GroupCapacityOverrides[gid] = GroupCapacityOverride{
+			MaxConcurrentRequests: maxConc,
+			MaxQueuedRequests:     maxQueued,
+			QueueTimeout:          timeoutStr,
+		}
+	}
+
+	if err := e.saveStateLocked(); err != nil {
+		if hadPrev {
+			e.state.GroupCapacityOverrides[gid] = prevOv
+		} else {
+			delete(e.state.GroupCapacityOverrides, gid)
+		}
+
+		return err
+	}
+
+	e.dispatchLocked(gid, e.now())
+
+	return nil
+}
+
+// ResetGroupCapacity removes any runtime capacity override for groupID so configured limits apply again.
+// It is idempotent for known groups and returns ErrGroupNotFound for unknown groups.
+func (e *Engine) ResetGroupCapacity(groupID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	gid := strings.ToLower(strings.TrimSpace(groupID))
+	if _, ok := e.groupMap[gid]; !ok {
+		return fmt.Errorf("%w %q", ErrGroupNotFound, gid)
+	}
+
+	prevOv, hadPrev := e.state.GroupCapacityOverrides[gid]
+	if !hadPrev {
+		return nil
+	}
+
+	delete(e.state.GroupCapacityOverrides, gid)
+	if err := e.saveStateLocked(); err != nil {
+		e.state.GroupCapacityOverrides[gid] = prevOv
+
+		return err
+	}
+
+	e.dispatchLocked(gid, e.now())
 
 	return nil
 }
@@ -1828,6 +2123,8 @@ var (
 	ErrGroupRequired = errors.New("group is required when multiple groups are configured")
 	// ErrGroupNotFound is returned when a mutation targets an unknown group ID.
 	ErrGroupNotFound = errors.New("unknown group")
+	// ErrInvalidCapacity is returned when a group capacity or fair-queue override is invalid.
+	ErrInvalidCapacity = errors.New("invalid group capacity")
 	// ErrNoReservation is returned when an edit needs an active manual Reservation and there is none.
 	ErrNoReservation = errors.New("no active manual reservation")
 	// ErrIndefiniteReservation is returned when extending a Reservation that has no end.
@@ -3168,18 +3465,61 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 	})
 	snap.ActiveRequestList = reqList
 
+	var queued []QueuedRequestSnapshot
+	for gid, list := range e.waiters {
+		for _, w := range list {
+			queued = append(queued, QueuedRequestSnapshot{
+				ID:        w.id,
+				UserID:    w.userID,
+				UserName:  w.userName,
+				ClientID:  w.clientID,
+				Model:     w.model,
+				Group:     gid,
+				Upstream:  w.opts.Upstream,
+				QueuedAt:  w.queuedAt,
+				TimeoutAt: w.timeoutAt,
+			})
+		}
+	}
+	slices.SortFunc(queued, func(a, b QueuedRequestSnapshot) int {
+		if a.QueuedAt.Before(b.QueuedAt) {
+			return -1
+		}
+		if a.QueuedAt.After(b.QueuedAt) {
+			return 1
+		}
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+
+		return 0
+	})
+	snap.QueuedRequests = queued
+
 	return activeByUser
 }
 
 func (e *Engine) buildGroupSnapshotLocked(g config.NamedGroup, now time.Time) GroupSnapshot {
+	eff, ok := e.effectiveGroupLocked(g.ID)
+	if !ok {
+		eff = g
+	}
+	_, overridden := e.state.GroupCapacityOverrides[g.ID]
+
 	gs := GroupSnapshot{
-		ID:                    g.ID,
-		Name:                  g.Name,
-		AutoReserve:           g.AutoReserve,
-		MaxConcurrentRequests: g.MaxConcurrentRequests,
-		CountedActiveInFlight: e.countedActiveInGroupLocked(g.ID),
-		TotalActiveInFlight:   e.totalActiveInGroupLocked(g.ID),
-		QueuedRequests:        len(e.waiters[g.ID]),
+		ID:                    eff.ID,
+		Name:                  eff.Name,
+		AutoReserve:           eff.AutoReserve,
+		MaxConcurrentRequests: eff.MaxConcurrentRequests,
+		MaxQueuedRequests:     eff.MaxQueuedRequests,
+		QueueTimeout:          eff.QueueTimeout,
+		CapacityOverridden:    overridden,
+		CountedActiveInFlight: e.countedActiveInGroupLocked(eff.ID),
+		TotalActiveInFlight:   e.totalActiveInGroupLocked(eff.ID),
+		QueuedRequests:        len(e.waiters[eff.ID]),
 		ReservationState:      ReservationOpen,
 	}
 
@@ -3241,6 +3581,7 @@ func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 	snap.ReservationUntil = primary.ReservationUntil
 	snap.AutoReserveActive = primary.AutoReserveActive
 	snap.AutoReserveHolderCooldown = primary.AutoReserveHolderCooldown
+	snap.AutoReserveMaxUntil = primary.AutoReserveMaxUntil
 	snap.MaxConcurrentRequests = primary.MaxConcurrentRequests
 	snap.CountedActiveInFlight = primary.CountedActiveInFlight
 }
@@ -3597,12 +3938,12 @@ func applyStatusAccess(out *UserStatus, snap Snapshot, access AccessState, pause
 func (e *Engine) buildUserGroupStatusLocked(g config.NamedGroup, userID string, now time.Time) UserGroupStatus {
 	gs := e.buildGroupSnapshotLocked(g, now)
 	ugs := UserGroupStatus{
-		ID:   g.ID,
-		Name: g.Name,
+		ID:   gs.ID,
+		Name: gs.Name,
 	}
-	if g.MaxConcurrentRequests > 0 {
+	if gs.MaxConcurrentRequests > 0 {
 		act := gs.CountedActiveInFlight
-		ugs.MaxConcurrentRequests = g.MaxConcurrentRequests
+		ugs.MaxConcurrentRequests = gs.MaxConcurrentRequests
 		ugs.ActiveRequests = &act
 	}
 	if e.state.Maintenance {

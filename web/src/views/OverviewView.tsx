@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
 
-import { apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
+import { APIError, apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { OverviewPulse } from '../components/OverviewPulse'
 import { ReasonPill } from '../components/ReasonPill'
@@ -41,7 +41,12 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
       onNotify('info', `Canceled request #${id}`)
       await onRefresh()
     } catch (err: unknown) {
-      onNotify('err', err instanceof Error ? err.message : String(err))
+      if (err instanceof APIError && err.status === 404) {
+        onNotify('info', `Request #${id} already finished`)
+        await onRefresh()
+      } else {
+        onNotify('err', err instanceof Error ? err.message : String(err))
+      }
     } finally {
       setBusyId(null)
     }
@@ -72,6 +77,20 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
 
   const pausedUsers = status.users.filter((u) => Boolean(u.pause))
   const showHolds = pausedUsers.length > 0 || status.stale_models.length > 0
+  const queue = status.queue ?? []
+  const totalLive = status.requests.length + queue.length
+  const groups = status.groups ?? []
+  const isMultiGroup = groups.length > 1
+  const groupNames = Object.fromEntries(groups.map((g) => [g.id, g.name]))
+
+  const formatWaitBudget = (queuedAt: string, timeoutAt: string) => {
+    const startMs = Date.parse(queuedAt)
+    const endMs = Date.parse(timeoutAt)
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      return ''
+    }
+    return formatElapsedMs(endMs - startMs)
+  }
 
   return (
     <div>
@@ -112,24 +131,27 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
           <h2 class="panel-title">
             Live Requests
             <span class="tab-count num">{status.requests.length}</span>
+            {queue.length > 0 && (
+              <span class="tab-count warn num">{queue.length} queued</span>
+            )}
             <InfoTip
-              text="Inference requests currently running against the upstream. Cancel stops one request, and Abort active stops non-holder requests (or all requests during maintenance)."
+              text="Inference requests currently running or waiting in a fair queue. Cancel stops one request, and Abort requests stops non-holder requests (or all requests during maintenance)."
               label="About live requests"
             />
           </h2>
-          {status.requests.length > 0 && (
+          {totalLive > 0 && (
             <button
               type="button"
               class="btn sm danger"
               disabled={busyId === 'all'}
               onClick={() => void abortAll()}
             >
-              Abort active
+              Abort requests
             </button>
           )}
         </div>
-        {status.requests.length === 0 ? (
-          <div class="empty-state">No active inference requests.</div>
+        {totalLive === 0 ? (
+          <div class="empty-state">No active or queued inference requests.</div>
         ) : (
           <div class="table-wrap">
             <table class="data">
@@ -138,7 +160,7 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                   <th>User</th>
                   <th>Client</th>
                   <th>Model</th>
-                  <th>Progress</th>
+                  <th>Status</th>
                   <th class="right">Elapsed</th>
                   <th class="right">Action</th>
                 </tr>
@@ -152,7 +174,12 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                     <tr key={req.id}>
                       <td class="cell-main">{req.user_name}</td>
                       <td class="mono muted">{req.client}</td>
-                      <td class="mono nowrap">{req.model}</td>
+                      <td>
+                        <div class="mono nowrap">{req.model}</div>
+                        {isMultiGroup && req.group && (
+                          <div class="cell-sub">{groupNames[req.group] ?? req.group}</div>
+                        )}
+                      </td>
                       <td>
                         <span class="live-stage num">
                           <span
@@ -186,6 +213,41 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                           class="btn sm danger"
                           disabled={busyId === req.id}
                           onClick={() => void cancelRequest(req.id)}
+                        >
+                          Cancel
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
+                {queue.map((q) => {
+                  const budget = formatWaitBudget(q.queued_at, q.timeout_at)
+                  return (
+                    <tr key={q.id} class="queued-row">
+                      <td class="cell-main">{q.user_name}</td>
+                      <td class="mono muted">{q.client}</td>
+                      <td>
+                        <div class="mono nowrap">{q.model}</div>
+                        {isMultiGroup && q.group && (
+                          <div class="cell-sub">{groupNames[q.group] ?? q.group}</div>
+                        )}
+                      </td>
+                      <td>
+                        <span class="live-stage num">
+                          <span class="live-pulse-dot queued" aria-hidden="true" />
+                          <span class="muted">Queued</span>
+                        </span>
+                      </td>
+                      <td class="right mono num muted">
+                        Waiting {formatElapsedSince(q.queued_at, nowMs)}
+                        {budget ? ` / ${budget}` : ''}
+                      </td>
+                      <td class="right">
+                        <button
+                          type="button"
+                          class="btn sm danger"
+                          disabled={busyId === q.id}
+                          onClick={() => void cancelRequest(q.id)}
                         >
                           Cancel
                         </button>

@@ -3,6 +3,8 @@ package policy
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -149,7 +151,7 @@ func TestFairQueuePolicyRecheckCancelAndTimeout(t *testing.T) {
 	require.GreaterOrEqual(t, tDec.RetryAfterSeconds, 1)
 	require.Less(t, tDec.RetryAfterSeconds, 60)
 
-	// Maintenance enabled while queued produces maintenance denial on dequeue.
+	// Maintenance enabled while queued immediately drains parked waiters with maintenance denial.
 	maintDone := make(chan Decision, 1)
 	go func() {
 		dec, _ := eng.AdmitWait(t.Context(), "bob", "bob_cli", "m1", func() {}, AdmitOptions{})
@@ -159,10 +161,11 @@ func TestFairQueuePolicyRecheckCancelAndTimeout(t *testing.T) {
 		return eng.Snapshot().Groups[0].QueuedRequests == 1
 	}, time.Second, 2*time.Millisecond)
 	require.NoError(t, eng.SetMaintenance(true, "updating"))
-	l1.Release()
 	mDec := <-maintDone
 	require.False(t, mDec.Allowed)
 	require.Equal(t, "maintenance", mDec.Reason)
+	require.True(t, mDec.NoRetry)
+	l1.Release()
 }
 
 func TestFairQueueRAMGuard(t *testing.T) {
@@ -230,9 +233,242 @@ func TestAdaptiveRetryAfterEWMA(t *testing.T) {
 	l.Release()
 }
 
+func TestGroupCapacityOverridesAndDrain(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	statePath := filepath.Join(t.TempDir(), "state.yaml")
+
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Upstream.MaxConcurrentRequests = 1
+	cfg.Upstream.MaxQueuedRequests = 4
+	cfg.Upstream.QueueTimeout = 5 * time.Second
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleMember},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+		"carol": {Name: "Carol", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "k-a"},
+		"bob_cli":   {User: "bob", Key: "k-b"},
+		"carol_cli": {User: "carol", Key: "k-c"},
+	}
+
+	eng, err := New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	// Invalid overrides are rejected.
+	require.ErrorIs(t, eng.SetGroupCapacity("default", -1, 0, 0), ErrInvalidCapacity)
+	require.ErrorIs(t, eng.SetGroupCapacity("default", 0, 2, 10*time.Second), ErrInvalidCapacity)
+	require.ErrorIs(t, eng.SetGroupCapacity("unknown", 2, 0, 0), ErrGroupNotFound)
+
+	// Park two waiters behind Alice's active request.
+	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
+	require.NotNil(t, l1)
+
+	type admitted struct {
+		dec   Decision
+		lease *Lease
+	}
+	bobCh := make(chan admitted, 1)
+	carolCh := make(chan admitted, 1)
+	go func() {
+		dec, l := eng.AdmitWait(t.Context(), "bob", "bob_cli", "m1", func() {}, AdmitOptions{})
+		bobCh <- admitted{dec: dec, lease: l}
+	}()
+	go func() {
+		dec, l := eng.AdmitWait(t.Context(), "carol", "carol_cli", "m1", func() {}, AdmitOptions{})
+		carolCh <- admitted{dec: dec, lease: l}
+	}()
+	require.Eventually(t, func() bool {
+		return len(eng.Snapshot().QueuedRequests) == 2
+	}, time.Second, 2*time.Millisecond)
+
+	// Capture Bob's queued ID before promotion.
+	var bobQueuedID uint64
+	for _, q := range eng.Snapshot().QueuedRequests {
+		if q.UserID == "bob" {
+			bobQueuedID = q.ID
+		}
+	}
+	require.NotZero(t, bobQueuedID)
+
+	// Raising cap to 0 (unlimited) immediately drains all parked waiters and keeps their IDs.
+	require.NoError(t, eng.SetGroupCapacity("default", 0, 0, 0))
+	bRes := <-bobCh
+	cRes := <-carolCh
+	require.True(t, bRes.dec.Allowed)
+	require.True(t, cRes.dec.Allowed)
+
+	snap := eng.Snapshot()
+	require.True(t, snap.Groups[0].CapacityOverridden)
+	require.Equal(t, 0, snap.Groups[0].MaxConcurrentRequests)
+	require.Equal(t, 0, snap.Groups[0].MaxQueuedRequests)
+	foundSameID := false
+	for _, req := range snap.ActiveRequestList {
+		if req.ID == bobQueuedID && req.UserID == "bob" {
+			foundSameID = true
+		}
+	}
+	require.True(t, foundSameID, "waiter ID must stay stable across promotion")
+
+	// Lowering cap while requests are active lets them keep running.
+	require.NoError(t, eng.SetGroupCapacity("default", 1, 2, 15*time.Second))
+	require.Equal(t, 3, eng.Snapshot().CountedActiveInFlight)
+
+	l1.Release()
+	bRes.lease.Release()
+	cRes.lease.Release()
+
+	// Matching configured defaults removes the override automatically.
+	require.NoError(t, eng.SetGroupCapacity("default", 1, 4, 5*time.Second))
+	require.False(t, eng.Snapshot().Groups[0].CapacityOverridden)
+
+	// Reset is idempotent for known groups and 404 for unknown groups.
+	require.NoError(t, eng.ResetGroupCapacity("default"))
+	require.ErrorIs(t, eng.ResetGroupCapacity("missing"), ErrGroupNotFound)
+}
+
+func TestCancelAndAbortQueuedWaiters(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	eng := newQueueTestEngine(t, 1, 4, 5*time.Second, func() time.Time { return now })
+
+	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
+	require.NotNil(t, l1)
+
+	bobDone := make(chan Decision, 1)
+	go func() {
+		dec, _ := eng.AdmitWait(t.Context(), "bob", "bob_cli", "m1", func() {}, AdmitOptions{})
+		bobDone <- dec
+	}()
+	require.Eventually(t, func() bool {
+		return len(eng.Snapshot().QueuedRequests) == 1
+	}, time.Second, 2*time.Millisecond)
+
+	waiterID := eng.Snapshot().QueuedRequests[0].ID
+	// Portal member cancel remains active-only.
+	require.False(t, eng.CancelUserRequest("bob", waiterID))
+	// Admin cancel removes the parked waiter with 503 request_aborted.
+	require.True(t, eng.CancelRequest(waiterID))
+	bDec := <-bobDone
+	require.False(t, bDec.Allowed)
+	require.Equal(t, http.StatusServiceUnavailable, bDec.HTTPStatus)
+	require.Equal(t, "request_aborted", bDec.Reason)
+	require.True(t, bDec.NoRetry)
+
+	bobDone2 := make(chan Decision, 1)
+	go func() {
+		dec, _ := eng.AdmitWait(t.Context(), "bob", "bob_cli", "m1", func() {}, AdmitOptions{})
+		bobDone2 <- dec
+	}()
+	require.Eventually(t, func() bool {
+		return len(eng.Snapshot().QueuedRequests) == 1
+	}, time.Second, 2*time.Millisecond)
+
+	aborted := eng.AbortRequestsInGroup("default")
+	require.Equal(t, 2, aborted)
+	bDec2 := <-bobDone2
+	require.Equal(t, "request_aborted", bDec2.Reason)
+	l1.Release()
+}
+
+func TestReloadDropsInvalidCapacityOverrides(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.yaml")
+	raw := `group_capacity_overrides:
+  default:
+    max_concurrent_requests: 0
+    max_queued_requests: 3
+  ghost:
+    max_concurrent_requests: 2
+    max_queued_requests: 0
+`
+	require.NoError(t, os.WriteFile(statePath, []byte(raw), 0o600))
+
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Upstream.MaxConcurrentRequests = 2
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleMember}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "k-a"}}
+
+	eng, err := New(cfg, statePath, time.Now)
+	require.NoError(t, err)
+	snap := eng.Snapshot()
+	require.Equal(t, 2, snap.Groups[0].MaxConcurrentRequests)
+	require.False(t, snap.Groups[0].CapacityOverridden)
+	require.Len(t, eng.StartupWarnings(), 2)
+}
+
+func TestGroupCapacityPersistFailureRollsBack(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	eng := newQueueTestEngine(t, 1, 4, 5*time.Second, func() time.Time { return now })
+	// Point stateFile at an existing directory so atomic write/rename fails.
+	eng.stateFile = dir
+
+	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
+	require.NotNil(t, l1)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = eng.AdmitWait(t.Context(), "bob", "bob_cli", "m1", func() {}, AdmitOptions{})
+	}()
+	require.Eventually(t, func() bool {
+		return len(eng.Snapshot().QueuedRequests) == 1
+	}, time.Second, 2*time.Millisecond)
+
+	require.Error(t, eng.SetGroupCapacity("default", 0, 0, 0))
+	snap := eng.Snapshot()
+	require.False(t, snap.Groups[0].CapacityOverridden)
+	require.Equal(t, 1, snap.Groups[0].MaxConcurrentRequests)
+	require.Len(t, snap.QueuedRequests, 1)
+
+	l1.Release()
+	<-done
+}
+
+func assertQueueFuzzInvariants(t *testing.T, eng *Engine) {
+	t.Helper()
+	snap := eng.Snapshot()
+	seen := make(map[uint64]bool, len(snap.ActiveRequestList)+len(snap.QueuedRequests))
+	for _, r := range snap.ActiveRequestList {
+		require.False(t, seen[r.ID])
+		seen[r.ID] = true
+	}
+	for _, q := range snap.QueuedRequests {
+		require.False(t, seen[q.ID])
+		seen[q.ID] = true
+	}
+	eng.mu.Lock()
+	require.GreaterOrEqual(t, eng.queuedBodyBytes, int64(0))
+	eng.mu.Unlock()
+}
+
+func runQueueFuzzCapacityOp(eng *Engine, op byte) {
+	switch op % 3 {
+	case 0:
+		_ = eng.SetGroupCapacity("default", 0, 0, 0)
+	case 1:
+		_ = eng.SetGroupCapacity("default", 1, 2, 20*time.Millisecond)
+	default:
+		_ = eng.ResetGroupCapacity("default")
+	}
+}
+
+func runQueueFuzzCancelOp(eng *Engine) {
+	snap := eng.Snapshot()
+	if len(snap.QueuedRequests) > 0 {
+		_ = eng.CancelRequest(snap.QueuedRequests[0].ID)
+
+		return
+	}
+	_ = eng.AbortRequestsInGroup("default")
+}
+
 func FuzzFairQueueTransitions(f *testing.F) {
 	f.Add([]byte{1, 2, 3, 4, 5, 6, 7, 8})
-	f.Add([]byte{0, 0, 1, 1, 2, 3, 2, 4, 5, 5})
+	f.Add([]byte{0, 0, 1, 1, 2, 3, 2, 4, 5, 5, 6, 7})
 
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
@@ -252,7 +488,7 @@ func FuzzFairQueueTransitions(f *testing.F) {
 
 		for _, op := range ops {
 			u := users[int(op)%len(users)]
-			switch op % 5 {
+			switch op % 8 {
 			case 0, 1:
 				ctx, cancel := context.WithCancel(t.Context())
 				mu.Lock()
@@ -289,11 +525,13 @@ func FuzzFairQueueTransitions(f *testing.F) {
 					mu.Unlock()
 				}
 			case 4:
-				eng.mu.Lock()
-				require.LessOrEqual(t, eng.countedActiveInGroupLocked("default"), 2)
-				require.GreaterOrEqual(t, eng.queuedBodyBytes, int64(0))
-				require.LessOrEqual(t, len(eng.waiters["default"]), 4)
-				eng.mu.Unlock()
+				assertQueueFuzzInvariants(t, eng)
+			case 5:
+				runQueueFuzzCapacityOp(eng, op)
+			case 6:
+				runQueueFuzzCancelOp(eng)
+			case 7:
+				_ = eng.SetMaintenance(op&16 != 0, "fuzz")
 			}
 		}
 

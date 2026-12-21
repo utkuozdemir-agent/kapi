@@ -55,7 +55,7 @@ func formatReservationSummary(res *api.Reservation) string {
 }
 
 func writeStatusReservations(w io.Writer, st *api.Status) {
-	if st.Groups != nil && len(*st.Groups) > 0 {
+	if st.Groups != nil && len(*st.Groups) > 1 {
 		_, _ = fmt.Fprintln(w, "Groups:")
 		for _, g := range *st.Groups {
 			slots := fmt.Sprintf("%d active", g.Concurrency.InFlight)
@@ -66,6 +66,9 @@ func writeStatusReservations(w io.Writer, st *api.Status) {
 					g.Concurrency.Counted,
 					g.Concurrency.Max,
 				)
+			}
+			if g.QueuedRequests != nil && *g.QueuedRequests > 0 {
+				slots = fmt.Sprintf("%s, %d queued", slots, *g.QueuedRequests)
 			}
 			_, _ = fmt.Fprintf(w, "  - %s (%s): %s, %s\n", g.Name, g.Id, formatReservationSummary(g.Reservation), slots)
 		}
@@ -82,6 +85,9 @@ func writeStatusReservations(w io.Writer, st *api.Status) {
 	_, _ = fmt.Fprintf(w, "In-flight:   %d", st.Concurrency.InFlight)
 	if st.Concurrency.Max > 0 {
 		_, _ = fmt.Fprintf(w, " (counted %d / %d)", st.Concurrency.Counted, st.Concurrency.Max)
+	}
+	if st.Queue != nil && len(*st.Queue) > 0 {
+		_, _ = fmt.Fprintf(w, ", %d queued", len(*st.Queue))
 	}
 	_, _ = fmt.Fprintln(w)
 }

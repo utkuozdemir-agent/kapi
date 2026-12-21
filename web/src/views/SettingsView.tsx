@@ -65,10 +65,17 @@ export function SettingsView({ status }: SettingsViewProps) {
   const groups = cfg.groups ?? []
   const isMultiGroup = groups.length > 1
   const groupNames = Object.fromEntries(groups.map((g) => [g.id, g.name]))
+  const statusGroupsById = Object.fromEntries((status.groups ?? []).map((g) => [g.id, g]))
   const upstreamNames = Object.fromEntries(
     upstreams.filter((u) => u.id).map((u) => [u.id!, u.name || u.id!]),
   )
-  const defaultGroupCap = groups[0]?.max_concurrent_requests ?? upstreams[0].max_concurrent_requests
+  const defaultGroup = groups[0]
+  const defaultGroupCap = defaultGroup?.max_concurrent_requests ?? upstreams[0].max_concurrent_requests
+  const defaultGroupOverridden = defaultGroup ? Boolean(statusGroupsById[defaultGroup.id]?.capacity_overridden) : false
+  const formatQueueSummary = (maxQueued?: number, timeout?: string) =>
+    maxQueued && maxQueued > 0
+      ? `Up to ${maxQueued} waiting, ${timeout || '30s'} max`
+      : 'off'
   const single = upstreams[0]
 
   const instancePanel = (
@@ -184,7 +191,16 @@ export function SettingsView({ status }: SettingsViewProps) {
           {isMultiUpstream && !isMultiGroup && (
             <>
               <dt>Max concurrency</dt>
-              <dd class="mono num">{defaultGroupCap > 0 ? defaultGroupCap : 'unlimited'}</dd>
+              <dd class="mono num">
+                {defaultGroupCap > 0 ? defaultGroupCap : 'unlimited'}
+                {defaultGroupOverridden && (
+                  <span class="pill info" style={{ marginLeft: '6px' }}>custom limits active</span>
+                )}
+              </dd>
+              <dt>Fair queue</dt>
+              <dd class="mono">
+                {formatQueueSummary(defaultGroup?.max_queued_requests, defaultGroup?.queue_timeout)}
+              </dd>
             </>
           )}
           <dt>Max user API keys</dt>
@@ -256,7 +272,16 @@ export function SettingsView({ status }: SettingsViewProps) {
                   <dt>Max body</dt>
                   <dd class="mono num">{formatBytes(single.max_body_bytes)}</dd>
                   <dt>Max concurrency</dt>
-                  <dd class="mono num">{defaultGroupCap > 0 ? defaultGroupCap : 'unlimited'}</dd>
+                  <dd class="mono num">
+                    {defaultGroupCap > 0 ? defaultGroupCap : 'unlimited'}
+                    {defaultGroupOverridden && (
+                      <span class="pill info" style={{ marginLeft: '6px' }}>custom limits active</span>
+                    )}
+                  </dd>
+                  <dt>Fair queue</dt>
+                  <dd class="mono">
+                    {formatQueueSummary(defaultGroup?.max_queued_requests, defaultGroup?.queue_timeout)}
+                  </dd>
                   <dt>Header timeout</dt>
                   <dd class="mono">{single.header_timeout}</dd>
                   <dt>Stream write</dt>
@@ -305,6 +330,7 @@ export function SettingsView({ status }: SettingsViewProps) {
                       <th>Group</th>
                       <th>Auto-Reserve</th>
                       <th>Max Concurrency</th>
+                      <th>Fair Queue</th>
                       <th>Upstreams</th>
                     </tr>
                   </thead>
@@ -325,6 +351,14 @@ export function SettingsView({ status }: SettingsViewProps) {
                         <td>
                           <span class={g.max_concurrent_requests > 0 ? 'mono num' : 'muted'}>
                             {g.max_concurrent_requests > 0 ? g.max_concurrent_requests : 'unlimited'}
+                          </span>
+                          {statusGroupsById[g.id]?.capacity_overridden && (
+                            <span class="pill info" style={{ marginLeft: '6px' }}>custom</span>
+                          )}
+                        </td>
+                        <td>
+                          <span class={(g.max_queued_requests ?? 0) > 0 ? 'mono num' : 'muted'}>
+                            {formatQueueSummary(g.max_queued_requests, g.queue_timeout)}
                           </span>
                         </td>
                         <td>

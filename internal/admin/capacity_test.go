@@ -1,0 +1,209 @@
+package admin_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/utkuozdemir/kapi/internal/activity"
+	"github.com/utkuozdemir/kapi/internal/admin"
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/policy"
+)
+
+func newCapacityTestServer(t *testing.T) (*httptest.Server, *admin.Server, *policy.Engine) {
+	t.Helper()
+
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:8000"
+	cfg.Upstream.MaxConcurrentRequests = 1
+	cfg.Upstream.MaxQueuedRequests = 2
+	cfg.Upstream.QueueTimeout = 10 * time.Second
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleMember},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "k-a"},
+		"bob_cli":   {User: "bob", Key: "k-b"},
+	}
+
+	statePath := filepath.Join(t.TempDir(), "state.yaml")
+	eng, err := policy.New(cfg, statePath, time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	store, err := activity.Open(activity.Options{Path: ":memory:", Capacity: 50})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	srv, err := admin.New(eng, nil, nil, store, nil)
+	require.NoError(t, err)
+	srv.SetMeta(admin.Meta{Version: "test", Config: &cfg})
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	return ts, srv, eng
+}
+
+func getStatusMap(t *testing.T, url string) map[string]any {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var st map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&st))
+
+	return st
+}
+
+func TestGroupCapacityAPIAndStatusQueue(t *testing.T) {
+	ts, srv, eng := newCapacityTestServer(t)
+
+	// Single-group status always includes groups.
+	st := getStatusMap(t, ts.URL+"/api/v1/status")
+	groups, ok := st["groups"].([]any)
+	require.True(t, ok)
+	require.Len(t, groups, 1)
+
+	// Update group capacity.
+	doJSON := func(method, path, body string) int {
+		t.Helper()
+		req, reqErr := http.NewRequestWithContext(
+			context.Background(),
+			method,
+			ts.URL+path,
+			bytes.NewBufferString(body),
+		)
+		require.NoError(t, reqErr)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		r, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		_ = r.Body.Close()
+
+		return r.StatusCode
+	}
+
+	require.Equal(t, http.StatusNoContent, doJSON(
+		http.MethodPut,
+		"/api/v1/groups/default/capacity",
+		`{"max_concurrent_requests":2,"max_queued_requests":5,"queue_timeout":"45s"}`,
+	))
+	require.Equal(t, http.StatusBadRequest, doJSON(
+		http.MethodPut,
+		"/api/v1/groups/default/capacity",
+		`{"max_concurrent_requests":0,"max_queued_requests":2}`,
+	))
+	require.Equal(t, http.StatusNotFound, doJSON(
+		http.MethodPut,
+		"/api/v1/groups/missing/capacity",
+		`{"max_concurrent_requests":2,"max_queued_requests":0}`,
+	))
+
+	// Park one waiter and confirm admin status exposes queue rows.
+	require.Equal(t, http.StatusNoContent, doJSON(
+		http.MethodPut,
+		"/api/v1/groups/default/capacity",
+		`{"max_concurrent_requests":1,"max_queued_requests":2,"queue_timeout":"30s"}`,
+	))
+	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, policy.AdmitOptions{})
+	require.NotNil(t, l1)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = eng.AdmitWait(t.Context(), "bob", "bob_cli", "m1", func() {}, policy.AdmitOptions{})
+	}()
+	require.Eventually(t, func() bool {
+		return len(eng.Snapshot().QueuedRequests) == 1
+	}, time.Second, 2*time.Millisecond)
+
+	st = getStatusMap(t, ts.URL+"/api/v1/status")
+	qRows, ok := st["queue"].([]any)
+	require.True(t, ok)
+	require.Len(t, qRows, 1)
+
+	// Member portal status exposes aggregate queued_requests and max, never admin queue rows.
+	portalReq := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/me/status", nil)
+	portalRec := httptest.NewRecorder()
+	srv.ServePortal(
+		portalRec,
+		portalReq,
+		admin.PortalCaller{UserID: "alice", UserName: "Alice", Role: config.RoleMember},
+	)
+	require.Equal(t, http.StatusOK, portalRec.Code)
+	var portalSt map[string]any
+	require.NoError(t, json.Unmarshal(portalRec.Body.Bytes(), &portalSt))
+	require.NotContains(t, portalSt, "queue")
+	portalConc := portalSt["concurrency"].(map[string]any)
+	require.InDelta(t, 1.0, portalConc["max"], 0.001)
+	if portalGroups, hasGroups := portalSt["groups"].([]any); hasGroups && len(portalGroups) > 0 {
+		pg := portalGroups[0].(map[string]any)
+		require.InDelta(t, 1.0, pg["queued_requests"], 0.001)
+	}
+
+	// Admin cancel on queued waiter works via DELETE /api/v1/requests/{id}.
+	qRow := qRows[0].(map[string]any)
+	qid := int64(qRow["id"].(float64))
+	require.Equal(
+		t,
+		http.StatusNoContent,
+		doJSON(http.MethodDelete, "/api/v1/requests/"+strconv.FormatInt(qid, 10), ""),
+	)
+	<-done
+	l1.Release()
+
+	// Reset is idempotent.
+	require.Equal(t, http.StatusNoContent, doJSON(http.MethodDelete, "/api/v1/groups/default/capacity", ""))
+	require.Equal(t, http.StatusNoContent, doJSON(http.MethodDelete, "/api/v1/groups/default/capacity", ""))
+	require.Equal(t, http.StatusNotFound, doJSON(http.MethodDelete, "/api/v1/groups/missing/capacity", ""))
+}
+
+func FuzzGroupCapacityAPI(f *testing.F) {
+	f.Add([]byte(`{"max_concurrent_requests":2,"max_queued_requests":4,"queue_timeout":"30s"}`))
+	f.Add([]byte(`{"max_concurrent_requests":0,"max_queued_requests":0}`))
+	f.Add([]byte(`{"max_concurrent_requests":-1,"max_queued_requests":1}`))
+	f.Add([]byte(`{`))
+
+	f.Fuzz(func(t *testing.T, payload []byte) {
+		cfg := config.Default()
+		cfg.Upstream.URL = "http://127.0.0.1:8000"
+		cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleMember}}
+		cfg.Clients = map[string]config.ClientConfig{"alice_cli": {User: "alice", Key: "k-a"}}
+		eng, err := policy.New(cfg, "", time.Now)
+		require.NoError(t, err)
+		store, err := activity.Open(activity.Options{Path: ":memory:", Capacity: 10})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		srv, err := admin.New(eng, nil, nil, store, nil)
+		require.NoError(t, err)
+
+		req := httptest.NewRequestWithContext(
+			context.Background(),
+			http.MethodPut,
+			"/api/v1/groups/default/capacity",
+			bytes.NewReader(payload),
+		)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		require.Contains(t, []int{http.StatusNoContent, http.StatusBadRequest, http.StatusUnsupportedMediaType}, w.Code)
+	})
+}

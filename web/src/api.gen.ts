@@ -429,11 +429,37 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Cancel in-flight requests.
-         * @description During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
-         *     if any, keep running.
+         * Cancel in-flight and queued requests.
+         * @description During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+         *     holder, if any, keep running or waiting.
          */
         delete: operations["abortRequests"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/groups/{group}/capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set runtime concurrency and fair-queue limits for a contention group.
+         * @description Overrides the configured concurrency limit and fair-queue settings for the named group and
+         *     persists the override in state.yaml. When the submitted values match the configured defaults,
+         *     any existing override is removed.
+         */
+        put: operations["setGroupCapacity"];
+        post?: never;
+        /**
+         * Reset a contention group back to its configured capacity and fair-queue limits.
+         * @description Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
+         */
+        delete: operations["resetGroupCapacity"];
         options?: never;
         head?: never;
         patch?: never;
@@ -449,7 +475,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Cancel one in-flight request. */
+        /** Cancel one in-flight or queued request. */
         delete: operations["cancelRequest"];
         options?: never;
         head?: never;
@@ -542,6 +568,28 @@ export interface components {
         RefreshModelsResponse: {
             models: string[];
         };
+        GroupCapacityRequest: {
+            /** @description Maximum parallel counted inference requests for the group. Use 0 for unlimited. */
+            max_concurrent_requests: number;
+            /** @description Maximum requests waiting in the group fair queue. Requires max_concurrent_requests > 0 when > 0. */
+            max_queued_requests: number;
+            /** @description Maximum wait time in the queue. Defaults to 30s when max_queued_requests > 0 and omitted. */
+            queue_timeout?: components["schemas"]["Duration"];
+        };
+        QueuedRequest: {
+            /** Format: int64 */
+            id: number;
+            user: components["schemas"]["ID"];
+            user_name: string;
+            client: string;
+            model: string;
+            group: components["schemas"]["ID"];
+            upstream?: string;
+            /** Format: date-time */
+            queued_at: string;
+            /** Format: date-time */
+            timeout_at: string;
+        };
         AbortRequestsResponse: {
             aborted: number;
         };
@@ -557,7 +605,7 @@ export interface components {
             upstream: components["schemas"]["Upstream"];
             /** @description Per-upstream health entries when one or more upstreams are configured. */
             upstreams?: components["schemas"]["Upstream"][];
-            /** @description Per-group contention and reservation status when multiple groups are configured. */
+            /** @description Per-group contention, capacity, and reservation status for all configured groups. */
             groups?: components["schemas"]["GroupStatus"][];
             concurrency: components["schemas"]["Concurrency"];
             /** @description The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone. */
@@ -569,6 +617,8 @@ export interface components {
             /** @description Models in the stored state that the upstream no longer returns. */
             stale_models: string[];
             requests: components["schemas"]["ActiveRequest"][];
+            /** @description Requests currently waiting in group fair queues (admin only). */
+            queue?: components["schemas"]["QueuedRequest"][];
         };
         StatusUI: {
             dashboard_url?: string;
@@ -599,6 +649,12 @@ export interface components {
             name: string;
             auto_reserve: boolean;
             concurrency: components["schemas"]["Concurrency"];
+            /** @description Effective maximum queued requests for this group (0 when fair queueing is disabled). */
+            max_queued_requests?: number;
+            /** @description Effective maximum wait time for requests parked in this group's fair queue. */
+            queue_timeout?: components["schemas"]["Duration"];
+            /** @description True when runtime capacity or fair-queue overrides from state.yaml are active for this group. */
+            capacity_overridden?: boolean;
             /** @description Number of inference requests currently waiting in this group's fair queue. */
             queued_requests?: number;
             reservation?: components["schemas"]["Reservation"] | null;
@@ -623,7 +679,7 @@ export interface components {
             in_flight: number;
             /** @description In-flight requests that count against `max` (embeddings do not). */
             counted: number;
-            /** @description The configured upstream concurrency limit, 0 when unlimited. */
+            /** @description The effective concurrency limit, 0 when unlimited. */
             max: number;
             /** @description Number of in-flight requests currently streaming output tokens. */
             streaming?: number;
@@ -1299,6 +1355,8 @@ export interface components {
             name: string;
             auto_reserve: boolean;
             max_concurrent_requests: number;
+            max_queued_requests?: number;
+            queue_timeout?: components["schemas"]["Duration"];
             upstreams: string[];
         };
         ConfigUpstream: {
@@ -2089,6 +2147,54 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AbortRequestsResponse"];
                 };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setGroupCapacity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupCapacityRequest"];
+            };
+        };
+        responses: {
+            /** @description The capacity limits are updated. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    resetGroupCapacity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The group uses its configured limits. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];

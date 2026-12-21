@@ -8,13 +8,18 @@ interface PopoverProps {
   open: boolean
   onClose: () => void
   align?: 'left' | 'right'
+  ariaLabel?: string
   trigger: ComponentChildren
   children: ComponentChildren
 }
 
-export function Popover({ open, onClose, align = 'right', trigger, children }: PopoverProps) {
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, children }: PopoverProps) {
   const anchorRef = useRef<HTMLDivElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
+  const prevFocusRef = useRef<HTMLElement | null>(null)
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
 
   const updatePosition = useCallback(() => {
@@ -48,6 +53,8 @@ export function Popover({ open, onClose, align = 'right', trigger, children }: P
       return
     }
 
+    prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+
     let rafId = 0
     const scheduleReposition = () => {
       if (rafId) {
@@ -57,6 +64,25 @@ export function Popover({ open, onClose, align = 'right', trigger, children }: P
         rafId = 0
         updatePosition()
       })
+    }
+
+    const focusRaf = window.requestAnimationFrame(() => {
+      const popupEl = popupRef.current
+      if (!popupEl) {
+        return
+      }
+      const firstFocusable = popupEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
+      if (firstFocusable) {
+        firstFocusable.focus({ preventScroll: true })
+      } else {
+        popupEl.focus({ preventScroll: true })
+      }
+    })
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined' && popupRef.current) {
+      ro = new ResizeObserver(scheduleReposition)
+      ro.observe(popupRef.current)
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -81,10 +107,17 @@ export function Popover({ open, onClose, align = 'right', trigger, children }: P
       if (rafId) {
         window.cancelAnimationFrame(rafId)
       }
+      window.cancelAnimationFrame(focusRaf)
+      ro?.disconnect()
       window.removeEventListener('resize', scheduleReposition)
       window.removeEventListener('scroll', scheduleReposition, true)
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('mousedown', onPointerDown)
+      const prev = prevFocusRef.current
+      prevFocusRef.current = null
+      if (prev && prev.isConnected) {
+        prev.focus({ preventScroll: true })
+      }
     }
   }, [open, onClose, updatePosition])
 
@@ -97,6 +130,8 @@ export function Popover({ open, onClose, align = 'right', trigger, children }: P
             ref={popupRef}
             class="popover"
             role="dialog"
+            aria-label={ariaLabel}
+            tabIndex={-1}
             style={{
               left: coords ? `${coords.left}px` : '-9999px',
               top: coords ? `${coords.top}px` : '-9999px',

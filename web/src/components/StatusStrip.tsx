@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks'
 
 import { apiRequest, type Status } from '../api'
 import { formatClockWithRemaining, formatTokens } from '../format'
+import { CapacityPopover } from './CapacityPopover'
 import { InfoTip } from './InfoTip'
 import { Popover } from './Popover'
 
@@ -32,6 +33,8 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
   const [busy, setBusy] = useState(false)
 
   const groups = status.groups ?? []
+  const queue = status.queue ?? []
+  const totalQueued = queue.length || groups.reduce((acc, g) => acc + (g.queued_requests ?? 0), 0)
   const isMultiGroup = groups.length > 1
   const res = status.reservation
   const maint = status.maintenance
@@ -69,13 +72,16 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
     stateClass = 'state-auto'
     badgeTone = 'info'
     badgeText = `AUTO-RESERVED · ${res.user_name}`
+    const maxHint = res.in_use && res.max_until ? ` Latest by ${formatClockWithRemaining(res.max_until, nowMs)}.` : ''
     detail = res.in_use
-      ? `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.`
+      ? `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.${maxHint}`
       : `Until ${formatClockWithRemaining(res.until, nowMs)}.`
   }
 
   const slotLabel = isMultiGroup
-    ? `${status.concurrency.in_flight} active`
+    ? totalQueued > 0
+      ? `${status.concurrency.in_flight} active · ${totalQueued} queued`
+      : `${status.concurrency.in_flight} active`
     : status.concurrency.max > 0
       ? `${status.concurrency.counted}/${status.concurrency.max} slots`
       : `${status.concurrency.in_flight} active`
@@ -186,8 +192,10 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
 
   const nonHolderActive =
     res && !maint.enabled
-      ? status.requests.filter((r) => r.user !== res.user).length
-      : status.requests.length
+      ? status.requests.filter((r) => r.user !== res.user).length +
+        queue.filter((q) => q.user !== res.user).length
+      : status.requests.length + queue.length
+  const totalLive = status.requests.length + queue.length
 
   const slotTip =
     status.concurrency.max > 0
@@ -213,19 +221,9 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.6rem', padding: '0.75rem' }}>
           {groups.map((g) => {
             const gRes = g.reservation
-            const gSlots =
-              g.concurrency.max > 0
-                ? `${g.concurrency.counted}/${g.concurrency.max} slots`
-                : `${g.concurrency.in_flight} active`
             let gTone = 'ok'
             let gBadge = 'OPEN'
-            if (isMultiGroup && !maint.enabled) {
-    const openGroups = groups.filter((g) => !g.reservation).length
-    stateClass = openGroups > 0 ? 'state-open' : 'state-manual'
-    badgeTone = openGroups > 0 ? 'ok' : 'purple'
-    badgeText = `${openGroups}/${groups.length} GROUPS OPEN`
-    detail = `${status.concurrency.in_flight} active across ${groups.length} groups.`
-  } else if (maint.enabled) {
+            if (maint.enabled) {
               gTone = 'fail'
               gBadge = 'MAINTENANCE'
             } else if (gRes?.kind === 'manual') {
@@ -235,6 +233,9 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
               gTone = 'info'
               gBadge = `AUTO · ${gRes.user_name}`
             }
+            const hasAbortable =
+              status.requests.some((r) => r.group === g.id && (!gRes || r.user !== gRes.user)) ||
+              queue.some((q) => q.group === g.id && (!gRes || q.user !== gRes.user))
             return (
               <div
                 key={g.id}
@@ -251,10 +252,20 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
                   <strong style={{ fontSize: '0.9rem' }}>{g.name}</strong>
                   <span class={`badge ${gTone}`}>{gBadge}</span>
                 </div>
-                <div class="muted num" style={{ fontSize: '0.78rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  <span>{gSlots}</span>
+                <div class="muted num" style={{ fontSize: '0.78rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <CapacityPopover
+                    group={g}
+                    isMultiGroup={true}
+                    align="left"
+                    onRefresh={onRefresh}
+                    onNotify={onNotify}
+                  />
                   {!g.auto_reserve && <span>auto-reserve off</span>}
-                  {gRes?.kind === 'auto' && gRes.in_use && <span>in use</span>}
+                  {gRes?.kind === 'auto' && gRes.in_use && (
+                    <span>
+                      in use{gRes.max_until ? `, latest by ${formatClockWithRemaining(gRes.max_until, nowMs)}` : ''}
+                    </span>
+                  )}
                   {gRes?.until && <span>until {formatClockWithRemaining(gRes.until, nowMs)}</span>}
                 </div>
                 {gRes?.reason && <div class="muted" style={{ fontSize: '0.78rem' }}>Note: {gRes.reason}</div>}
@@ -306,7 +317,7 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
                         Reserve
                       </button>
                     )}
-                    {status.requests.some((r) => r.group === g.id && (!gRes || r.user !== gRes.user)) && (
+                    {hasAbortable && (
                       <button
                         type="button"
                         class="btn sm danger"
@@ -344,18 +355,29 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
               : `${status.concurrency.streaming} streaming`}
           </span>
         )}
-        <span
-          class={`slots-pill num${status.concurrency.in_flight > 0 ? ' active' : ''}`}
-          title={`${status.concurrency.in_flight} total in-flight requests`}
-        >
-          {status.concurrency.in_flight > 0 && <span class="live-pulse-dot" aria-hidden="true" />}
-          {slotLabel}
-        </span>
-        <InfoTip text={slotTip} label="About concurrency slots" />
+        {!isMultiGroup && groups[0] ? (
+          <CapacityPopover
+            group={groups[0]}
+            isMultiGroup={false}
+            onRefresh={onRefresh}
+            onNotify={onNotify}
+          />
+        ) : (
+          <>
+            <span
+              class={`slots-pill num${status.concurrency.in_flight > 0 ? ' active' : ''}`}
+              title={`${status.concurrency.in_flight} total in-flight requests`}
+            >
+              {status.concurrency.in_flight > 0 && <span class="live-pulse-dot" aria-hidden="true" />}
+              {slotLabel}
+            </span>
+            <InfoTip text={slotTip} label="About concurrency slots" />
+          </>
+        )}
 
-        {maint.enabled && status.concurrency.in_flight > 0 && (
+        {maint.enabled && totalLive > 0 && (
           <button type="button" class="btn sm danger" disabled={busy} onClick={() => void abortRequests()}>
-            Abort active ({status.concurrency.in_flight})
+            Abort requests ({totalLive})
           </button>
         )}
 
