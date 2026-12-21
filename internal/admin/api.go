@@ -1514,6 +1514,17 @@ func primaryGroupCap(primaryID, rawGroup string, fallback int, groupCaps map[str
 	return fallback
 }
 
+func toAPIModelKinds(raw []string) *[]api.ModelKind {
+	if len(raw) == 0 {
+		return nil
+	}
+	mk := make([]api.ModelKind, len(raw))
+	for i, k := range raw {
+		mk[i] = api.ModelKind(k)
+	}
+	return &mk
+}
+
 // BuildConfigSummary builds a redacted ConfigSummary from a loaded Config.
 func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 	users := make([]api.ConfigUser, 0, len(cfg.Users))
@@ -1537,6 +1548,7 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 			HasKey:      strings.TrimSpace(cl.Key) != "",
 			Identity:    optional(cl.Identity),
 			AutoReserve: cl.AutoReserve,
+			ModelKinds:  toAPIModelKinds(cl.ModelKinds),
 		})
 	}
 	slices.SortFunc(clients, func(a, b api.ConfigClient) int {

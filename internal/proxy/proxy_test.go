@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -1555,6 +1556,137 @@ func TestModelsServedFromCacheWithLiveFallback(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec3.Code)
 	require.Contains(t, rec3.Body.String(), `"m1"`)
 	require.Equal(t, int32(1), hits.Load())
+}
+
+func TestProxyModelsFilterByClientModelKinds(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"object":"list","data":[
+				{"id":"chat-model","object":"model","model_type":"llm"},
+				{"id":"unknown-model","object":"model"},
+				{"id":"embed-model","object":"model","model_type":"embedding"},
+				{"id":"tts-model","object":"model","model_type":"audio_tts"},
+				{"id":"overridden-embed","object":"model","model_type":"llm"}
+			]}`))
+		case "/v1/embeddings":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1]}]}`))
+		case "/v1/audio/speech":
+			_, _ = w.Write([]byte("audio-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Policy.MaxUserAPIKeys = 2
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_chat": {User: "alice", Key: "sk-alice-chat", ModelKinds: []string{"chat"}},
+		"alice_all":  {User: "alice", Key: "sk-alice-all"},
+		"bob_chat":   {User: "bob", Key: "sk-bob-chat", ModelKinds: []string{"chat"}},
+		"bob_all":    {User: "bob", Key: "sk-bob-all"},
+		"bob_image":  {User: "bob", Key: "sk-bob-image", ModelKinds: []string{"image"}},
+	}
+	cfg.Models = map[string]config.ModelConfig{
+		"overridden-embed": {Kind: string(config.ModelKindEmbedding)},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+
+	_, rawKey, err := eng.CreateUserAPIKey("bob", "runtime")
+	require.NoError(t, err)
+
+	srv, err := proxy.New(cfg, eng, nil, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	_, err = srv.RefreshModels(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, eng.SetModelMemberEnabled("unknown-model", false))
+	h := srv.Handler()
+
+	listIDs := func(path, key string) []string {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var resp struct {
+			Object string `json:"object"`
+			Data   []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, "list", resp.Object)
+		require.NotNil(t, resp.Data)
+
+		ids := make([]string, 0, len(resp.Data))
+		for _, item := range resp.Data {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+
+	// Admin [chat] client filters kinds, keeps unknown-kind model as chat, respects config override.
+	require.ElementsMatch(t, []string{"chat-model", "unknown-model"}, listIDs("/v1/models", "sk-alice-chat"))
+	// Unfiltered admin client sees all models.
+	require.ElementsMatch(
+		t,
+		[]string{"chat-model", "unknown-model", "embed-model", "tts-model", "overridden-embed"},
+		listIDs("/v1/models", "sk-alice-all"),
+	)
+	// Member disabled-model filter runs before model_kinds filter.
+	require.ElementsMatch(t, []string{"chat-model"}, listIDs("/v1/models", "sk-bob-chat"))
+	require.ElementsMatch(t, []string{"chat-model"}, listIDs("/openai/v1/models", "sk-bob-chat"))
+	// Unfiltered static member client still only drops disabled model.
+	require.ElementsMatch(
+		t,
+		[]string{"chat-model", "embed-model", "tts-model", "overridden-embed"},
+		listIDs("/v1/models", "sk-bob-all"),
+	)
+	// Runtime portal client stays unfiltered.
+	require.ElementsMatch(
+		t,
+		[]string{"chat-model", "embed-model", "tts-model", "overridden-embed"},
+		listIDs("/v1/models", rawKey),
+	)
+	// All-filtered returns empty JSON list.
+	require.Empty(t, listIDs("/v1/models", "sk-bob-image"))
+
+	// Inference requests remain unaffected for filtered clients.
+	embReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/embeddings",
+		strings.NewReader(`{"model":"embed-model","input":"hi"}`),
+	)
+	embReq.Header.Set("Authorization", "Bearer sk-bob-chat")
+	embReq.Header.Set("Content-Type", "application/json")
+	embRec := httptest.NewRecorder()
+	h.ServeHTTP(embRec, embReq)
+	require.Equal(t, http.StatusOK, embRec.Code)
+
+	ttsReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/audio/speech",
+		strings.NewReader(`{"model":"tts-model","input":"hi"}`),
+	)
+	ttsReq.Header.Set("Authorization", "Bearer sk-bob-chat")
+	ttsReq.Header.Set("Content-Type", "application/json")
+	ttsRec := httptest.NewRecorder()
+	h.ServeHTTP(ttsRec, ttsReq)
+	require.Equal(t, http.StatusOK, ttsRec.Code)
 }
 
 func TestFairQueueProxyTTFTExcludesWaitAndCancelNotBilled(t *testing.T) {

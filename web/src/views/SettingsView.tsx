@@ -751,6 +751,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                 <th>User</th>
                 <th>API Key</th>
                 <th>Identity</th>
+                <th>Model Kinds</th>
                 <th>Triggers Auto-Reserve</th>
               </tr>
             </thead>
@@ -767,6 +768,17 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                     )}
                   </td>
                   <td class="mono muted">{c.identity || '-'}</td>
+                  <td>
+                    {c.model_kinds && c.model_kinds.length > 0 ? (
+                      <span class="pill-list">
+                        {c.model_kinds.map((k) => (
+                          <KindPill key={k} kind={k} />
+                        ))}
+                      </span>
+                    ) : (
+                      <span class="muted">all</span>
+                    )}
+                  </td>
                   <td>
                     {c.auto_reserve ? (
                       <span class="pill info">yes</span>

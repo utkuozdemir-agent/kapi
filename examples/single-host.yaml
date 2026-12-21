@@ -49,6 +49,7 @@ clients:
     auto_reserve: true # a coding agent claims the server while it works
   alice_webui:
     user: alice # a chat UI, its background requests do not claim the server
+    model_kinds: [chat] # only list chat models in /v1/models for this client
   bob_default:
     user: bob
 

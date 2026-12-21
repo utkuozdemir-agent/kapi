@@ -1234,6 +1234,19 @@ func isUtilityModelKind(kind string) bool {
 	}
 }
 
+// ResolvedModelKind returns the effective kind for a model on the given upstream,
+// falling back to "chat" when no kind is configured or discovered.
+func (e *Engine) ResolvedModelKind(model, upstreamID string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if k := e.resolvedModelKindLocked(model, upstreamID); k != "" {
+		return k
+	}
+
+	return string(config.ModelKindChat)
+}
+
 func (e *Engine) resolvedModelKindLocked(model, upstreamID string) string {
 	norm := e.normalizeModelLocked(model)
 	if k := strings.TrimSpace(e.cfg.Models[model].Kind); k != "" {

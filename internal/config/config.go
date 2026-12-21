@@ -449,10 +449,11 @@ type UserConfig struct {
 
 // ClientConfig declares one authenticated caller belonging to a User.
 type ClientConfig struct {
-	User        string `koanf:"user"`
-	Key         string `koanf:"key"`
-	Identity    string `koanf:"identity"`
-	AutoReserve bool   `koanf:"auto_reserve"`
+	User        string   `koanf:"user"`
+	Key         string   `koanf:"key"`
+	Identity    string   `koanf:"identity"`
+	AutoReserve bool     `koanf:"auto_reserve"`
+	ModelKinds  []string `koanf:"model_kinds"`
 }
 
 // Default returns a Config populated with production-safe defaults.
@@ -1343,9 +1344,42 @@ func (c Config) validateClients() error {
 
 			seenIdentities[normIdent] = id
 		}
+
+		kinds, err := normalizeClientModelKinds(id, cl.ModelKinds)
+		if err != nil {
+			return err
+		}
+		cl.ModelKinds = kinds
+		c.Clients[id] = cl
 	}
 
 	return nil
+}
+
+func normalizeClientModelKinds(clientID string, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		norm := NormalizeModelKind(trimmed)
+		if norm == "" {
+			return nil, fmt.Errorf(
+				"clients.%s.model_kinds: unsupported kind %q (must be one of chat, embedding, image, audio, rerank, decision)",
+				clientID,
+				entry,
+			)
+		}
+
+		out = append(out, norm)
+	}
+
+	slices.Sort(out)
+	out = slices.Compact(out)
+
+	return out, nil
 }
 
 func (c Config) validateTrustedHeader() error {

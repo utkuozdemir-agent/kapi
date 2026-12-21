@@ -1407,6 +1407,7 @@ export interface components {
             has_key: boolean;
             identity?: string;
             auto_reserve: boolean;
+            model_kinds?: components["schemas"]["ModelKind"][];
         };
     };
     responses: {

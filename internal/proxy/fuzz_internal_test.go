@@ -1,7 +1,11 @@
 package proxy
 
 import (
+	"encoding/json"
+	"log/slog"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -66,4 +70,80 @@ func TestParseDiscoveredModelsContextWindow(t *testing.T) {
 	require.Equal(t, 262144, got[1].ContextWindow)
 	require.Equal(t, 0, got[2].ContextWindow)
 	require.Equal(t, 0, got[3].ContextWindow)
+}
+
+func FuzzModelsFilterByKind(f *testing.F) {
+	f.Add("chat", "chat,embedding", "llm", true)
+	f.Add("embed-1", "chat", "embedding", true)
+	f.Add("no-kind", "chat", "", true)
+	f.Add("no-kind", "", "", false)
+	f.Add("audio-1", "audio,chat", "audio_tts", true)
+
+	f.Fuzz(func(t *testing.T, modelID, clientKindsCSV, discoveredKind string, isAdmin bool) {
+		if modelID == "" {
+			return
+		}
+
+		cfg := config.Default()
+		cfg.Upstream.URL = "http://127.0.0.1:8000"
+		cfg.Users = map[string]config.UserConfig{
+			"u": {Name: "U", Role: config.RoleAdmin},
+		}
+		cfg.Clients = map[string]config.ClientConfig{
+			"c": {User: "u", Key: "sk-test"},
+		}
+
+		eng, err := policy.New(cfg, "", time.Now)
+		require.NoError(t, err)
+
+		normDisc := config.NormalizeModelKind(discoveredKind)
+		dm := policy.DiscoveredModel{ID: modelID, Upstream: "default", Kind: normDisc}
+		eng.UpdateDiscoveredModelsWithRoutes([]policy.DiscoveredModel{dm}, map[string][]string{modelID: {"default"}})
+
+		srv, err := New(cfg, eng, nil, nil, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+
+		var kinds []string
+		if clientKindsCSV != "" {
+			for _, part := range splitNonEmpty(clientKindsCSV) {
+				if norm := config.NormalizeModelKind(part); norm != "" {
+					kinds = append(kinds, norm)
+				}
+			}
+		}
+
+		role := config.RoleMember
+		if isAdmin {
+			role = config.RoleAdmin
+		}
+		cl := clientEntry{id: "c", userID: "u", role: role, modelKinds: kinds}
+
+		raw := map[string]map[string]json.RawMessage{
+			"default": {modelID: json.RawMessage(`{"id":"m"}`)},
+		}
+		items := srv.selectRawModelItemsFromCache([]policy.DiscoveredModel{dm}, raw, cl)
+
+		expectedKind := normDisc
+		if expectedKind == "" {
+			expectedKind = string(config.ModelKindChat)
+		}
+		wantIncluded := len(kinds) == 0 || slices.Contains(kinds, expectedKind)
+		if !wantIncluded {
+			require.Empty(t, items)
+		}
+	})
+}
+
+func splitNonEmpty(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i <= len(s); i++ {
+		if i == len(s) || s[i] == ',' {
+			if i > start {
+				out = append(out, s[start:i])
+			}
+			start = i + 1
+		}
+	}
+	return out
 }

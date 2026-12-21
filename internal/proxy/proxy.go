@@ -41,6 +41,7 @@ type clientEntry struct {
 	userName        string
 	role            config.Role
 	key             []byte
+	modelKinds      []string
 }
 
 func (c clientEntry) metricsClient() string {
@@ -177,11 +178,12 @@ func New(
 		usr := cfg.Users[cl.User]
 		normIdent := strings.ToLower(strings.TrimSpace(cl.Identity))
 		entry := clientEntry{
-			id:       cid,
-			userID:   cl.User,
-			userName: usr.Name,
-			role:     usr.Role,
-			key:      []byte(strings.TrimSpace(cl.Key)),
+			id:         cid,
+			userID:     cl.User,
+			userName:   usr.Name,
+			role:       usr.Role,
+			key:        []byte(strings.TrimSpace(cl.Key)),
+			modelKinds: slices.Clone(cl.ModelKinds),
 		}
 		entries = append(entries, entry)
 		if normIdent != "" {
@@ -1196,6 +1198,9 @@ func (s *Server) selectRawModelItemsFromCache(
 	items := make([]json.RawMessage, 0, len(merged))
 	for _, dm := range merged {
 		if cl.role != config.RoleAdmin && !s.engine.IsModelAllowedForUser(cl.userID, dm.ID) {
+			continue
+		}
+		if len(cl.modelKinds) > 0 && !slices.Contains(cl.modelKinds, s.engine.ResolvedModelKind(dm.ID, dm.Upstream)) {
 			continue
 		}
 		if item := rawByUpstream[dm.Upstream][dm.ID]; len(item) > 0 {

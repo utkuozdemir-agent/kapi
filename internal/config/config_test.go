@@ -584,6 +584,16 @@ func FuzzLoadBytes(f *testing.F) {
 			"upstream:\n  url: http://127.0.0.1:8000\n  default_model_kind: chat\nupstreams:\n  images:\n    url: http://127.0.0.1:8001\n    default_model_kind: image\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\nmodels:\n  m1:\n    kind: decision\n    tags: [fast]\n    scores:\n      overall: 80\n",
 		),
 	)
+	f.Add(
+		[]byte(
+			"upstream:\n  url: http://127.0.0.1:8000\n  default_model_kind: chat\nupstreams:\n  images:\n    url: http://127.0.0.1:8001\n    default_model_kind: image\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n    model_kinds: [VLM, chat, stt, tts]\nmodels:\n  m1:\n    kind: decision\n    tags: [fast]\n    scores:\n      overall: 80\n",
+		),
+	)
+	f.Add(
+		[]byte(
+			"upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n    model_kinds: [bogus]\n",
+		),
+	)
 	f.Add([]byte(""))
 
 	f.Fuzz(func(_ *testing.T, data []byte) {
@@ -1085,4 +1095,38 @@ trusted_header: Tailscale-User-Login
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestClientModelKindsValidationAndNormalization(t *testing.T) {
+	base := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: admin\nclients:\n  c:\n    user: a\n    key: k\n"
+
+	t.Run("omitted stays nil", func(t *testing.T) {
+		cfg, err := config.LoadBytes([]byte(base))
+		require.NoError(t, err)
+		require.Nil(t, cfg.Clients["c"].ModelKinds)
+	})
+
+	t.Run("empty list stays nil", func(t *testing.T) {
+		cfg, err := config.LoadBytes([]byte(base + "    model_kinds: []\n"))
+		require.NoError(t, err)
+		require.Nil(t, cfg.Clients["c"].ModelKinds)
+	})
+
+	t.Run("aliases normalized sorted and deduplicated", func(t *testing.T) {
+		cfg, err := config.LoadBytes(
+			[]byte(base + "    model_kinds: [VLM, chat, stt, tts, \"  reranker  \", embedding]\n"),
+		)
+		require.NoError(t, err)
+		require.Equal(t, []string{"audio", "chat", "embedding", "rerank"}, cfg.Clients["c"].ModelKinds)
+	})
+
+	t.Run("invalid kind rejected", func(t *testing.T) {
+		_, err := config.LoadBytes([]byte(base + "    model_kinds: [caht]\n"))
+		require.ErrorContains(t, err, `clients.c.model_kinds: unsupported kind "caht"`)
+	})
+
+	t.Run("blank kind rejected", func(t *testing.T) {
+		_, err := config.LoadBytes([]byte(base + "    model_kinds: [\"   \"]\n"))
+		require.ErrorContains(t, err, "clients.c.model_kinds: unsupported kind")
+	})
 }

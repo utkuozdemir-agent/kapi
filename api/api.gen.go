@@ -475,11 +475,12 @@ type ConfigBudget struct {
 
 // ConfigClient defines model for ConfigClient.
 type ConfigClient struct {
-	AutoReserve bool    `json:"auto_reserve"`
-	HasKey      bool    `json:"has_key"`
-	Id          string  `json:"id"`
-	Identity    *string `json:"identity,omitempty"`
-	User        string  `json:"user"`
+	AutoReserve bool         `json:"auto_reserve"`
+	HasKey      bool         `json:"has_key"`
+	Id          string       `json:"id"`
+	Identity    *string      `json:"identity,omitempty"`
+	ModelKinds  *[]ModelKind `json:"model_kinds,omitempty"`
+	User        string       `json:"user"`
 }
 
 // ConfigGroup defines model for ConfigGroup.

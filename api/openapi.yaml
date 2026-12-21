@@ -2553,3 +2553,7 @@ components:
           type: string
         auto_reserve:
           type: boolean
+        model_kinds:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelKind"
