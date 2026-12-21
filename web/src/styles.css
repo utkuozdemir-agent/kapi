@@ -2092,10 +2092,6 @@ table.data tbody tr.upstream-detail-row:hover td {
   text-align: left;
   white-space: normal;
   box-shadow: var(--shadow);
-  pointer-events: none;
-}
-
-.info-tip-popup.interactive {
   pointer-events: auto;
 }
 

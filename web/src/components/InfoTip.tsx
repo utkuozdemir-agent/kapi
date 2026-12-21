@@ -24,7 +24,7 @@ interface TipCoords {
   above: boolean
 }
 
-const CLOSE_DELAY_MS = 140
+const CLOSE_DELAY_MS = 160
 
 export function InfoTip({
   text,
@@ -38,7 +38,6 @@ export function InfoTip({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
   const closeTimerRef = useRef<number | null>(null)
-  const interactive = Boolean(link)
 
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -54,15 +53,11 @@ export function InfoTip({
 
   const scheduleClose = useCallback(() => {
     clearCloseTimer()
-    if (!interactive) {
-      setOpen(false)
-      return
-    }
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null
       setOpen(false)
     }, CLOSE_DELAY_MS)
-  }, [clearCloseTimer, interactive])
+  }, [clearCloseTimer])
 
   useEffect(() => () => clearCloseTimer(), [clearCloseTimer])
 
@@ -126,15 +121,11 @@ export function InfoTip({
   }, [open, clearCloseTimer])
 
   const handleBlur = (e: FocusEvent) => {
-    if (!interactive) {
-      setOpen(false)
-      return
-    }
     const next = e.relatedTarget as Node | null
     if (next && (triggerRef.current?.contains(next) || popupRef.current?.contains(next))) {
       return
     }
-    setOpen(false)
+    scheduleClose()
   }
 
   return (
@@ -168,16 +159,17 @@ export function InfoTip({
           <div
             ref={popupRef}
             role="tooltip"
-            class={`info-tip-popup ${coords?.above ? 'above' : 'below'} ${interactive ? 'interactive' : ''}`}
+            class={`info-tip-popup ${coords?.above ? 'above' : 'below'}`}
             style={{
               left: coords ? `${coords.left}px` : '-9999px',
               top: coords ? `${coords.top}px` : '-9999px',
               visibility: coords ? 'visible' : 'hidden',
             }}
-            onMouseEnter={interactive ? openNow : undefined}
-            onMouseLeave={interactive ? scheduleClose : undefined}
-            onBlur={interactive ? handleBlur : undefined}
+            onMouseEnter={openNow}
+            onMouseLeave={scheduleClose}
+            onBlur={handleBlur}
             onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
           >
             <span
               class="info-tip-arrow"

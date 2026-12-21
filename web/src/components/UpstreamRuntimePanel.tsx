@@ -141,8 +141,6 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                                   width: `${seg.widthPct}%`,
                                   background: seg.colorVar,
                                 }}
-                                onMouseEnter={() => setHoveredKey(segKey)}
-                                onMouseLeave={() => setHoveredKey((prev) => (prev === segKey ? null : prev))}
                                 onClick={
                                   targetURL && onNavigate
                                     ? () => onNavigate(targetURL)
@@ -155,6 +153,9 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                                 key={segKey}
                                 triggerClass="memory-seg-wrap"
                                 trigger={segEl}
+                                onOpenChange={(isOpen) =>
+                                  setHoveredKey((prev) => (isOpen ? segKey : prev === segKey ? null : prev))
+                                }
                                 content={
                                   <div class="live-hover-rows">
                                     <div class="live-hover-title">

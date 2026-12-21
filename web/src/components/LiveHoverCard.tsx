@@ -9,6 +9,7 @@ interface LiveHoverCardProps {
   content: ComponentChildren
   className?: string
   triggerClass?: string
+  onOpenChange?: (open: boolean) => void
 }
 
 interface CardCoords {
@@ -18,11 +19,53 @@ interface CardCoords {
   above: boolean
 }
 
-export function LiveHoverCard({ trigger, content, className, triggerClass }: LiveHoverCardProps) {
+const CLOSE_DELAY_MS = 160
+
+export function LiveHoverCard({
+  trigger,
+  content,
+  className,
+  triggerClass,
+  onOpenChange,
+}: LiveHoverCardProps) {
   const [open, setOpen] = useState(false)
   const [coords, setCoords] = useState<CardCoords | null>(null)
   const triggerRef = useRef<HTMLSpanElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
+  const closeTimerRef = useRef<number | null>(null)
+  const onOpenChangeRef = useRef(onOpenChange)
+  onOpenChangeRef.current = onOpenChange
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const applyOpen = useCallback((next: boolean) => {
+    setOpen((prev) => {
+      if (prev !== next) {
+        onOpenChangeRef.current?.(next)
+      }
+      return next
+    })
+  }, [])
+
+  const openNow = useCallback(() => {
+    clearCloseTimer()
+    applyOpen(true)
+  }, [clearCloseTimer, applyOpen])
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer()
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      applyOpen(false)
+    }, CLOSE_DELAY_MS)
+  }, [clearCloseTimer, applyOpen])
+
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer])
 
   const updatePosition = useCallback(() => {
     const trEl = triggerRef.current
@@ -53,44 +96,66 @@ export function LiveHoverCard({ trigger, content, className, triggerClass }: Liv
     if (!open) {
       return
     }
-    const close = () => setOpen(false)
+    const close = () => {
+      clearCloseTimer()
+      applyOpen(false)
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        close()
+      }
+    }
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (!triggerRef.current?.contains(target) && !popupRef.current?.contains(target)) {
         close()
       }
     }
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
     document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown)
     return () => {
       window.removeEventListener('scroll', close, true)
       window.removeEventListener('resize', close)
       document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown)
     }
-  }, [open])
+  }, [open, clearCloseTimer, applyOpen])
+
+  const handleFocusOut = (e: FocusEvent) => {
+    const next = e.relatedTarget as Node | null
+    if (next && (triggerRef.current?.contains(next) || popupRef.current?.contains(next))) {
+      return
+    }
+    scheduleClose()
+  }
 
   return (
     <span
       ref={triggerRef}
       class={triggerClass ? `live-hover-anchor ${triggerClass}` : 'live-hover-anchor'}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-      onFocusIn={() => setOpen(true)}
-      onFocusOut={() => setOpen(false)}
+      onMouseEnter={openNow}
+      onMouseLeave={scheduleClose}
+      onFocusIn={openNow}
+      onFocusOut={handleFocusOut}
     >
       {trigger}
       {open &&
         createPortal(
           <div
             ref={popupRef}
-            class={`info-tip-popup live-hover-card${coords?.above ? ' above' : ''}${className ? ` ${className}` : ''}`}
+            class={`info-tip-popup live-hover-card ${coords?.above ? 'above' : 'below'}${className ? ` ${className}` : ''}`}
             role="tooltip"
             style={{
               left: coords ? `${coords.left}px` : '-9999px',
               top: coords ? `${coords.top}px` : '-9999px',
               visibility: coords ? 'visible' : 'hidden',
-              pointerEvents: 'none',
             }}
+            onMouseEnter={openNow}
+            onMouseLeave={scheduleClose}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
           >
             {coords && (
               <span
