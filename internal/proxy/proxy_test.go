@@ -1349,6 +1349,7 @@ func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
 	recBob := httptest.NewRecorder()
 	h.ServeHTTP(recBob, reqBob)
 	require.Equal(t, http.StatusServiceUnavailable, recBob.Code)
+	require.NotContains(t, recBob.Body.String(), "Alice")
 
 	store.Flush()
 	recent := store.Recent()

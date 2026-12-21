@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/utkuozdemir/kapi/api"
@@ -161,20 +162,36 @@ func (s *Server) buildSharedUsageData(
 			continue
 		}
 
-		out.Leaderboard = append(out.Leaderboard, api.SharedUserEntry{
-			User:          u.UserID,
-			UserName:      u.UserName,
-			Requests:      u.Requests,
-			InputTokens:   u.InputTokens,
-			OutputTokens:  u.OutputTokens,
-			TotalTokens:   u.TotalTokens,
-			ActiveSeconds: u.ActiveSeconds,
-			ActiveShare:   u.ActiveShare,
-		})
-		if u.UserID == targetUser {
-			selfRank = len(out.Leaderboard)
+		rank := len(out.Leaderboard) + 1
+		isSelf := targetUser != "" && u.UserID == targetUser
+		entryUser := fmt.Sprintf("peer_%d", rank)
+		entryName := fmt.Sprintf("User #%d", rank)
+		var isSelfPtr *bool
+		if isSelf {
+			entryUser = u.UserID
+			entryName = u.UserName
+			v := true
+			isSelfPtr = &v
+			selfRank = rank
 			selfShare = u.ActiveShare
 		}
+		cacheRead := u.CacheReadTokens
+		cacheHitRate := u.CacheHitRate
+
+		out.Leaderboard = append(out.Leaderboard, api.SharedUserEntry{
+			User:            entryUser,
+			UserName:        entryName,
+			IsSelf:          isSelfPtr,
+			Requests:        u.Requests,
+			InputTokens:     u.InputTokens,
+			CacheReadTokens: &cacheRead,
+			OutputTokens:    u.OutputTokens,
+			TotalTokens:     u.TotalTokens,
+			CacheHitRate:    &cacheHitRate,
+			ActiveSeconds:   u.ActiveSeconds,
+			ActiveShare:     u.ActiveShare,
+			FavoriteModel:   optional(u.FavoriteModel),
+		})
 	}
 
 	if targetUser != "" && s.activity != nil {

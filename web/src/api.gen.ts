@@ -1227,21 +1227,29 @@ export interface components {
             /** Format: double */
             share: number;
         };
+        /** @description Aggregated per-user usage entry. Other users' IDs and names are anonymized server-side (peer_N / User */
         SharedUserEntry: {
             user: string;
             user_name: string;
+            /** @description True when this entry belongs to the target/authenticated caller. */
+            is_self?: boolean;
             /** Format: int64 */
             requests: number;
             /** Format: int64 */
             input_tokens: number;
             /** Format: int64 */
+            cache_read_tokens?: number;
+            /** Format: int64 */
             output_tokens: number;
             /** Format: int64 */
             total_tokens: number;
             /** Format: double */
+            cache_hit_rate?: number;
+            /** Format: double */
             active_seconds: number;
             /** Format: double */
             active_share: number;
+            favorite_model?: string;
         };
         ConfigSummary: {
             proxy_listen: string;

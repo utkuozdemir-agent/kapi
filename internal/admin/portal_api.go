@@ -13,6 +13,7 @@ import (
 	"github.com/utkuozdemir/kapi/api"
 	portalapi "github.com/utkuozdemir/kapi/api/portal"
 	"github.com/utkuozdemir/kapi/internal/activity"
+	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
@@ -111,8 +112,9 @@ func (c portalControlAPI) ListMyActivity(
 		NextBefore: optional(int64(page.NextBefore)), //nolint:gosec // monotonic ID fits in int64
 		Events:     make([]portalapi.ActivityEvent, 0, len(page.Events)),
 	}
+	isAdmin := caller.Role == config.RoleAdmin
 	for _, rec := range page.Events {
-		out.Events = append(out.Events, toPortalActivityEvent(rec))
+		out.Events = append(out.Events, toPortalActivityEvent(rec, isAdmin))
 	}
 
 	return portalapi.ListMyActivity200JSONResponse(out), nil
@@ -135,7 +137,7 @@ func (c portalControlAPI) GetMyActivity(
 		return nil, &apiError{status: http.StatusNotFound, code: "not_found", msg: "activity event not found"}
 	}
 
-	return portalapi.GetMyActivity200JSONResponse(toPortalActivityEvent(rec)), nil
+	return portalapi.GetMyActivity200JSONResponse(toPortalActivityEvent(rec, caller.Role == config.RoleAdmin)), nil
 }
 
 func (c portalControlAPI) GetMyUsage(
@@ -359,7 +361,7 @@ func remarshal(src, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
-func toPortalActivityEvent(rec activity.Record) portalapi.ActivityEvent {
+func toPortalActivityEvent(rec activity.Record, isAdmin bool) portalapi.ActivityEvent {
 	var listener *portalapi.ActivityEventListener
 	if rec.Listener != "" {
 		l := portalapi.ActivityEventListener(rec.Listener)
@@ -369,6 +371,11 @@ func toPortalActivityEvent(rec activity.Record) portalapi.ActivityEvent {
 	kind := portalapi.Chat
 	if rec.Kind != "" {
 		kind = portalapi.ModelKind(rec.Kind)
+	}
+
+	var reasonDetail *string
+	if isAdmin || (rec.Reason != "reservation" && rec.Reason != "auto_reserve") {
+		reasonDetail = optional(rec.ReasonDetail)
 	}
 
 	ev := portalapi.ActivityEvent{
@@ -386,7 +393,7 @@ func toPortalActivityEvent(rec activity.Record) portalapi.ActivityEvent {
 		Status:       rec.Status,
 		Denied:       rec.Denied,
 		Reason:       optional(rec.Reason),
-		ReasonDetail: optional(rec.ReasonDetail),
+		ReasonDetail: reasonDetail,
 	}
 	if rec.RuntimeState != "" {
 		rs := portalapi.ModelLoadState(rec.RuntimeState)
@@ -416,7 +423,7 @@ func toPortalActivityEvent(rec activity.Record) portalapi.ActivityEvent {
 	return ev
 }
 
-func portalMemberReservation(snap policy.Snapshot, callerID string) *portalapi.MemberReservation {
+func portalMemberReservation(snap policy.Snapshot, callerID string, isAdmin bool) *portalapi.MemberReservation {
 	return portalGroupReservation(policy.GroupSnapshot{
 		ReservationState:          snap.ReservationState,
 		ReservationHolderID:       snap.ReservationHolderID,
@@ -427,7 +434,7 @@ func portalMemberReservation(snap policy.Snapshot, callerID string) *portalapi.M
 		ReservationUntil:          snap.ReservationUntil,
 		AutoReserveActive:         snap.AutoReserveActive,
 		AutoReserveHolderCooldown: snap.AutoReserveHolderCooldown,
-	}, callerID)
+	}, callerID, isAdmin)
 }
 
 func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
@@ -460,7 +467,7 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		len(allowedModels),
 		me.Role == portalapi.Admin,
 	)
-	myReqs, activeUsers := buildMemberActivitySummary(snap.ActiveRequestList, caller.UserID)
+	myReqs, activeUsers := buildMemberActivitySummary(snap.ActiveRequestList, caller.UserID, me.Role == portalapi.Admin)
 	topUpstream, upstreams := s.buildMemberUpstreams(snap, allowedModels, upGroupMap)
 	models := s.buildMemberModels(snap, allowedModels, me.Role == portalapi.Admin, upGroupMap)
 
@@ -484,7 +491,7 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		conc.StreamedTokens = &toks
 	}
 
-	topReservation := portalMemberReservation(snap, caller.UserID)
+	topReservation := portalMemberReservation(snap, caller.UserID, me.Role == portalapi.Admin)
 	if memberGroups != nil {
 		if len(*memberGroups) == 1 {
 			g0 := (*memberGroups)[0]
@@ -572,17 +579,26 @@ func visibleMemberGroups(
 	return visible
 }
 
-func portalGroupReservation(g policy.GroupSnapshot, callerID string) *portalapi.MemberReservation {
+func portalGroupReservation(g policy.GroupSnapshot, callerID string, isAdmin bool) *portalapi.MemberReservation {
 	if g.ReservationState == policy.ReservationOpen {
 		return nil
 	}
 
+	isMine := g.ReservationHolderID == callerID
+	var userName *string
+	if isMine || isAdmin {
+		userName = optional(g.ReservationHolder)
+	}
+	var resReason *string
+	if isMine || isAdmin || !g.ReservationSelfReserved {
+		resReason = optional(g.ReservationReason)
+	}
 	mr := &portalapi.MemberReservation{
 		Kind:         portalapi.Manual,
-		UserName:     g.ReservationHolder,
-		IsMine:       g.ReservationHolderID == callerID,
+		UserName:     userName,
+		IsMine:       isMine,
 		SelfReserved: g.ReservationSelfReserved,
-		Reason:       optional(g.ReservationReason),
+		Reason:       resReason,
 		StartAt:      optional(g.ReservationStartAt),
 	}
 	if g.ReservationState == policy.ReservationAutoReserve {
@@ -608,6 +624,7 @@ func applyMemberGroupAccess(
 	g policy.GroupSnapshot,
 	state policy.AccessState,
 	pauseReason string,
+	isAdmin bool,
 ) {
 	switch state {
 	case policy.AccessAllowed:
@@ -627,8 +644,12 @@ func applyMemberGroupAccess(
 		out.Access = portalapi.MemberGroupStatusAccessWaiting
 		out.Available = false
 		out.Status = optional("reserved")
-		out.Holder = optional(g.ReservationHolder)
-		out.Reason = optional(g.ReservationReason)
+		if isAdmin {
+			out.Holder = optional(g.ReservationHolder)
+		}
+		if isAdmin || !g.ReservationSelfReserved {
+			out.Reason = optional(g.ReservationReason)
+		}
 		if g.ReservationUntil > 0 {
 			t := time.Unix(g.ReservationUntil, 0).UTC()
 			out.AvailableAt = &t
@@ -640,7 +661,9 @@ func applyMemberGroupAccess(
 		out.Access = portalapi.MemberGroupStatusAccessWaiting
 		out.Available = false
 		out.Status = optional("auto_reserved")
-		out.Holder = optional(g.ReservationHolder)
+		if isAdmin {
+			out.Holder = optional(g.ReservationHolder)
+		}
 		if g.ReservationUntil > 0 {
 			t := time.Unix(g.ReservationUntil, 0).UTC()
 			out.AvailableAt = &t
@@ -700,9 +723,9 @@ func (s *Server) buildMemberGroups(
 				Counted:  g.CountedActiveInFlight,
 				Max:      g.MaxConcurrentRequests,
 			},
-			Reservation: portalGroupReservation(g, callerID),
+			Reservation: portalGroupReservation(g, callerID, isAdmin),
 		}
-		applyMemberGroupStatus(&item, snap, g, callerID, pauseReason, exhaustedBudget)
+		applyMemberGroupStatus(&item, snap, g, callerID, pauseReason, exhaustedBudget, isAdmin)
 		out = append(out, item)
 	}
 
@@ -835,13 +858,13 @@ func buildMemberCaller(
 }
 
 func buildMemberActivitySummary(
-	list []policy.ActiveRequestSnapshot, callerID string,
+	list []policy.ActiveRequestSnapshot, callerID string, isAdmin bool,
 ) ([]portalapi.ActiveRequest, []string) {
-	activeSet := make(map[string]struct{})
+	activeByID := make(map[string]string)
 	myReqs := []portalapi.ActiveRequest{}
 	for _, r := range list {
-		if r.UserName != "" {
-			activeSet[r.UserName] = struct{}{}
+		if r.UserID != "" && r.UserName != "" {
+			activeByID[r.UserID] = r.UserName
 		}
 		if r.UserID == callerID {
 			ar := portalapi.ActiveRequest{
@@ -860,11 +883,29 @@ func buildMemberActivitySummary(
 			myReqs = append(myReqs, ar)
 		}
 	}
-	activeUsers := make([]string, 0, len(activeSet))
-	for name := range activeSet {
-		activeUsers = append(activeUsers, name)
+	userIDs := make([]string, 0, len(activeByID))
+	for uid := range activeByID {
+		userIDs = append(userIDs, uid)
 	}
-	slices.Sort(activeUsers)
+	slices.Sort(userIDs)
+
+	activeUsers := make([]string, 0, len(userIDs))
+	if isAdmin {
+		for _, uid := range userIDs {
+			activeUsers = append(activeUsers, activeByID[uid])
+		}
+		slices.Sort(activeUsers)
+	} else {
+		peerIdx := 1
+		for _, uid := range userIDs {
+			if uid == callerID {
+				activeUsers = append(activeUsers, activeByID[uid])
+			} else {
+				activeUsers = append(activeUsers, fmt.Sprintf("User #%d", peerIdx))
+				peerIdx++
+			}
+		}
+	}
 
 	return myReqs, activeUsers
 }
@@ -875,6 +916,7 @@ func applyMemberGroupStatus(
 	g policy.GroupSnapshot,
 	callerID, pauseReason string,
 	exhaustedBudget *policy.BudgetStatus,
+	isAdmin bool,
 ) {
 	if snap.Maintenance {
 		item.Access = portalapi.MemberGroupStatusAccessWaiting
@@ -886,7 +928,7 @@ func applyMemberGroupStatus(
 		return
 	}
 	if stMap := snap.GroupUserAccess[g.ID]; stMap != nil {
-		applyMemberGroupAccess(item, g, stMap[callerID], pauseReason)
+		applyMemberGroupAccess(item, g, stMap[callerID], pauseReason, isAdmin)
 	}
 	if item.Available && exhaustedBudget != nil {
 		item.Available = false
@@ -1138,16 +1180,24 @@ func buildSelfReservationConfig(
 
 	switch {
 	case snap.ReservationState == policy.ReservationManual:
-		if snap.ReservationHolderID == callerID {
-			reason := "You already hold a reservation."
+		var reason string
+		switch {
+		case snap.ReservationHolderID == callerID:
+			reason = "You already hold a reservation."
+		case isAdmin:
+			reason = snap.ReservationHolder + " currently holds a reservation."
+		default:
+			reason = "Someone else currently holds a reservation."
+		}
+		cfg.BlockedReason = &reason
+	case snap.ReservationState == policy.ReservationAutoReserve && snap.ReservationHolderID != callerID:
+		if isAdmin {
+			reason := snap.ReservationHolder + " is currently auto-reserving the server."
 			cfg.BlockedReason = &reason
 		} else {
-			reason := snap.ReservationHolder + " currently holds a reservation."
+			reason := "Another user is currently auto-reserving the server."
 			cfg.BlockedReason = &reason
 		}
-	case snap.ReservationState == policy.ReservationAutoReserve && snap.ReservationHolderID != callerID:
-		reason := snap.ReservationHolder + " is currently auto-reserving the server."
-		cfg.BlockedReason = &reason
 	default:
 		cfg.CanReserve = true
 	}

@@ -2197,6 +2197,7 @@ components:
           format: double
     SharedUserEntry:
       type: object
+      description: Aggregated per-user usage entry. Other users' IDs and names are anonymized server-side (peer_N / User #N).
       required:
         - user
         - user_name
@@ -2211,10 +2212,16 @@ components:
           type: string
         user_name:
           type: string
+        is_self:
+          type: boolean
+          description: True when this entry belongs to the target/authenticated caller.
         requests:
           type: integer
           format: int64
         input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
           type: integer
           format: int64
         output_tokens:
@@ -2223,12 +2230,17 @@ components:
         total_tokens:
           type: integer
           format: int64
+        cache_hit_rate:
+          type: number
+          format: double
         active_seconds:
           type: number
           format: double
         active_share:
           type: number
           format: double
+        favorite_model:
+          type: string
     ConfigSummary:
       type: object
       required: [proxy_listen, admin_listen, state_file, upstream, policy, ui, users, clients]

@@ -788,18 +788,41 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 	require.True(t, ok)
 	require.NotContains(t, tsMap, "series")
 
-	// With ?user=bob, self contains only bob's own rejection code and never alice's or client names.
+	// With ?user=bob, self contains only bob's own rejection code and never alice's name or client names.
 	f.do(t, http.MethodPatch, "/api/v1/models", `{"model":"m1","member_enabled":true}`, http.StatusNoContent)
 	var selfRep api.SharedUsageReport
 	selfRaw := f.do(t, http.MethodGet, "/api/v1/shared/usage?range=24h&user=bob", "", http.StatusOK)
 	require.NotContains(t, string(selfRaw), "alice_canary_denial")
 	require.NotContains(t, string(selfRaw), "bob_canary_client")
 	require.NotContains(t, string(selfRaw), canaryPause)
+	require.NotContains(t, string(selfRaw), `"Alice"`)
+	require.NotContains(t, string(selfRaw), `"alice"`)
 	require.NoError(t, json.Unmarshal(selfRaw, &selfRep))
 	require.NotNil(t, selfRep.Self)
 	require.Equal(t, "bob", selfRep.Self.User)
 	require.Len(t, selfRep.Self.Rejections, 1)
 	require.Equal(t, "paused", selfRep.Self.Rejections[0].Code)
+
+	// Leaderboard anonymizes peers (peer_N / User #N) and marks Bob with is_self.
+	var sawAnonAlice, sawSelfBob bool
+	for _, entry := range selfRep.Leaderboard {
+		if entry.IsSelf != nil && *entry.IsSelf {
+			require.Equal(t, "bob", entry.User)
+			sawSelfBob = true
+		} else {
+			require.True(t, strings.HasPrefix(entry.User, "peer_"), "expected peer_ prefix, got %q", entry.User)
+			require.True(
+				t,
+				strings.HasPrefix(entry.UserName, "User #"),
+				"expected User # prefix, got %q",
+				entry.UserName,
+			)
+			require.NotNil(t, entry.CacheHitRate)
+			sawAnonAlice = true
+		}
+	}
+	require.True(t, sawAnonAlice)
+	require.True(t, sawSelfBob)
 }
 
 func assertNoForbiddenKeys(t *testing.T, v any, forbidden []string, path string) {

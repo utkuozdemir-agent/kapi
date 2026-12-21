@@ -1428,6 +1428,10 @@ func (s *Server) runInferenceAttempt(
 		},
 	)
 	if !dec.Allowed {
+		reasonDetail := dec.AdminMessage
+		if reasonDetail == "" {
+			reasonDetail = dec.Message
+		}
 		s.recordRequest(cl, activity.Record{
 			Upstream:     target.id,
 			Listener:     listener,
@@ -1441,7 +1445,7 @@ func (s *Server) runInferenceAttempt(
 			Status:       dec.HTTPStatus,
 			Denied:       true,
 			Reason:       dec.Reason,
-			ReasonDetail: dec.Message,
+			ReasonDetail: reasonDetail,
 		})
 		s.logger.Info("request denied",
 			"user", cl.userName,

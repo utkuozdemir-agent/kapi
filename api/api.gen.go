@@ -922,16 +922,22 @@ type SharedUsageTimeseries struct {
 	Tokens          []int64     `json:"tokens"`
 }
 
-// SharedUserEntry defines model for SharedUserEntry.
+// SharedUserEntry Aggregated per-user usage entry. Other users' IDs and names are anonymized server-side (peer_N / User
 type SharedUserEntry struct {
-	ActiveSeconds float64 `json:"active_seconds"`
-	ActiveShare   float64 `json:"active_share"`
-	InputTokens   int64   `json:"input_tokens"`
-	OutputTokens  int64   `json:"output_tokens"`
-	Requests      int64   `json:"requests"`
-	TotalTokens   int64   `json:"total_tokens"`
-	User          string  `json:"user"`
-	UserName      string  `json:"user_name"`
+	ActiveSeconds   float64  `json:"active_seconds"`
+	ActiveShare     float64  `json:"active_share"`
+	CacheHitRate    *float64 `json:"cache_hit_rate,omitempty"`
+	CacheReadTokens *int64   `json:"cache_read_tokens,omitempty"`
+	FavoriteModel   *string  `json:"favorite_model,omitempty"`
+	InputTokens     int64    `json:"input_tokens"`
+
+	// IsSelf True when this entry belongs to the target/authenticated caller.
+	IsSelf       *bool  `json:"is_self,omitempty"`
+	OutputTokens int64  `json:"output_tokens"`
+	Requests     int64  `json:"requests"`
+	TotalTokens  int64  `json:"total_tokens"`
+	User         string `json:"user"`
+	UserName     string `json:"user_name"`
 }
 
 // Status defines model for Status.

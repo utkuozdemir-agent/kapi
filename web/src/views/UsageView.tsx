@@ -674,13 +674,15 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
       return (sharedReport?.leaderboard ?? []).map((u) => ({
         user: u.user,
         name: u.user_name,
+        isSelf: Boolean(u.is_self),
         requests: u.requests,
         inputTokens: u.input_tokens,
         outputTokens: u.output_tokens,
         totalTokens: u.total_tokens,
         activeSeconds: u.active_seconds,
         activeShare: u.active_share,
-        cacheHitRate: undefined as number | undefined,
+        cacheHitRate: u.cache_hit_rate,
+        favoriteModel: u.favorite_model,
       }))
     }
     return (adminReport?.users ?? [])
@@ -688,6 +690,7 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
       .map((u) => ({
         user: u.user,
         name: u.user_name,
+        isSelf: false,
         requests: u.requests,
         inputTokens: u.input_tokens,
         outputTokens: u.output_tokens,
@@ -695,6 +698,7 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
         activeSeconds: u.active_seconds,
         activeShare: u.active_share,
         cacheHitRate: u.cache_hit_rate as number | undefined,
+        favoriteModel: u.favorite_model,
       }))
   }, [params.shared, sharedReport, adminReport])
 
@@ -704,13 +708,19 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
       if (leaderMetric === 'requests') return a.requests - b.requests
       return a.totalTokens - b.totalTokens
     })
-    const values = sorted.map((u) =>
-      leaderMetric === 'active'
-        ? Math.round(u.activeSeconds * 10) / 10
-        : leaderMetric === 'requests'
-          ? u.requests
-          : u.totalTokens,
-    )
+    const selfColor = leaderMetric === 'requests' ? theme.info : theme.ok
+    const values = sorted.map((u) => {
+      const value =
+        leaderMetric === 'active'
+          ? Math.round(u.activeSeconds * 10) / 10
+          : leaderMetric === 'requests'
+            ? u.requests
+            : u.totalTokens
+      if (u.isSelf) {
+        return { value, itemStyle: { color: selfColor, borderRadius: [0, 4, 4, 0] } }
+      }
+      return value
+    })
     const tip = baseTooltip(theme)
     const color =
       leaderMetric === 'active' ? theme.purple : leaderMetric === 'requests' ? theme.ok : theme.info
@@ -1164,11 +1174,12 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
             <span class="badge info">{isPortal ? 'TEAM VIEW' : 'SHARED VIEW'}</span>
             <span>
               {isPortal ? (
-                'Aggregated team usage without client names, pause states, raw timestamps, or costs.'
+                'Anonymized team usage from the backend. Other users appear as User #1, User #2, etc. No peer names, client names, pause states, raw timestamps, or costs are included.'
               ) : (
                 <>
-                  Redacted peer-comparison payload from <span class="mono">/api/v1/shared/usage</span>. No client
-                  names, pause states, raw timestamps, or costs are included.
+                  Anonymized peer-comparison payload from <span class="mono">/api/v1/shared/usage</span>. Other
+                  users appear as User #1, User #2, etc. No peer names, client names, pause states, raw timestamps,
+                  or costs are included.
                 </>
               )}
             </span>
@@ -1420,7 +1431,11 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                 <h2 class="panel-title">
                   Leaderboard
                   <InfoTip
-                    text="Compare usage across users. Click a bar to filter Activity for that user."
+                    text={
+                      params.shared
+                        ? 'Compare anonymized usage across users. Other users are anonymized server-side as User #1, User #2, etc.'
+                        : 'Compare usage across users. Click a bar to filter Activity for that user.'
+                    }
                     label="About user leaderboard"
                   />
                 </h2>
@@ -1480,8 +1495,10 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                     <tr>
                       <th>User</th>
                       <th class="right">Reqs</th>
+                      <th class="right">Active</th>
                       <th class="right">In / Out</th>
-                      {!params.shared && <th class="right">Cache</th>}
+                      <th class="right">Cache</th>
+                      <th>Top Model</th>
                       <th style={{ width: '130px' }}>Share</th>
                     </tr>
                   </thead>
@@ -1498,19 +1515,27 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
                       >
                         <td class="cell-main">
                           {u.name}
-                          {isPortal && portalStatus && u.user === portalStatus.me.id && (
+                          {(u.isSelf || (isPortal && portalStatus && u.user === portalStatus.me.id)) && (
                             <span class="pill info" style={{ marginLeft: '6px' }}>
                               You
                             </span>
                           )}
                         </td>
                         <td class="right mono num">{formatNumber(u.requests)}</td>
+                        <td class="right mono num muted">{formatDurationSeconds(u.activeSeconds)}</td>
                         <td class="right mono num muted">
                           {formatTokens(u.inputTokens)} / {formatTokens(u.outputTokens)}
                         </td>
-                        {!params.shared && (
-                          <td class="right mono num ok">{formatPercent(u.cacheHitRate, 0)}</td>
-                        )}
+                        <td class="right mono num ok">
+                          {u.cacheHitRate !== undefined ? formatPercent(u.cacheHitRate, 0) : '-'}
+                        </td>
+                        <td
+                          class="mono muted"
+                          style={{ maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          title={u.favoriteModel || undefined}
+                        >
+                          {u.favoriteModel ? shortModelName(u.favoriteModel) : '-'}
+                        </td>
                         <td>
                           <div class="share-cell">
                             <div class="share-bar">

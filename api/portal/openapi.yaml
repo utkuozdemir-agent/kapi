@@ -609,13 +609,14 @@ components:
           type: integer
     MemberReservation:
       type: object
-      required: [kind, user_name, is_mine, self_reserved]
+      required: [kind, is_mine, self_reserved]
       properties:
         kind:
           type: string
           enum: [manual, auto]
         user_name:
           type: string
+          description: Holder display name. Omitted for non-admin callers when another user holds the reservation.
         is_mine:
           type: boolean
         self_reserved:
@@ -1702,6 +1703,7 @@ components:
           format: double
     SharedUserEntry:
       type: object
+      description: Aggregated per-user usage entry. Other users' IDs and names are anonymized server-side (peer_N / User #N).
       required:
         - user
         - user_name
@@ -1716,10 +1718,16 @@ components:
           type: string
         user_name:
           type: string
+        is_self:
+          type: boolean
+          description: True when this entry belongs to the target/authenticated caller.
         requests:
           type: integer
           format: int64
         input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
           type: integer
           format: int64
         output_tokens:
@@ -1728,9 +1736,14 @@ components:
         total_tokens:
           type: integer
           format: int64
+        cache_hit_rate:
+          type: number
+          format: double
         active_seconds:
           type: number
           format: double
         active_share:
           type: number
           format: double
+        favorite_model:
+          type: string

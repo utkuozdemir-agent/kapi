@@ -147,10 +147,11 @@ type Decision struct {
 	HTTPStatus           int
 	Reason               string
 	Message              string
-	AvailableAt          int64 // 0 = now, -1 = indefinite, >0 = unix seconds
-	RetryAfterSeconds    int   // >0 only for short retryable denials (always <= 60)
-	NoRetry              bool  // true sets x-should-retry: false
-	ConcurrencyLimit     int   // >0 when upstream concurrency cap applies to this request
+	AdminMessage         string // Optional internal/admin detail (e.g. reservation holder name). Never sent to denied clients.
+	AvailableAt          int64  // 0 = now, -1 = indefinite, >0 = unix seconds
+	RetryAfterSeconds    int    // >0 only for short retryable denials (always <= 60)
+	NoRetry              bool   // true sets x-should-retry: false
+	ConcurrencyLimit     int    // >0 when upstream concurrency cap applies to this request
 	ConcurrencyAvailable int
 }
 
@@ -1160,12 +1161,17 @@ func (e *Engine) AdmitWithOptions(
 		if res.UserID != userID {
 			holderName := e.cfg.Users[res.UserID].Name
 			avail := e.earliestAvailableInGroupLocked(groupID, userID, now)
+			clientReason := res.Reason
+			if res.SelfReserved {
+				clientReason = ""
+			}
 
 			return Decision{
-				HTTPStatus:  http.StatusServiceUnavailable,
-				Reason:      "reservation",
-				Message:     formatGroupReservationDenied(targetLabel, holderName, res.EndAt, res.Reason),
-				AvailableAt: avail,
+				HTTPStatus:   http.StatusServiceUnavailable,
+				Reason:       "reservation",
+				Message:      formatGroupReservationDenied(targetLabel, "", res.EndAt, clientReason),
+				AdminMessage: formatGroupReservationDenied(targetLabel, holderName, res.EndAt, res.Reason),
+				AvailableAt:  avail,
 			}, nil
 		}
 
@@ -1308,10 +1314,11 @@ func (e *Engine) checkAutoReserveAdmissionLocked(
 	avail := e.earliestAvailableInGroupLocked(groupID, userID, now)
 
 	return false, &Decision{
-		HTTPStatus:  http.StatusServiceUnavailable,
-		Reason:      "auto_reserve",
-		Message:     fmt.Sprintf("%s is currently in use by %s (auto-reserved)", targetLabel, holderName),
-		AvailableAt: avail,
+		HTTPStatus:   http.StatusServiceUnavailable,
+		Reason:       "auto_reserve",
+		Message:      targetLabel + " is currently in use by another user (auto-reserved)",
+		AdminMessage: fmt.Sprintf("%s is currently in use by %s (auto-reserved)", targetLabel, holderName),
+		AvailableAt:  avail,
 	}
 }
 
@@ -3468,7 +3475,8 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 	}
 
 	primarySnap := e.resolvePrimaryStatusSnapshotLocked(snap, userID, access, now)
-	applyStatusAccess(&out, primarySnap, access, e.state.UserPauses[userID])
+	isAdmin := e.cfg.Users[userID].Role == config.RoleAdmin
+	applyStatusAccess(&out, primarySnap, access, e.state.UserPauses[userID], isAdmin)
 
 	if out.Available {
 		if blocked, bs, bAvail := e.checkBudgetsLocked(userID, now); blocked {
@@ -3516,6 +3524,7 @@ func (e *Engine) resolvePrimaryStatusSnapshotLocked(
 		if e.userAccessStateInGroupLocked(g.ID, userID, now) == access {
 			snap.ReservationHolder = g.ReservationHolder
 			snap.ReservationReason = g.ReservationReason
+			snap.ReservationSelfReserved = g.ReservationSelfReserved
 			return snap
 		}
 	}
@@ -3523,33 +3532,47 @@ func (e *Engine) resolvePrimaryStatusSnapshotLocked(
 	return snap
 }
 
-func applyStatusAccess(out *UserStatus, snap Snapshot, access AccessState, pause *UserPause) {
+func resolveAccessFields(
+	access AccessState,
+	holder, reason string,
+	selfReserved bool,
+	pause *UserPause,
+	isAdmin bool,
+) (status string, available bool, outHolder, outReason string) {
 	switch access {
 	case AccessAllowed:
-		out.Status = "available"
-		out.Available = true
+		return "available", true, "", ""
 	case AccessHoldingReservation:
-		out.Status = "holding_reservation"
-		out.Available = true
-		out.Holder = snap.ReservationHolder
-		out.Reason = snap.ReservationReason
+		return "holding_reservation", true, holder, reason
 	case AccessHoldingAutoReserve:
-		out.Status = "holding_auto_reserve"
-		out.Available = true
-		out.Holder = snap.ReservationHolder
+		return "holding_auto_reserve", true, holder, ""
 	case AccessDeniedReservation:
-		out.Status = "reserved"
-		out.Holder = snap.ReservationHolder
-		out.Reason = snap.ReservationReason
-	case AccessDeniedAutoReserve:
-		out.Status = "auto_reserved"
-		out.Holder = snap.ReservationHolder
-	case AccessDeniedBlocked, AccessDeniedBlockedIndef:
-		out.Status = "paused"
-		if pause != nil {
-			out.Reason = pause.Reason
+		if isAdmin {
+			outHolder = holder
 		}
+		if isAdmin || !selfReserved {
+			outReason = reason
+		}
+		return "reserved", false, outHolder, outReason
+	case AccessDeniedAutoReserve:
+		if isAdmin {
+			outHolder = holder
+		}
+		return "auto_reserved", false, outHolder, ""
+	case AccessDeniedBlocked, AccessDeniedBlockedIndef:
+		if pause != nil {
+			outReason = pause.Reason
+		}
+		return "paused", false, "", outReason
+	default:
+		return "", false, "", ""
 	}
+}
+
+func applyStatusAccess(out *UserStatus, snap Snapshot, access AccessState, pause *UserPause, isAdmin bool) {
+	out.Status, out.Available, out.Holder, out.Reason = resolveAccessFields(
+		access, snap.ReservationHolder, snap.ReservationReason, snap.ReservationSelfReserved, pause, isAdmin,
+	)
 }
 
 func (e *Engine) buildUserGroupStatusLocked(g config.NamedGroup, userID string, now time.Time) UserGroupStatus {
@@ -3573,7 +3596,8 @@ func (e *Engine) buildUserGroupStatusLocked(g config.NamedGroup, userID string, 
 
 	gAccess := e.userAccessStateInGroupLocked(g.ID, userID, now)
 	gAvailUnix := e.earliestAvailableInGroupLocked(g.ID, userID, now)
-	applyUserGroupAccess(&ugs, gs, gAccess, e.state.UserPauses[userID])
+	isAdmin := e.cfg.Users[userID].Role == config.RoleAdmin
+	applyUserGroupAccess(&ugs, gs, gAccess, e.state.UserPauses[userID], isAdmin)
 	if ugs.Available {
 		if blocked, bs, bAvail := e.checkBudgetsLocked(userID, now); blocked {
 			ugs.Status = "budget_exhausted"
@@ -3604,33 +3628,10 @@ func (e *Engine) buildUserGroupStatusLocked(g config.NamedGroup, userID string, 
 	return ugs
 }
 
-func applyUserGroupAccess(ugs *UserGroupStatus, gs GroupSnapshot, access AccessState, pause *UserPause) {
-	switch access {
-	case AccessAllowed:
-		ugs.Status = "available"
-		ugs.Available = true
-	case AccessHoldingReservation:
-		ugs.Status = "holding_reservation"
-		ugs.Available = true
-		ugs.Holder = gs.ReservationHolder
-		ugs.Reason = gs.ReservationReason
-	case AccessHoldingAutoReserve:
-		ugs.Status = "holding_auto_reserve"
-		ugs.Available = true
-		ugs.Holder = gs.ReservationHolder
-	case AccessDeniedReservation:
-		ugs.Status = "reserved"
-		ugs.Holder = gs.ReservationHolder
-		ugs.Reason = gs.ReservationReason
-	case AccessDeniedAutoReserve:
-		ugs.Status = "auto_reserved"
-		ugs.Holder = gs.ReservationHolder
-	case AccessDeniedBlocked, AccessDeniedBlockedIndef:
-		ugs.Status = "paused"
-		if pause != nil {
-			ugs.Reason = pause.Reason
-		}
-	}
+func applyUserGroupAccess(ugs *UserGroupStatus, gs GroupSnapshot, access AccessState, pause *UserPause, isAdmin bool) {
+	ugs.Status, ugs.Available, ugs.Holder, ugs.Reason = resolveAccessFields(
+		access, gs.ReservationHolder, gs.ReservationReason, gs.ReservationSelfReserved, pause, isAdmin,
+	)
 }
 
 func sanitizeReason(raw string) string {
@@ -3674,9 +3675,14 @@ func formatMaintenanceDenied(reason string) string {
 
 func formatGroupReservationDenied(targetLabel, holder string, endAt *time.Time, reason string) string {
 	var base string
-	if endAt == nil {
+	switch {
+	case holder == "" && endAt == nil:
+		base = targetLabel + " is reserved indefinitely"
+	case holder == "":
+		base = fmt.Sprintf("%s is reserved until %s", targetLabel, endAt.UTC().Format(time.RFC3339))
+	case endAt == nil:
 		base = fmt.Sprintf("%s is reserved for %s indefinitely", targetLabel, holder)
-	} else {
+	default:
 		base = fmt.Sprintf("%s is reserved for %s until %s", targetLabel, holder, endAt.UTC().Format(time.RFC3339))
 	}
 

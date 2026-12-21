@@ -280,12 +280,14 @@ func TestAutoReserveCooldownExtendReasonAndSelfStatus(t *testing.T) {
 	require.False(t, dec.Allowed)
 	require.Equal(t, http.StatusServiceUnavailable, dec.HTTPStatus)
 	require.Contains(t, dec.Message, "(running benchmarks)")
+	require.NotContains(t, dec.Message, "Alice")
+	require.Contains(t, dec.AdminMessage, "Alice")
 
-	// #25: StatusForUser reports caller's own availability and models.
+	// #25: StatusForUser reports caller's own availability and models without leaking holder names to members.
 	bobStatus := eng.StatusForUser("bob", "bob_cli")
 	require.False(t, bobStatus.Available)
 	require.Equal(t, "reserved", bobStatus.Status)
-	require.Equal(t, "Alice", bobStatus.Holder)
+	require.Empty(t, bobStatus.Holder)
 	require.Equal(t, "running benchmarks", bobStatus.Reason)
 	require.NotNil(t, bobStatus.AvailableAt)
 	require.Equal(t, []string{"m1"}, bobStatus.Models)

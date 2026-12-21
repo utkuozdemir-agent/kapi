@@ -172,17 +172,24 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
   } else if (res?.kind === 'manual' && !res.is_mine) {
     stateClass = 'state-manual'
     badgeTone = 'purple'
-    badgeText = `RESERVED · ${res.user_name}`
-    detail = res.until
-      ? `Until ${formatClockWithRemaining(res.until, nowMs)}.`
-      : 'Indefinite exclusive reservation.'
+    badgeText = res.user_name ? `RESERVED · ${res.user_name}` : 'RESERVED'
+    if (res.user_name) {
+      detail = res.until
+        ? `Until ${formatClockWithRemaining(res.until, nowMs)}.`
+        : 'Indefinite exclusive reservation.'
+    } else {
+      detail = res.until
+        ? `Reserved by another user until ${formatClockWithRemaining(res.until, nowMs)}.`
+        : 'Reserved by another user indefinitely.'
+    }
     subReason = res.reason ?? ''
   } else if (res?.kind === 'auto' && !res.is_mine) {
     stateClass = 'state-auto'
     badgeTone = 'info'
-    badgeText = `AUTO-RESERVED · ${res.user_name}`
+    badgeText = res.user_name ? `AUTO-RESERVED · ${res.user_name}` : 'AUTO-RESERVED'
     if (res.in_use) {
-      detail = `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.`
+      const subject = res.user_name ? 'In use' : 'In use by another user'
+      detail = `${subject}, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.`
     } else if (res.until) {
       detail = `Until ${formatClockWithRemaining(res.until, nowMs)}.`
     } else {

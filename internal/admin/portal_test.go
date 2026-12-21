@@ -394,7 +394,7 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stRec.Body.Bytes(), &st))
 	require.Equal(t, "bob", st.Me.Id)
 	require.Empty(t, st.Requests)
-	require.Equal(t, []string{"Alice"}, st.ActiveUsers)
+	require.Equal(t, []string{"User #1"}, st.ActiveUsers)
 	require.Len(t, st.Models, 2)
 	byID := make(map[string]portalapi.MemberModel, len(st.Models))
 	for _, m := range st.Models {
@@ -982,4 +982,119 @@ func TestPortalModelMetadataAndPrivacy(t *testing.T) {
 			require.True(t, *m.Capabilities.Tools)
 		}
 	}
+}
+
+func TestPortalRedactsReservationHolderFromMembers(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t, 2*time.Hour)
+	require.NoError(t, f.eng.SetReservation("alice", time.Hour))
+
+	// Simulate a pre-existing SQLite denial row containing Alice's name.
+	f.act.Record(activity.Record{
+		At:           time.Now().UTC(),
+		Upstream:     "default",
+		Listener:     "trusted_proxy",
+		UserID:       "bob",
+		UserName:     "Bob",
+		ClientID:     "bob_trusted",
+		Model:        portalMemberModelID,
+		Endpoint:     "/v1/chat/completions",
+		Kind:         activity.KindChat,
+		Status:       http.StatusServiceUnavailable,
+		Denied:       true,
+		Reason:       "reservation",
+		ReasonDetail: "Server is reserved for Alice indefinitely",
+	})
+	f.act.Flush()
+
+	// Member sees neither status holder nor persisted ReasonDetail holder name.
+	statusRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, statusRec.Code)
+	require.NotContains(t, statusRec.Body.String(), "Alice")
+
+	var bobSt portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(statusRec.Body.Bytes(), &bobSt))
+	require.NotNil(t, bobSt.Reservation)
+	require.Nil(t, bobSt.Reservation.UserName)
+	require.NotNil(t, bobSt.SelfReservation.BlockedReason)
+	require.NotContains(t, *bobSt.SelfReservation.BlockedReason, "Alice")
+
+	actRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/activity", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, actRec.Code)
+	require.NotContains(t, actRec.Body.String(), "Alice")
+
+	// Admin still sees the holder name on their own status view.
+	adminRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalAliceIdentity, "", nil)
+	require.Equal(t, http.StatusOK, adminRec.Code)
+	var aliceSt portalapi.MemberStatus
+	require.NoError(t, json.Unmarshal(adminRec.Body.Bytes(), &aliceSt))
+	require.NotNil(t, aliceSt.Reservation)
+	require.NotNil(t, aliceSt.Reservation.UserName)
+	require.Equal(t, "Alice", *aliceSt.Reservation.UserName)
+
+	// Another member's self-reservation personal reason is hidden from Bob, visible to admin Alice.
+	require.NoError(t, f.eng.CancelReservation())
+	require.NoError(t, f.eng.SetSelfReservation("carol", 30*time.Minute, "private_carol_note"))
+	bobSelfResRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, bobSelfResRec.Code)
+	require.NotContains(t, bobSelfResRec.Body.String(), "Carol")
+	require.NotContains(t, bobSelfResRec.Body.String(), "private_carol_note")
+	adminSelfResRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalAliceIdentity, "", nil)
+	require.Equal(t, http.StatusOK, adminSelfResRec.Code)
+	require.Contains(t, adminSelfResRec.Body.String(), "Carol")
+	require.Contains(t, adminSelfResRec.Body.String(), "private_carol_note")
+}
+
+func TestPortalSharedUsageAnonymizesPeers(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t, 2*time.Hour)
+	now := f.now
+	f.act.Record(activity.Record{
+		At:              now.Add(-10 * time.Minute),
+		Upstream:        "default",
+		Listener:        "trusted_proxy",
+		UserID:          "alice",
+		UserName:        "Alice",
+		ClientID:        "alice_trusted",
+		Model:           portalMemberModelID,
+		Endpoint:        "/v1/chat/completions",
+		Kind:            activity.KindChat,
+		Status:          http.StatusOK,
+		HasUsage:        true,
+		InputTokens:     400,
+		CacheReadTokens: 200,
+		OutputTokens:    100,
+		Duration:        2 * time.Second,
+	})
+	f.act.Flush()
+
+	rec := doReq(f.trustedH, http.MethodGet, "/api/v1/shared/usage?range=7d", portalBobIdentity, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	require.NotContains(t, body, "Alice")
+	require.NotContains(t, body, "alice")
+	require.NotContains(t, body, portalAdminOnlyModelID)
+
+	var rep portalapi.SharedUsageReport
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rep))
+	require.Len(t, rep.Leaderboard, 2)
+
+	var sawBob, sawAnonAlice bool
+	for _, entry := range rep.Leaderboard {
+		if entry.IsSelf != nil && *entry.IsSelf {
+			require.Equal(t, "bob", entry.User)
+			sawBob = true
+		} else {
+			require.True(t, strings.HasPrefix(entry.User, "peer_"))
+			require.True(t, strings.HasPrefix(entry.UserName, "User #"))
+			require.NotNil(t, entry.CacheHitRate)
+			require.NotNil(t, entry.FavoriteModel)
+			require.Equal(t, portalMemberModelID, *entry.FavoriteModel)
+			sawAnonAlice = true
+		}
+	}
+	require.True(t, sawBob)
+	require.True(t, sawAnonAlice)
 }
