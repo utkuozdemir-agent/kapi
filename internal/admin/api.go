@@ -999,14 +999,15 @@ func (s *Server) buildAdminModel(snap policy.Snapshot, m string, ranks map[strin
 		modelUpstreams = &cp
 	}
 	am := api.Model{
-		Id:            m,
-		Kind:          &kind,
-		Upstream:      optional(snap.ModelUpstreams[m]),
-		Upstreams:     modelUpstreams,
-		MemberEnabled: snap.ModelMemberEnabled[m],
-		LastUsed:      optional(snap.ModelLastUsed[m]),
-		Url:           optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
-		Runtime:       apiModelRuntime(snap.ModelRuntime, m),
+		Id:                    m,
+		Kind:                  &kind,
+		Upstream:              optional(snap.ModelUpstreams[m]),
+		Upstreams:             modelUpstreams,
+		MemberEnabled:         snap.ModelMemberEnabled[m],
+		MemberAccessChangedAt: optional(snap.ModelMemberChangedAt[m]),
+		LastUsed:              optional(snap.ModelLastUsed[m]),
+		Url:                   optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
+		Runtime:               apiModelRuntime(snap.ModelRuntime, m),
 	}
 
 	tags := make([]string, 0, len(mc.Tags))

@@ -652,13 +652,16 @@ type Model struct {
 	Kind            *ModelKind         `json:"kind,omitempty"`
 	LastUsed        *time.Time         `json:"last_used,omitempty"`
 	MaxOutputTokens *int               `json:"max_output_tokens,omitempty"`
-	MemberEnabled   bool               `json:"member_enabled"`
-	Runtime         *ModelRuntime      `json:"runtime,omitempty"`
-	Scores          *ModelScores       `json:"scores,omitempty"`
-	Tags            *[]string          `json:"tags,omitempty"`
-	Upstream        *string            `json:"upstream,omitempty"`
-	Upstreams       *[]string          `json:"upstreams,omitempty"`
-	Url             *string            `json:"url,omitempty"`
+
+	// MemberAccessChangedAt Timestamp when default member access for this model was last changed.
+	MemberAccessChangedAt *time.Time    `json:"member_access_changed_at,omitempty"`
+	MemberEnabled         bool          `json:"member_enabled"`
+	Runtime               *ModelRuntime `json:"runtime,omitempty"`
+	Scores                *ModelScores  `json:"scores,omitempty"`
+	Tags                  *[]string     `json:"tags,omitempty"`
+	Upstream              *string       `json:"upstream,omitempty"`
+	Upstreams             *[]string     `json:"upstreams,omitempty"`
+	Url                   *string       `json:"url,omitempty"`
 }
 
 // ModelAccess defines model for ModelAccess.

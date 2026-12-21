@@ -40,9 +40,14 @@ export function formatElapsedMs(ms: number | undefined): string {
   if (secs < 60) {
     return `${secs}s`
   }
-  const mins = Math.floor(secs / 60)
-  const rem = secs % 60
-  return `${mins}m${rem < 10 ? '0' : ''}${rem}s`
+  if (secs < 3600) {
+    const mins = Math.floor(secs / 60)
+    const rem = secs % 60
+    return `${mins}m${rem < 10 ? '0' : ''}${rem}s`
+  }
+  const hours = Math.floor(secs / 3600)
+  const mins = Math.floor((secs % 3600) / 60)
+  return `${hours}h${mins < 10 ? '0' : ''}${mins}m`
 }
 
 export function formatCompactDuration(ms: number): string {
@@ -315,17 +320,51 @@ export function formatDurationSeconds(sec: number | undefined): string {
   if (sec === undefined || sec === null || Number.isNaN(sec) || sec <= 0) {
     return '0s'
   }
+  if (sec < 10) {
+    return `${sec.toFixed(1)}s`
+  }
   if (sec < 60) {
-    return `${sec < 10 ? sec.toFixed(1) : Math.round(sec)}s`
+    const rounded = Math.round(sec)
+    return rounded === 60 ? '1m' : `${rounded}s`
   }
   if (sec < 3600) {
-    const mins = Math.floor(sec / 60)
-    const rem = Math.round(sec % 60)
+    const totalSecs = Math.round(sec)
+    if (totalSecs >= 3600) {
+      return '1h'
+    }
+    const mins = Math.floor(totalSecs / 60)
+    const rem = totalSecs % 60
     return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
   }
-  const hours = Math.floor(sec / 3600)
-  const mins = Math.round((sec % 3600) / 60)
-  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+  const hourSec = 3600
+  const daySec = 86400
+  if (sec < daySec) {
+    const totalMins = Math.round(sec / 60)
+    if (totalMins >= 1440) {
+      return '1d'
+    }
+    const hours = Math.floor(totalMins / 60)
+    const mins = totalMins % 60
+    return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+  }
+  if (sec < 30 * daySec) {
+    const totalHours = Math.round(sec / hourSec)
+    if (totalHours >= 720) {
+      return '1mo'
+    }
+    const days = Math.floor(totalHours / 24)
+    const hours = totalHours % 24
+    return hours > 0 ? `${days}d ${hours}h` : `${days}d`
+  }
+  const totalDays = Math.round(sec / daySec)
+  if (totalDays < 365) {
+    const months = Math.floor(totalDays / 30)
+    const days = totalDays % 30
+    return days > 0 ? `${months}mo ${days}d` : `${months}mo`
+  }
+  const years = Math.floor(totalDays / 365)
+  const months = Math.floor((totalDays % 365) / 30)
+  return months > 0 ? `${years}y ${months}mo` : `${years}y`
 }
 
 export function formatPercent(ratio: number | undefined, digits = 1): string {

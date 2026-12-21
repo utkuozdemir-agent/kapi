@@ -12,7 +12,14 @@ import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { ModelRuntimeBadge } from '../components/ModelRuntimeBadge'
 import { Popover } from '../components/Popover'
-import { computeScoreRanges, formatAge, scoreTone, scoreTooltip, upstreamDisplayName } from '../format'
+import {
+  computeScoreRanges,
+  formatAge,
+  formatTimestamp,
+  scoreTone,
+  scoreTooltip,
+  upstreamDisplayName,
+} from '../format'
 
 interface ModelsViewProps {
   status: Status
@@ -472,6 +479,11 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                               role="switch"
                               aria-checked={m.member_enabled}
                               aria-label={`Default member access for ${m.id}`}
+                              title={
+                                m.member_access_changed_at
+                                  ? `Changed ${formatAge(m.member_access_changed_at, nowMs)} (${formatTimestamp(m.member_access_changed_at)})`
+                                  : undefined
+                              }
                               disabled={busyKey === m.id || busyKey === 'all'}
                               onClick={() => void toggleModel(m)}
                             >

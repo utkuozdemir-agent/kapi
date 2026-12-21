@@ -144,7 +144,7 @@ a:hover {
 .shell {
   max-width: 1280px;
   margin: 0 auto;
-  padding: 12px 18px 40px;
+  padding: 12px max(14px, env(safe-area-inset-right)) 40px max(14px, env(safe-area-inset-left));
 }
 
 /* Header */
@@ -160,8 +160,10 @@ a:hover {
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .brand {
@@ -335,7 +337,13 @@ a:hover {
   padding: 0 9px;
   cursor: pointer;
   white-space: nowrap;
-  max-width: 280px;
+  max-width: min(280px, 100%);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.proxy-chip-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -942,6 +950,15 @@ a.pill-list.scores:hover .pill {
   max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  background:
+    linear-gradient(to right, var(--card) 30%, transparent),
+    linear-gradient(to left, var(--card) 30%, transparent),
+    radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, 0.24), transparent),
+    radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.24), transparent);
+  background-repeat: no-repeat;
+  background-size: 24px 100%, 24px 100%, 10px 100%, 10px 100%;
+  background-position: left center, right center, left center, right center;
+  background-attachment: local, local, scroll, scroll;
 }
 
 table.data {
@@ -968,6 +985,20 @@ table.data td {
   padding: 8px 12px;
   border-bottom: 1px solid var(--line-subtle);
   vertical-align: middle;
+}
+
+table.data th:first-child,
+table.data td:first-child {
+  padding-left: 14px;
+}
+
+table.data th:last-child,
+table.data td:last-child {
+  padding-right: 14px;
+}
+
+.nowrap {
+  white-space: nowrap;
 }
 
 table.data tbody tr:last-child td {
@@ -1119,23 +1150,18 @@ table.users-table tbody td {
 }
 
 .popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 40;
-  min-width: 260px;
+  position: fixed;
+  z-index: 90;
+  min-width: 240px;
   max-width: min(340px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 12px;
   box-shadow: var(--shadow);
   text-align: left;
-}
-
-.popover.align-left {
-  right: auto;
-  left: 0;
 }
 
 .popover-title {
@@ -1919,12 +1945,14 @@ table.users-table tbody td {
   display: inline-flex;
   align-items: center;
   vertical-align: middle;
+  flex-shrink: 0;
 }
 
 .info-tip-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   width: 18px;
   height: 18px;
   padding: 0;
@@ -1947,7 +1975,7 @@ table.users-table tbody td {
 .info-tip-popup {
   position: fixed;
   z-index: 100;
-  max-width: 290px;
+  max-width: min(290px, calc(100vw - 24px));
   padding: 8px 11px;
   border-radius: 7px;
   border: 1px solid var(--line);
@@ -2532,6 +2560,7 @@ table.users-table tbody td {
   align-items: center;
   gap: 7px;
   font-size: 12.5px;
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

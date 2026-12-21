@@ -647,6 +647,10 @@ components:
         admin_only:
           type: boolean
           description: Present and true only for admin callers when the model is turned off for members.
+        disabled_since:
+          type: string
+          format: date-time
+          description: Timestamp when the model was last turned off for members, when known.
         kind:
           $ref: "#/components/schemas/ModelKind"
         upstream:

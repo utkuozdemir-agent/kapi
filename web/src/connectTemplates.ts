@@ -22,6 +22,10 @@ export interface ConnectModel {
   context_window?: number
   max_output_tokens?: number
   capabilities?: ConnectModelCapabilities
+  member_enabled?: boolean
+  admin_only?: boolean
+  member_access_changed_at?: string
+  disabled_since?: string
 }
 
 export type ConnectAuthMode = 'trusted' | 'api_key'

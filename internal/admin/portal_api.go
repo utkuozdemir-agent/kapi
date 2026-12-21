@@ -1017,6 +1017,9 @@ func (s *Server) buildMemberModel(
 		v := true
 		pm.AdminOnly = &v
 	}
+	if !snap.ModelMemberEnabled[modelID] && (isAdmin || !allowed) {
+		pm.DisabledSince = optional(snap.ModelMemberChangedAt[modelID])
+	}
 
 	tags := make([]string, 0, len(mc.Tags))
 	for _, raw := range mc.Tags {

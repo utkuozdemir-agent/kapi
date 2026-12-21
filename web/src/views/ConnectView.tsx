@@ -21,7 +21,9 @@ import {
 import {
   computeScoreRanges,
   denialReasonDescription,
+  formatAge,
   formatElapsedMs,
+  formatTimestamp,
   scoreTone,
 } from '../format'
 import { listMyActivity, type MemberStatus, type PortalActivityEvent } from '../portalApi'
@@ -597,6 +599,8 @@ export function ConnectView({
                     const ocr = isOcrTagged(m)
                     const ctxLabel = formatContextWindow(m.context_window)
                     const caps = capabilityLabels(m)
+                    const adminOnly = Boolean(m.admin_only || m.member_enabled === false)
+                    const offSince = m.disabled_since || m.member_access_changed_at
                     return (
                       <label key={m.id} class={`connect-model-row ${checked ? 'checked' : ''}`}>
                         <input
@@ -619,6 +623,19 @@ export function ConnectView({
                         ))}
                         {ocr && (
                           <span class="muted connect-model-hint">OCR, unchecked by default</span>
+                        )}
+                        {adminOnly && (
+                          <>
+                            <span class="pill purple">Admin only</span>
+                            <span
+                              class="muted connect-model-hint"
+                              title={offSince ? formatTimestamp(offSince) : undefined}
+                            >
+                              {offSince
+                                ? `Off for members (${formatAge(offSince, nowMs ?? Date.now())})`
+                                : 'Off for members'}
+                            </span>
+                          </>
                         )}
                         {m.scores?.overall !== undefined && (
                           <span

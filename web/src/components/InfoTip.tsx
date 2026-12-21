@@ -1,5 +1,8 @@
 import type { ComponentChildren } from 'preact'
+import { createPortal } from 'preact/compat'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+
+import { computeTooltipPosition } from '../viewport'
 
 interface InfoTipLink {
   label: string
@@ -72,27 +75,13 @@ export function InfoTip({
 
     const tr = triggerEl.getBoundingClientRect()
     const pr = popupEl.getBoundingClientRect()
-    const margin = 10
-    const gap = 8
-
-    const triggerCenter = tr.left + tr.width / 2
-    let left = triggerCenter - pr.width / 2
-    if (left < margin) {
-      left = margin
-    } else if (left + pr.width > window.innerWidth - margin) {
-      left = window.innerWidth - margin - pr.width
-    }
-
-    const above = tr.bottom + gap + pr.height > window.innerHeight - margin && tr.top > pr.height + gap + margin
-    const top = above ? tr.top - gap - pr.height : tr.bottom + gap
-    const arrowLeft = Math.max(12, Math.min(pr.width - 12, triggerCenter - left))
-
-    setCoords({
-      left: Math.round(left),
-      top: Math.round(top),
-      arrowLeft: Math.round(arrowLeft),
-      above,
-    })
+    setCoords(
+      computeTooltipPosition(
+        tr,
+        { width: pr.width, height: pr.height },
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    )
   }, [])
 
   useLayoutEffect(() => {
@@ -174,43 +163,45 @@ export function InfoTip({
           </svg>
         )}
       </button>
-      {open && (
-        <div
-          ref={popupRef}
-          role="tooltip"
-          class={`info-tip-popup ${coords?.above ? 'above' : 'below'} ${interactive ? 'interactive' : ''}`}
-          style={{
-            left: coords ? `${coords.left}px` : '-9999px',
-            top: coords ? `${coords.top}px` : '-9999px',
-            visibility: coords ? 'visible' : 'hidden',
-          }}
-          onMouseEnter={interactive ? openNow : undefined}
-          onMouseLeave={interactive ? scheduleClose : undefined}
-          onBlur={interactive ? handleBlur : undefined}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <span
-            class="info-tip-arrow"
-            style={{ left: coords ? `${coords.arrowLeft}px` : '50%' }}
-          />
-          <div>{text}</div>
-          {link && (
-            <a
-              class="info-tip-link"
-              href={link.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {link.label}
-              <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4.5 2.5h5v5" />
-                <path d="M9.5 2.5L3 9" />
-              </svg>
-            </a>
-          )}
-        </div>
-      )}
+      {open &&
+        createPortal(
+          <div
+            ref={popupRef}
+            role="tooltip"
+            class={`info-tip-popup ${coords?.above ? 'above' : 'below'} ${interactive ? 'interactive' : ''}`}
+            style={{
+              left: coords ? `${coords.left}px` : '-9999px',
+              top: coords ? `${coords.top}px` : '-9999px',
+              visibility: coords ? 'visible' : 'hidden',
+            }}
+            onMouseEnter={interactive ? openNow : undefined}
+            onMouseLeave={interactive ? scheduleClose : undefined}
+            onBlur={interactive ? handleBlur : undefined}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span
+              class="info-tip-arrow"
+              style={{ left: coords ? `${coords.arrowLeft}px` : '50%' }}
+            />
+            <div>{text}</div>
+            {link && (
+              <a
+                class="info-tip-link"
+                href={link.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {link.label}
+                <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 2.5h5v5" />
+                  <path d="M9.5 2.5L3 9" />
+                </svg>
+              </a>
+            )}
+          </div>,
+          document.body,
+        )}
     </span>
   )
 }

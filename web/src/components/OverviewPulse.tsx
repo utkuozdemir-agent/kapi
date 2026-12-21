@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 
 import { getUsage, type UsageReport } from '../api'
-import { formatElapsedMs, formatTokens } from '../format'
+import { formatDurationSeconds, formatTokens } from '../format'
 import { getMyUsage, type PortalUsageReport } from '../portalApi'
 import { InfoTip } from './InfoTip'
 
@@ -169,8 +169,15 @@ export function OverviewPulse({ mode, previewUserId, compact, onNavigate }: Over
                 </div>
                 <div class="pulse-inline-item">
                   <span class="pulse-inline-label">Active Compute</span>
-                  <span class="pulse-inline-value num">
-                    {formatElapsedMs((summary?.active_seconds ?? 0) * 1000)}
+                  <span
+                    class="pulse-inline-value num"
+                    title={
+                      (summary?.active_seconds ?? 0) >= 3600
+                        ? `${((summary?.active_seconds ?? 0) / 3600).toFixed(1)} hours total`
+                        : undefined
+                    }
+                  >
+                    {formatDurationSeconds(summary?.active_seconds)}
                   </span>
                   {actDelta && <span class="muted pulse-inline-delta">{actDelta}</span>}
                 </div>
@@ -196,8 +203,15 @@ export function OverviewPulse({ mode, previewUserId, compact, onNavigate }: Over
                 </div>
                 <div class="kpi-card">
                   <div class="kpi-label">Active Compute</div>
-                  <div class="kpi-value num">
-                    {formatElapsedMs((summary?.active_seconds ?? 0) * 1000)}
+                  <div
+                    class="kpi-value num"
+                    title={
+                      (summary?.active_seconds ?? 0) >= 3600
+                        ? `${((summary?.active_seconds ?? 0) / 3600).toFixed(1)} hours total`
+                        : undefined
+                    }
+                  >
+                    {formatDurationSeconds(summary?.active_seconds)}
                   </div>
                   <div class="kpi-sub">{actDelta ?? 'Summed request time'}</div>
                 </div>

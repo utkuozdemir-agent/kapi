@@ -89,6 +89,7 @@ type PersistedState struct {
 	Reservations                 map[string]*Reservation  `yaml:"reservations,omitempty"`
 	UserPauses                   map[string]*UserPause    `yaml:"user_pauses,omitempty"`
 	ModelMemberEnabled           map[string]bool          `yaml:"model_member_enabled,omitempty"`
+	ModelMemberChangedAt         map[string]time.Time     `yaml:"model_member_changed_at,omitempty"`
 	UserModelAccess              []UserModelAccessRule    `yaml:"user_model_access,omitempty"`
 	UserAutoReserveEnabled       map[string]bool          `yaml:"user_auto_reserve_enabled,omitempty"`
 	UserAutoReserveCooldown      map[string]string        `yaml:"user_auto_reserve_cooldown,omitempty"`
@@ -373,6 +374,7 @@ type Snapshot struct {
 	DiscoveredModels             []string
 	StaleModels                  []string
 	ModelMemberEnabled           map[string]bool
+	ModelMemberChangedAt         map[string]time.Time
 	ModelKinds                   map[string]string
 	ModelContextWindows          map[string]int
 	ModelCapabilities            map[string]config.ModelCapabilities
@@ -501,6 +503,7 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 			Reservations:            make(map[string]*Reservation),
 			UserPauses:              make(map[string]*UserPause),
 			ModelMemberEnabled:      make(map[string]bool),
+			ModelMemberChangedAt:    make(map[string]time.Time),
 			UserAutoReserveCooldown: make(map[string]string),
 			BudgetResetAt:           make(map[string]time.Time),
 		},
@@ -613,6 +616,10 @@ func (e *Engine) ensureDefaults() []string {
 
 	if e.state.ModelMemberEnabled == nil {
 		e.state.ModelMemberEnabled = make(map[string]bool)
+	}
+
+	if e.state.ModelMemberChangedAt == nil {
+		e.state.ModelMemberChangedAt = make(map[string]time.Time)
 	}
 
 	if e.state.UserAutoReserveCooldown == nil {
@@ -2585,8 +2592,12 @@ func (e *Engine) SetModelMemberEnabledWithOptions(model string, enabled, clearOv
 	}
 
 	prev, existed := e.state.ModelMemberEnabled[model]
+	prevChangedAt, hadChangedAt := e.state.ModelMemberChangedAt[model]
 	prevRules := slices.Clone(e.state.UserModelAccess)
 	e.state.ModelMemberEnabled[model] = enabled
+	if !existed || prev != enabled {
+		e.state.ModelMemberChangedAt[model] = e.now().UTC()
+	}
 	if clearOverrides && len(e.state.UserModelAccess) > 0 {
 		e.state.UserModelAccess = slices.DeleteFunc(
 			slices.Clone(e.state.UserModelAccess),
@@ -2601,6 +2612,11 @@ func (e *Engine) SetModelMemberEnabledWithOptions(model string, enabled, clearOv
 			e.state.ModelMemberEnabled[model] = prev
 		} else {
 			delete(e.state.ModelMemberEnabled, model)
+		}
+		if hadChangedAt {
+			e.state.ModelMemberChangedAt[model] = prevChangedAt
+		} else {
+			delete(e.state.ModelMemberChangedAt, model)
 		}
 		e.state.UserModelAccess = prevRules
 
@@ -2625,9 +2641,14 @@ func (e *Engine) SetAllModelsMemberEnabledWithOptions(enabled, clearOverrides bo
 	}
 
 	prev := maps.Clone(e.state.ModelMemberEnabled)
+	prevChangedAt := maps.Clone(e.state.ModelMemberChangedAt)
 	prevRules := slices.Clone(e.state.UserModelAccess)
+	now := e.now().UTC()
 	discovered := make(map[string]struct{}, len(e.discoveredModels))
 	for _, m := range e.discoveredModels {
+		if old, existed := e.state.ModelMemberEnabled[m]; !existed || old != enabled {
+			e.state.ModelMemberChangedAt[m] = now
+		}
 		e.state.ModelMemberEnabled[m] = enabled
 		discovered[m] = struct{}{}
 	}
@@ -2643,6 +2664,7 @@ func (e *Engine) SetAllModelsMemberEnabledWithOptions(enabled, clearOverrides bo
 
 	if err := e.saveStateLocked(); err != nil {
 		e.state.ModelMemberEnabled = prev
+		e.state.ModelMemberChangedAt = prevChangedAt
 		e.state.UserModelAccess = prevRules
 
 		return err
@@ -2726,8 +2748,10 @@ func (e *Engine) PruneModel(model string) error {
 		return fmt.Errorf("%w %q", ErrUnknownModel, model)
 	}
 
+	prevChangedAt, hadChangedAt := e.state.ModelMemberChangedAt[model]
 	prevRules := slices.Clone(e.state.UserModelAccess)
 	delete(e.state.ModelMemberEnabled, model)
+	delete(e.state.ModelMemberChangedAt, model)
 	if len(e.state.UserModelAccess) > 0 {
 		e.state.UserModelAccess = slices.DeleteFunc(
 			slices.Clone(e.state.UserModelAccess),
@@ -2739,6 +2763,9 @@ func (e *Engine) PruneModel(model string) error {
 
 	if err := e.saveStateLocked(); err != nil {
 		e.state.ModelMemberEnabled[model] = prev
+		if hadChangedAt {
+			e.state.ModelMemberChangedAt[model] = prevChangedAt
+		}
 		e.state.UserModelAccess = prevRules
 
 		return err
@@ -2821,6 +2848,10 @@ func (e *Engine) UpdateDiscoveredModelsWithRoutes(models []DiscoveredModel, rout
 
 	if e.state.ModelMemberEnabled == nil {
 		e.state.ModelMemberEnabled = make(map[string]bool)
+	}
+
+	if e.state.ModelMemberChangedAt == nil {
+		e.state.ModelMemberChangedAt = make(map[string]time.Time)
 	}
 
 	defaultAllow := e.cfg.Policy.DefaultMemberAccess == config.MemberAccessAllow
@@ -2927,6 +2958,7 @@ func (e *Engine) Snapshot() Snapshot {
 		DiscoveredModels:             slices.Clone(e.discoveredModels),
 		StaleModels:                  e.staleModelsLocked(),
 		ModelMemberEnabled:           make(map[string]bool, len(e.discoveredModels)),
+		ModelMemberChangedAt:         maps.Clone(e.state.ModelMemberChangedAt),
 		ModelKinds:                   maps.Clone(e.modelKinds),
 		ModelContextWindows:          maps.Clone(e.modelContextWindows),
 		ModelCapabilities:            maps.Clone(e.modelCapabilities),

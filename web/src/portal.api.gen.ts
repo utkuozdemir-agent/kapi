@@ -304,6 +304,11 @@ export interface components {
             enabled: boolean;
             /** @description Present and true only for admin callers when the model is turned off for members. */
             admin_only?: boolean;
+            /**
+             * Format: date-time
+             * @description Timestamp when the model was last turned off for members, when known.
+             */
+            disabled_since?: string;
             kind?: components["schemas"]["ModelKind"];
             upstream?: string;
             upstreams?: string[];

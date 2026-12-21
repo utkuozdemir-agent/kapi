@@ -1008,3 +1008,40 @@ func TestSelfReservationGlobalAndPerUserOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestModelMemberChangedAtPersistence(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	statePath := t.TempDir() + "/state.yaml"
+
+	cfg := testConfig()
+	eng, err := policy.New(cfg, statePath, func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	// First toggle (default deny -> allow) records the change timestamp.
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+	require.Equal(t, now, eng.Snapshot().ModelMemberChangedAt["m1"])
+
+	// Re-applying the same state leaves the timestamp unchanged.
+	later := now.Add(time.Hour)
+	now = later
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+	require.Equal(t, time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC), eng.Snapshot().ModelMemberChangedAt["m1"])
+
+	// Toggling back to deny updates the timestamp.
+	require.NoError(t, eng.SetModelMemberEnabled("m1", false))
+	require.Equal(t, later, eng.Snapshot().ModelMemberChangedAt["m1"])
+
+	// Persists across engine reload.
+	reloaded, err := policy.New(cfg, statePath, func() time.Time { return later })
+	require.NoError(t, err)
+	reloaded.UpdateDiscoveredModels([]string{"m1"})
+	require.Equal(t, later, reloaded.Snapshot().ModelMemberChangedAt["m1"])
+
+	// Failed save rolls back the timestamp.
+	require.NoError(t, os.Remove(statePath))
+	require.NoError(t, os.Mkdir(statePath, 0o700))
+	now = later.Add(time.Hour)
+	require.Error(t, reloaded.SetModelMemberEnabled("m1", true))
+	require.Equal(t, later, reloaded.Snapshot().ModelMemberChangedAt["m1"])
+}

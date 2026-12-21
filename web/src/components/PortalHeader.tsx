@@ -69,7 +69,7 @@ export function PortalHeader({ status, previewMode, onNavigate, onNotify }: Port
             title={`Copy proxy URL: ${proxyURL}`}
             aria-label={`Copy proxy URL ${proxyURL}`}
           >
-            <span>{compactURL(proxyURL)}</span>
+            <span class="proxy-chip-text">{compactURL(proxyURL)}</span>
             {copied ? (
               <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3.25 8.5L6.5 11.75L12.75 4.75" />

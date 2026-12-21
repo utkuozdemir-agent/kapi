@@ -19,6 +19,7 @@ import {
   computeScoreRanges,
   formatAge,
   formatElapsedMs,
+  formatTimestamp,
   formatTokens,
   scoreTone,
   scoreTooltip,
@@ -431,7 +432,7 @@ export function PortalOverviewView({
                   const isStreaming = firstMs > 0 || streamed > 0
                   return (
                     <tr key={req.id}>
-                      <td class="mono">{req.model}</td>
+                      <td class="mono nowrap">{req.model}</td>
                       <td class="mono muted">{req.client}</td>
                       <td>
                         <span class="live-stage num">
@@ -669,10 +670,18 @@ export function PortalOverviewView({
                           )}
                           {!m.enabled && (
                             <>
-                              <span class="pill">Disabled by admin</span>
+                              <span class="pill">
+                                {m.disabled_since
+                                  ? `Turned off · ${formatAge(m.disabled_since, nowMs)}`
+                                  : 'Turned off'}
+                              </span>
                               <InfoTip
-                                text="This model is turned off for your account by the administrator."
-                                label="Model disabled by admin"
+                                text={
+                                  m.disabled_since
+                                    ? `Turned off for members by the administrator (since ${formatTimestamp(m.disabled_since)}).`
+                                    : 'Turned off for members by the administrator.'
+                                }
+                                label="Model turned off for members"
                               />
                             </>
                           )}
@@ -680,7 +689,11 @@ export function PortalOverviewView({
                             <>
                               <span class="pill purple">Admin only</span>
                               <InfoTip
-                                text="Turned off for members. Available to your account because you are an admin."
+                                text={
+                                  m.disabled_since
+                                    ? `Turned off for members ${formatAge(m.disabled_since, nowMs)} (${formatTimestamp(m.disabled_since)}). Available to your account because you are an admin.`
+                                    : 'Turned off for members. Available to your account because you are an admin.'
+                                }
                                 label="Admin only model"
                               />
                             </>

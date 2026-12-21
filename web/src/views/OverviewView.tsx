@@ -152,7 +152,7 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                     <tr key={req.id}>
                       <td class="cell-main">{req.user_name}</td>
                       <td class="mono muted">{req.client}</td>
-                      <td class="mono">{req.model}</td>
+                      <td class="mono nowrap">{req.model}</td>
                       <td>
                         <span class="live-stage num">
                           <span

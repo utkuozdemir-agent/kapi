@@ -768,6 +768,11 @@ export interface components {
             upstream?: string;
             upstreams?: string[];
             member_enabled: boolean;
+            /**
+             * Format: date-time
+             * @description Timestamp when default member access for this model was last changed.
+             */
+            member_access_changed_at?: string;
             /** Format: date-time */
             last_used?: string;
             url?: string;

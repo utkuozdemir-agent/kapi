@@ -1254,6 +1254,10 @@ components:
             type: string
         member_enabled:
           type: boolean
+        member_access_changed_at:
+          type: string
+          format: date-time
+          description: Timestamp when default member access for this model was last changed.
         last_used:
           type: string
           format: date-time

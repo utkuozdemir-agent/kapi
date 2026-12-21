@@ -1,5 +1,6 @@
 import {
   formatPercent,
+  formatTimestamp,
   formatTokens,
   scoreTone,
   scoreTooltip,
@@ -144,9 +145,13 @@ export function ModelDetailDrawer({
             <dt>Status</dt>
             <dd>
               {!model.enabled
-                ? 'Disabled by admin for your account'
+                ? model.disabled_since
+                  ? `Turned off for members (since ${formatTimestamp(model.disabled_since)})`
+                  : 'Turned off for members'
                 : model.admin_only
-                  ? 'Enabled for admins only'
+                  ? model.disabled_since
+                    ? `Enabled for admins only (off for members since ${formatTimestamp(model.disabled_since)})`
+                    : 'Enabled for admins only'
                   : 'Enabled'}
             </dd>
             <dt>Context window</dt>

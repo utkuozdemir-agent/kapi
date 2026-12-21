@@ -515,6 +515,9 @@ type MemberModel struct {
 	Capabilities  *ModelCapabilities `json:"capabilities,omitempty"`
 	ContextWindow *int               `json:"context_window,omitempty"`
 
+	// DisabledSince Timestamp when the model was last turned off for members, when known.
+	DisabledSince *time.Time `json:"disabled_since,omitempty"`
+
 	// Enabled Whether the authenticated caller is currently allowed to call this model. False when disabled by admin.
 	Enabled         bool                `json:"enabled"`
 	Group           *string             `json:"group,omitempty"`

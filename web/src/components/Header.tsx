@@ -102,7 +102,7 @@ export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser 
             title={`Copy proxy URL: ${status.ui.proxy_url}`}
             aria-label={`Copy proxy URL ${status.ui.proxy_url}`}
           >
-            <span>{compactURL(status.ui.proxy_url)}</span>
+            <span class="proxy-chip-text">{compactURL(status.ui.proxy_url)}</span>
             {copied ? (
               <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3.25 8.5L6.5 11.75L12.75 4.75" />
