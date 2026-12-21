@@ -9,7 +9,7 @@ A person who accesses the **Upstream**, assigned the role `admin` or `member`. S
 _Avoid_: owner, guest, customer, person
 
 **Client**:
-An authenticated caller entry belonging to a **User**, representing a specific tool or device, authenticated by an API key, a trusted proxy identity header, or both. Static **Clients** live in `config.yaml`, optional self-service API key **Clients** created from the **Member Portal** persist in `state.yaml` under `runtime_clients`, and auto-provisioned **Users** get a derived `<id>_trusted` **Client** in memory.
+An authenticated caller entry belonging to a **User**, representing a specific tool or device, authenticated by an API key, a trusted proxy identity header, or both. Static **Clients** live in `config.yaml` and may specify `model_kinds` to filter `GET /v1/models` without affecting inference routes. Optional self-service API key **Clients** created from the **Member Portal** persist in `state.yaml` under `runtime_clients`, and auto-provisioned **Users** get a derived `<id>_trusted` **Client** in memory.
 _Avoid_: virtual key, token, account
 
 **Upstream**:
@@ -17,7 +17,7 @@ An OpenAI-compatible AI inference server sitting behind `kapi`. Each **Upstream*
 _Avoid_: backend, provider, host
 
 **Group**:
-A contention boundary grouping one or more **Upstreams** that share the same physical hardware. Manual **Reservations**, **Auto-Reserve** holds, and `max_concurrent_requests` are scoped per **Group**.
+A contention boundary grouping one or more **Upstreams** that share the same physical hardware. Manual **Reservations**, **Auto-Reserve** holds, `max_concurrent_requests`, optional fair queueing (`max_queued_requests`, `queue_timeout`), and runtime capacity overrides are scoped per **Group**.
 _Avoid_: pool, cluster, partition
 
 **Model**:
