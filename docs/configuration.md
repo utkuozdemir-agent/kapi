@@ -88,17 +88,28 @@ The OpenAI-compatible server `kapi` proxies to.
 | `name` | empty | Display name in the control UI header. |
 | `type` | empty | One of `omlx`, `ollama`, `vllm`, `llamacpp`, `lmstudio`, `sglang`, `generic`. Display label in the control UI, and enables optional read-only runtime telemetry for `omlx` (`GET /v1/models/status`), `ollama` (`GET /api/ps`, plus cached background `POST /api/show`), `lmstudio` (`GET /api/v0/models`), and `llamacpp` (router `status.value` in `/v1/models`). `generic`, `vllm`, `sglang`, and empty make no extra calls. |
 | `default_model_kind` | empty | Fallback workload kind (`chat`, `embedding`, `image`, `audio`, `rerank`, `decision`) for models discovered from this upstream when neither `/v1/models` nor a backend adapter reports a kind. |
-| `max_concurrent_requests` | `0` | Most inference requests in flight at once, `0` for no limit. Set it to the upstream's own limit (for example `--max-concurrent-requests` of oMLX) so excess requests get a clean `503` with `Retry-After` instead of piling up in the upstream queue. `/v1/embeddings` is exempt. |
+| `group` | `default` | Contention group ID for the primary upstream. Non-default groups must be declared under `groups`. |
+| `max_concurrent_requests` | `0` | Default per-group cap on concurrent inference requests, `0` for no limit. Overridden by `groups.<id>.max_concurrent_requests`. `/v1/embeddings` is exempt. |
 | `inject_stream_usage` | `true` | Adds `"stream_options": {"include_usage": true}` to streaming `/v1/chat/completions` and `/v1/completions` requests that do not set `stream_options`, so token usage can be counted. The rest of the request body is forwarded untouched. |
 | `strip_model_prefixes` | `[]` | Prefixes removed from the requested `model` before forwarding, for clients that insist on a provider prefix such as `openai/`. The first matching prefix is removed and metrics use the stripped name. |
-| `retry_on_status` | `[507]` | Upstream statuses (400 to 599) that mean memory pressure. When a request holding Auto-Reserve gets one while other users still have requests running, `kapi` waits for those to finish and retries once, within `policy.drain_retry_timeout`. |
+| `retry_on_status` | `[507]` | Upstream statuses (400 to 599) that mean memory pressure. When a request holding Auto-Reserve gets one while other users in the same group still have requests running, `kapi` waits for those to finish and retries once, within `policy.drain_retry_timeout`. |
 | `header_timeout` | `5m` | Longest wait for the upstream's response headers, which covers model loading and prompt processing. |
 | `stream_write_timeout` | `15m` | Longest time a single write to the caller may take. A caller that stops reading for longer is disconnected and its upstream request cancelled. |
 | `max_body_bytes` | `33554432` (32 MiB) | Largest accepted request body, in bytes. Also caps a non-streaming upstream response. |
 
 ## `upstreams`
 
-Optional map of additional upstreams sharing the same hardware, reservations, pauses, global `max_body_bytes`, global `max_concurrent_requests`, and global `strip_model_prefixes` (for example dedicated image-generation servers running next to an LLM server). Each entry supports `name`, `type`, `url`, `api_key`, `default_model_kind`, `inject_stream_usage`, `header_timeout`, `stream_write_timeout`, and `retry_on_status`, inheriting omitted settings from `upstream`. `GET /v1/models` merges catalogs from all configured upstreams (preserving last-known routes if one upstream fails a refresh), and inference requests are routed by model ID. Keys follow the same lowercase underscore rule as user and client IDs, and `default` is reserved when `upstream.url` is set.
+Optional map of additional upstreams sharing global `max_body_bytes` and global `strip_model_prefixes` (for example dedicated image-generation servers running next to an LLM server, or a second machine running Ollama). Each entry supports `name`, `type`, `url`, `api_key`, `group`, `default_model_kind`, `inject_stream_usage`, `header_timeout`, `stream_write_timeout`, and `retry_on_status`, inheriting omitted settings from `upstream`. Omitting `group` places the upstream in the implicit `"default"` contention group. Any non-default `group` must be declared under `groups`. `GET /v1/models` merges catalogs from all configured upstreams (preserving last-known routes if one upstream fails a refresh). Duplicate model IDs across upstreams stay in an ordered candidate list (honoring `models.<id>.upstream` first, then `ResolvedUpstreams()` order), and inference routes to the first healthy candidate without contention spillover. Keys follow the same lowercase underscore rule as user and client IDs, and `default` is reserved when `upstream.url` is set.
+
+## `groups`
+
+Optional map of contention groups that isolate manual **Reservations**, **Auto-Reserve** holds, and `max_concurrent_requests` per shared physical host. Every non-default `upstreams.<id>.group` must be declared here, and unused entries fail config validation.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | group ID | Display name shown in the UI and denial messages. |
+| `max_concurrent_requests` | `upstream.max_concurrent_requests` | Maximum concurrent counted inference requests in this group (`0` for unlimited). `/v1/embeddings` is exempt. |
+| `auto_reserve` | `true` | Whether eligible clients may acquire or extend **Auto-Reserve** on this group. |
 
 ## `policy`
 
@@ -153,6 +164,7 @@ Optional display metadata for the control UI, keyed by model ID exactly as the u
 | Key | Default | Meaning |
 |---|---|---|
 | `kind` | auto-detected | Optional workload kind override: `chat`, `embedding`, `image`, `audio`, `rerank`, or `decision`. Precedence: `models.<id>.kind`, then `model_type`/`type` from `/v1/models`, then backend adapter kind (Ollama `/api/show`, LM Studio `/api/v0/models`), then `default_model_kind`, then `chat`. |
+| `upstream` | automatic | Optional upstream ID pin. When multiple upstreams advertise this model ID, the pinned upstream moves to index 0 of the candidate list. |
 | `url` | empty | Link for the model's name. Without it, an ID shaped like `org/name` links to Hugging Face, and other IDs use `ui.model_url_template`. |
 | `tags` | `[]` | Short labels shown next to the model, at most 6 of at most 24 characters each. |
 | `scores.overall` | none | Score from 0 to 100. The tooltip also shows the model's rank among the scored models. |
@@ -191,4 +203,4 @@ models:
 
 ## State file
 
-The state file holds what changes at runtime: the manual Reservation, maintenance mode, user Pauses, per-model member toggles, per-user per-model access overrides (`user_model_access`), Auto-Reserve overrides, self-reservation cap (`member_reservation_max_duration`) and per-user self-reserve overrides (`user_self_reserve_enabled`), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.
+The state file holds what changes at runtime: active manual Reservations (`reservations` in multi-group configs, singular `reservation` in single-group configs), maintenance mode, user Pauses, per-model member toggles, per-user per-model access overrides (`user_model_access`), Auto-Reserve overrides, self-reservation cap (`member_reservation_max_duration`) and per-user self-reserve overrides (`user_self_reserve_enabled`), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.

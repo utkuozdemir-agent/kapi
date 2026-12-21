@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { getConfig, type ConfigSummary, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
-import { formatBytes } from '../format'
+import { formatBytes, upstreamTypeLabel } from '../format'
 
 interface SettingsViewProps {
   status: Status
@@ -13,6 +13,11 @@ export function SettingsView({ status }: SettingsViewProps) {
   const [cfg, setCfg] = useState<ConfigSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copiedProxy, setCopiedProxy] = useState(false)
+  const [expandedUpstreams, setExpandedUpstreams] = useState<Record<string, boolean>>({})
+
+  const toggleUpstream = (key: string) => {
+    setExpandedUpstreams((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
 
   const copyProxyURL = async (url: string) => {
     try {
@@ -55,240 +60,439 @@ export function SettingsView({ status }: SettingsViewProps) {
     )
   }
 
+  const upstreams = cfg.upstreams && cfg.upstreams.length > 0 ? cfg.upstreams : [cfg.upstream]
+  const isMultiUpstream = upstreams.length > 1
+  const groups = cfg.groups ?? []
+  const isMultiGroup = groups.length > 1
+  const groupNames = Object.fromEntries(groups.map((g) => [g.id, g.name]))
+  const upstreamNames = Object.fromEntries(
+    upstreams.filter((u) => u.id).map((u) => [u.id!, u.name || u.id!]),
+  )
+  const defaultGroupCap = groups[0]?.max_concurrent_requests ?? upstreams[0].max_concurrent_requests
+  const single = upstreams[0]
+
+  const instancePanel = (
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          Instance &amp; Listeners
+          <InfoTip
+            text="Split listener addresses: proxy for API keys, optional trusted proxy for identity headers, and admin for this console and /metrics."
+            label="About listeners"
+          />
+        </h2>
+        <div class="row-actions">
+          <a class="btn sm" href="/api/v1/openapi.yaml" target="_blank" rel="noopener noreferrer">
+            OpenAPI spec
+          </a>
+          <a class="btn sm" href="/metrics" target="_blank" rel="noopener noreferrer">
+            Metrics
+          </a>
+        </div>
+      </div>
+      <div class="panel-body">
+        <dl class="dl" style={{ marginBottom: 0 }}>
+          <dt>Version</dt>
+          <dd class="mono">{status.version}</dd>
+          <dt>Proxy listen</dt>
+          <dd class="mono">{cfg.proxy_listen}</dd>
+          <dt>Trusted proxy</dt>
+          <dd class="mono">{cfg.trusted_proxy_listen || 'disabled'}</dd>
+          <dt>Trusted header</dt>
+          <dd class="mono">{cfg.trusted_header || '-'}</dd>
+          <dt>Trusted name header</dt>
+          <dd class="mono">{cfg.trusted_name_header || '-'}</dd>
+          <dt>Auto-provision</dt>
+          <dd>
+            <span class={`pill ${cfg.trusted_auto_provision && cfg.trusted_auto_provision !== 'disabled' ? 'info' : ''}`}>
+              {cfg.trusted_auto_provision || 'disabled'}
+            </span>
+          </dd>
+          <dt>MCP mode</dt>
+          <dd class="mono">{cfg.mcp?.mode || 'disabled'}</dd>
+          <dt>Admin listen</dt>
+          <dd class="mono">{cfg.admin_listen}</dd>
+          <dt>State file</dt>
+          <dd class="mono">{cfg.state_file || 'in-memory'}</dd>
+          <dt>Event storage</dt>
+          <dd class="mono">{cfg.storage?.path || 'in-memory (:memory:)'}</dd>
+          <dt>Event retention</dt>
+          <dd class="mono">{cfg.storage?.retention || 'none'}</dd>
+          {(cfg.ui.proxy_url || status.ui?.proxy_url) && (
+            <>
+              <dt>Proxy URL</dt>
+              <dd class="mono">
+                <span style={{ marginRight: '8px' }}>{cfg.ui.proxy_url || status.ui?.proxy_url}</span>
+                <button
+                  type="button"
+                  class="btn sm"
+                  onClick={() => void copyProxyURL(cfg.ui.proxy_url || status.ui?.proxy_url || '')}
+                >
+                  {copiedProxy ? 'Copied' : 'Copy'}
+                </button>
+              </dd>
+            </>
+          )}
+          {(cfg.ui.dashboard_url || status.ui?.dashboard_url) && (
+            <>
+              <dt>Dashboard URL</dt>
+              <dd class="mono">
+                <a
+                  href={cfg.ui.dashboard_url || status.ui?.dashboard_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {cfg.ui.dashboard_url || status.ui?.dashboard_url}
+                </a>
+              </dd>
+            </>
+          )}
+        </dl>
+      </div>
+    </section>
+  )
+
+  const policyPanel = (
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          Policy Defaults
+          <InfoTip
+            text="Declarative defaults loaded from config files, environment variables, and flags. Runtime switches are persisted separately in state.yaml."
+            label="About policy defaults"
+          />
+        </h2>
+      </div>
+      <div class="panel-body">
+        <dl class="dl" style={{ marginBottom: 0 }}>
+          <dt>Default access</dt>
+          <dd class="mono">{cfg.policy.default_member_access}</dd>
+          <dt>Auto-Reserve</dt>
+          <dd class="mono">{cfg.policy.auto_reserve_cooldown}</dd>
+          <dt>Drain retry</dt>
+          <dd class="mono">{cfg.policy.drain_retry_timeout}</dd>
+          <dt>Member max auto</dt>
+          <dd class="mono">{cfg.policy.member_auto_reserve_max_duration}</dd>
+          <dt>Member reacquire</dt>
+          <dd class="mono">{cfg.policy.member_auto_reserve_reacquire_cooldown}</dd>
+          <dt>Member self-reserve max</dt>
+          <dd class="mono">
+            {cfg.policy.member_reservation_max_duration === '0s'
+              ? 'disabled'
+              : cfg.policy.member_reservation_max_duration}
+          </dd>
+          {isMultiUpstream && !isMultiGroup && (
+            <>
+              <dt>Max concurrency</dt>
+              <dd class="mono num">{defaultGroupCap > 0 ? defaultGroupCap : 'unlimited'}</dd>
+            </>
+          )}
+          <dt>Max user API keys</dt>
+          <dd class="mono num">
+            {cfg.policy.max_user_api_keys && cfg.policy.max_user_api_keys > 0
+              ? cfg.policy.max_user_api_keys
+              : 'disabled'}
+          </dd>
+          <dt>Activity buffer</dt>
+          <dd class="mono num">{cfg.policy.activity_buffer_size} events</dd>
+          {cfg.policy.budgets && Object.keys(cfg.policy.budgets).length > 0 && (
+            <>
+              <dt>Budgets</dt>
+              <dd class="mono">
+                {Object.entries(cfg.policy.budgets)
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([id, b]) => `${id}: ${b.max_active_time} / ${b.window}`)
+                  .join(', ')}
+              </dd>
+            </>
+          )}
+        </dl>
+      </div>
+    </section>
+  )
+
   return (
     <div>
-      <div class="settings-grid">
-        <section class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">
-              Instance &amp; Listeners
-              <InfoTip
-                text="Split listener addresses: proxy for API keys, optional trusted proxy for identity headers, and admin for this console and /metrics."
-                label="About listeners"
-              />
-            </h2>
-            <div class="row-actions">
-              <a class="btn sm" href="/api/v1/openapi.yaml" target="_blank" rel="noopener noreferrer">
-                OpenAPI spec
-              </a>
-              <a class="btn sm" href="/metrics" target="_blank" rel="noopener noreferrer">
-                Metrics
-              </a>
+      {!isMultiUpstream && !isMultiGroup ? (
+        <>
+          <div class="settings-grid">
+            {instancePanel}
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">
+                  Upstream
+                  <InfoTip
+                    text="Target OpenAI-compatible inference server and transport limits configured for this instance."
+                    label="About upstream settings"
+                  />
+                </h2>
+              </div>
+              <div class="panel-body">
+                <dl class="dl" style={{ marginBottom: 0 }}>
+                  <dt>ID</dt>
+                  <dd class="mono">{single.id || '-'}</dd>
+                  <dt>Name</dt>
+                  <dd class="mono">{single.name || '-'}</dd>
+                  <dt>Type</dt>
+                  <dd class="mono">{single.type ? upstreamTypeLabel(single.type) : '-'}</dd>
+                  <dt>URL</dt>
+                  <dd class="mono">{single.url}</dd>
+                  {single.default_model_kind && (
+                    <>
+                      <dt>Fallback model kind</dt>
+                      <dd><KindPill kind={single.default_model_kind} /></dd>
+                    </>
+                  )}
+                  <dt>API key</dt>
+                  <dd>
+                    {single.has_api_key ? (
+                      <span class="pill ok">configured</span>
+                    ) : (
+                      <span class="muted">none</span>
+                    )}
+                  </dd>
+                  <dt>Stream usage</dt>
+                  <dd>{single.inject_stream_usage ? 'inject enabled' : 'pass-through'}</dd>
+                  <dt>Max body</dt>
+                  <dd class="mono num">{formatBytes(single.max_body_bytes)}</dd>
+                  <dt>Max concurrency</dt>
+                  <dd class="mono num">{defaultGroupCap > 0 ? defaultGroupCap : 'unlimited'}</dd>
+                  <dt>Header timeout</dt>
+                  <dd class="mono">{single.header_timeout}</dd>
+                  <dt>Stream write</dt>
+                  <dd class="mono">{single.stream_write_timeout}</dd>
+                  {single.strip_model_prefixes && single.strip_model_prefixes.length > 0 && (
+                    <>
+                      <dt>Strip prefixes</dt>
+                      <dd class="mono">{single.strip_model_prefixes.join(', ')}</dd>
+                    </>
+                  )}
+                  {single.retry_on_status && single.retry_on_status.length > 0 && (
+                    <>
+                      <dt>Retry statuses</dt>
+                      <dd class="mono">{single.retry_on_status.join(', ')}</dd>
+                    </>
+                  )}
+                </dl>
+              </div>
+            </section>
+          </div>
+          {policyPanel}
+        </>
+      ) : (
+        <>
+          <div class="settings-grid">
+            {instancePanel}
+            {policyPanel}
+          </div>
+
+          {isMultiGroup && (
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">
+                  Contention Groups
+                  <span class="tab-count num">{groups.length}</span>
+                  <InfoTip
+                    text="Upstreams in the same contention group share reservations, Auto-Reserve, and concurrency limits."
+                    label="About contention groups"
+                  />
+                </h2>
+              </div>
+              <div class="table-wrap">
+                <table class="data">
+                  <thead>
+                    <tr>
+                      <th>Group</th>
+                      <th>Auto-Reserve</th>
+                      <th>Max Concurrency</th>
+                      <th>Upstreams</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {groups.map((g) => (
+                      <tr key={g.id}>
+                        <td>
+                          <div class="cell-main">{g.name}</div>
+                          {g.name !== g.id && <div class="muted mono cell-sub">{g.id}</div>}
+                        </td>
+                        <td>
+                          {g.auto_reserve ? (
+                            <span class="pill info">enabled</span>
+                          ) : (
+                            <span class="muted">disabled</span>
+                          )}
+                        </td>
+                        <td>
+                          <span class={g.max_concurrent_requests > 0 ? 'mono num' : 'muted'}>
+                            {g.max_concurrent_requests > 0 ? g.max_concurrent_requests : 'unlimited'}
+                          </span>
+                        </td>
+                        <td>
+                          {g.upstreams.length > 0 ? (
+                            <div class="pill-list">
+                              {g.upstreams.map((uid) => (
+                                <span key={uid} class="pill mono">
+                                  {upstreamNames[uid] ?? uid}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span class="muted">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">
+                Upstreams
+                <span class="tab-count num">{upstreams.length}</span>
+                <InfoTip
+                  text="Configured OpenAI-compatible inference servers. Click a row to view its transport limits and timeouts."
+                  label="About configured upstreams"
+                />
+              </h2>
             </div>
-          </div>
-          <div class="panel-body">
-            <dl class="dl" style={{ marginBottom: 0 }}>
-              <dt>Version</dt>
-              <dd class="mono">{status.version}</dd>
-              <dt>Proxy listen</dt>
-              <dd class="mono">{cfg.proxy_listen}</dd>
-              <dt>Trusted proxy</dt>
-              <dd class="mono">{cfg.trusted_proxy_listen || 'disabled'}</dd>
-              <dt>Trusted header</dt>
-              <dd class="mono">{cfg.trusted_header || '-'}</dd>
-              <dt>Trusted name header</dt>
-              <dd class="mono">{cfg.trusted_name_header || '-'}</dd>
-              <dt>Auto-provision</dt>
-              <dd>
-                <span class={`pill ${cfg.trusted_auto_provision && cfg.trusted_auto_provision !== 'disabled' ? 'info' : ''}`}>
-                  {cfg.trusted_auto_provision || 'disabled'}
-                </span>
-              </dd>
-              <dt>MCP mode</dt>
-              <dd class="mono">{cfg.mcp?.mode || 'disabled'}</dd>
-              <dt>Admin listen</dt>
-              <dd class="mono">{cfg.admin_listen}</dd>
-              <dt>State file</dt>
-              <dd class="mono">{cfg.state_file || 'in-memory'}</dd>
-              <dt>Event storage</dt>
-              <dd class="mono">{cfg.storage?.path || 'in-memory (:memory:)'}</dd>
-              <dt>Event retention</dt>
-              <dd class="mono">{cfg.storage?.retention || 'none'}</dd>
-              {(cfg.ui.proxy_url || status.ui?.proxy_url) && (
-                <>
-                  <dt>Proxy URL</dt>
-                  <dd class="mono">
-                    <span style={{ marginRight: '8px' }}>{cfg.ui.proxy_url || status.ui?.proxy_url}</span>
-                    <button
-                      type="button"
-                      class="btn sm"
-                      onClick={() => void copyProxyURL(cfg.ui.proxy_url || status.ui?.proxy_url || '')}
-                    >
-                      {copiedProxy ? 'Copied' : 'Copy'}
-                    </button>
-                  </dd>
-                </>
-              )}
-              {(cfg.ui.dashboard_url || status.ui?.dashboard_url) && (
-                <>
-                  <dt>Dashboard URL</dt>
-                  <dd class="mono">
-                    <a
-                      href={cfg.ui.dashboard_url || status.ui?.dashboard_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {cfg.ui.dashboard_url || status.ui?.dashboard_url}
-                    </a>
-                  </dd>
-                </>
-              )}
-            </dl>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">
-              Upstream
-              <InfoTip
-                text="Target OpenAI-compatible inference server and transport limits configured for this instance."
-                label="About upstream settings"
-              />
-            </h2>
-          </div>
-          <div class="panel-body">
-            <dl class="dl" style={{ marginBottom: 0 }}>
-              <dt>ID</dt>
-              <dd class="mono">{cfg.upstream.id || '-'}</dd>
-              <dt>Name</dt>
-              <dd class="mono">{cfg.upstream.name || '-'}</dd>
-              <dt>Type</dt>
-              <dd class="mono">{cfg.upstream.type || '-'}</dd>
-              <dt>URL</dt>
-              <dd class="mono">{cfg.upstream.url}</dd>
-              <dt>API key</dt>
-              <dd>
-                <span class={`pill ${cfg.upstream.has_api_key ? 'ok' : ''}`}>
-                  {cfg.upstream.has_api_key ? 'configured' : 'none'}
-                </span>
-              </dd>
-              <dt>Stream usage</dt>
-              <dd>{cfg.upstream.inject_stream_usage ? 'inject enabled' : 'pass-through'}</dd>
-              <dt>Max body</dt>
-              <dd class="mono num">{formatBytes(cfg.upstream.max_body_bytes)}</dd>
-              <dt>Max concurrency</dt>
-              <dd class="mono num">
-                {cfg.upstream.max_concurrent_requests > 0
-                  ? cfg.upstream.max_concurrent_requests
-                  : 'unlimited'}
-              </dd>
-              <dt>Header timeout</dt>
-              <dd class="mono">{cfg.upstream.header_timeout}</dd>
-              <dt>Stream write</dt>
-              <dd class="mono">{cfg.upstream.stream_write_timeout}</dd>
-              {cfg.upstream.strip_model_prefixes && cfg.upstream.strip_model_prefixes.length > 0 && (
-                <>
-                  <dt>Strip prefixes</dt>
-                  <dd class="mono">{cfg.upstream.strip_model_prefixes.join(', ')}</dd>
-                </>
-              )}
-              {cfg.upstream.retry_on_status && cfg.upstream.retry_on_status.length > 0 && (
-                <>
-                  <dt>Retry statuses</dt>
-                  <dd class="mono">{cfg.upstream.retry_on_status.join(', ')}</dd>
-                </>
-              )}
-            </dl>
-          </div>
-        </section>
-      </div>
-
-      {cfg.upstreams && (cfg.upstreams.length > 1 || (cfg.upstreams.length > 0 && !cfg.upstream.url)) && (
-        <section class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">
-              All Upstreams
-              <span class="tab-count num">{cfg.upstreams.length}</span>
-              <InfoTip
-                text="All configured upstreams sharing this instance's reservations, pauses, and concurrency cap."
-                label="About configured upstreams"
-              />
-            </h2>
-          </div>
-          <div class="table-wrap">
-            <table class="data">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Name</th>
-                  <th>Type</th>
-                  <th>URL</th>
-                  <th>Default Kind</th>
-                  <th>API Key</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cfg.upstreams.map((u) => (
-                  <tr key={`${u.id ?? ''}-${u.name ?? ''}-${u.url}`}>
-                    <td class="mono muted">{u.id || '-'}</td>
-                    <td class="mono">{u.name || '-'}</td>
-                    <td class="mono muted">{u.type || '-'}</td>
-                    <td class="mono">{u.url}</td>
-                    <td>{u.default_model_kind ? <KindPill kind={u.default_model_kind} /> : <span class="muted">auto</span>}</td>
-                    <td>
-                      <span class={`pill ${u.has_api_key ? 'ok' : ''}`}>
-                        {u.has_api_key ? 'configured' : 'none'}
-                      </span>
-                    </td>
+            <div class="table-wrap">
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th>Upstream</th>
+                    {isMultiGroup && <th>Group</th>}
+                    <th>Type</th>
+                    <th>URL</th>
+                    <th>API Key</th>
+                    <th class="right" aria-label="Details" />
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                </thead>
+                <tbody>
+                  {upstreams.map((u, idx) => {
+                    const rowKey = u.id ?? `${u.name ?? ''}-${u.url}-${idx}`
+                    const expanded = Boolean(expandedUpstreams[rowKey])
+                    const displayLabel = u.name || u.id || u.url
+                    const colCount = isMultiGroup ? 6 : 5
+                    return (
+                      <>
+                        <tr
+                          key={rowKey}
+                          class="clickable"
+                          onClick={(e) => {
+                            const target = e.target as HTMLElement | null
+                            if (target?.closest('button, a')) {
+                              return
+                            }
+                            toggleUpstream(rowKey)
+                          }}
+                        >
+                          <td>
+                            <div class="cell-main">{u.name || u.id || '-'}</div>
+                            {u.name && u.id && u.name !== u.id && (
+                              <div class="muted mono cell-sub">{u.id}</div>
+                            )}
+                          </td>
+                          {isMultiGroup && (
+                            <td>{u.group ? (groupNames[u.group] ?? u.group) : 'default'}</td>
+                          )}
+                          <td class="muted">{u.type ? upstreamTypeLabel(u.type) : '-'}</td>
+                          <td class="mono">{u.url}</td>
+                          <td>
+                            {u.has_api_key ? (
+                              <span class="pill ok">configured</span>
+                            ) : (
+                              <span class="muted">none</span>
+                            )}
+                          </td>
+                          <td class="right">
+                            <button
+                              type="button"
+                              class={`row-expand-btn ${expanded ? 'open' : ''}`}
+                              aria-expanded={expanded}
+                              aria-label={`Toggle transport details for ${displayLabel}`}
+                              onClick={() => toggleUpstream(rowKey)}
+                            >
+                              <svg
+                                viewBox="0 0 12 12"
+                                width="12"
+                                height="12"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.6"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="M4.5 2.5L8 6l-3.5 3.5" />
+                              </svg>
+                            </button>
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr key={`${rowKey}:detail`} class="upstream-detail-row">
+                            <td colSpan={colCount}>
+                              <div class="upstream-detail-grid">
+                                <div class="upstream-detail-item">
+                                  <span class="upstream-detail-label">Stream usage</span>
+                                  <span class="upstream-detail-value">
+                                    {u.inject_stream_usage ? 'inject enabled' : 'pass-through'}
+                                  </span>
+                                </div>
+                                <div class="upstream-detail-item">
+                                  <span class="upstream-detail-label">Max body</span>
+                                  <span class="upstream-detail-value mono num">
+                                    {formatBytes(u.max_body_bytes)}
+                                  </span>
+                                </div>
+                                <div class="upstream-detail-item">
+                                  <span class="upstream-detail-label">Header timeout</span>
+                                  <span class="upstream-detail-value mono">{u.header_timeout}</span>
+                                </div>
+                                <div class="upstream-detail-item">
+                                  <span class="upstream-detail-label">Stream write</span>
+                                  <span class="upstream-detail-value mono">{u.stream_write_timeout}</span>
+                                </div>
+                                {u.default_model_kind && (
+                                  <div class="upstream-detail-item">
+                                    <span class="upstream-detail-label">Fallback model kind</span>
+                                    <span class="upstream-detail-value">
+                                      <KindPill kind={u.default_model_kind} />
+                                    </span>
+                                  </div>
+                                )}
+                                {u.strip_model_prefixes && u.strip_model_prefixes.length > 0 && (
+                                  <div class="upstream-detail-item">
+                                    <span class="upstream-detail-label">Strip prefixes</span>
+                                    <span class="upstream-detail-value mono">
+                                      {u.strip_model_prefixes.join(', ')}
+                                    </span>
+                                  </div>
+                                )}
+                                {u.retry_on_status && u.retry_on_status.length > 0 && (
+                                  <div class="upstream-detail-item">
+                                    <span class="upstream-detail-label">Retry statuses</span>
+                                    <span class="upstream-detail-value mono">
+                                      {u.retry_on_status.join(', ')}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
       )}
-
-      <section class="panel">
-        <div class="panel-head">
-          <h2 class="panel-title">
-            Policy Defaults
-            <InfoTip
-              text="Declarative defaults loaded from config files, environment variables, and flags. Runtime switches are persisted separately in state.yaml."
-              label="About policy defaults"
-            />
-          </h2>
-        </div>
-        <div class="panel-body">
-          <dl class="dl" style={{ marginBottom: 0 }}>
-            <dt>Default access</dt>
-            <dd class="mono">{cfg.policy.default_member_access}</dd>
-            <dt>Auto-Reserve</dt>
-            <dd class="mono">{cfg.policy.auto_reserve_cooldown}</dd>
-            <dt>Drain retry</dt>
-            <dd class="mono">{cfg.policy.drain_retry_timeout}</dd>
-            <dt>Member max auto</dt>
-            <dd class="mono">{cfg.policy.member_auto_reserve_max_duration}</dd>
-            <dt>Member reacquire</dt>
-            <dd class="mono">{cfg.policy.member_auto_reserve_reacquire_cooldown}</dd>
-            <dt>Member self-reserve max</dt>
-            <dd class="mono">
-              {cfg.policy.member_reservation_max_duration === '0s'
-                ? 'disabled'
-                : cfg.policy.member_reservation_max_duration}
-            </dd>
-            <dt>Max user API keys</dt>
-            <dd class="mono num">
-              {cfg.policy.max_user_api_keys && cfg.policy.max_user_api_keys > 0
-                ? cfg.policy.max_user_api_keys
-                : 'disabled'}
-            </dd>
-            <dt>Activity buffer</dt>
-            <dd class="mono num">{cfg.policy.activity_buffer_size} events</dd>
-            {cfg.policy.budgets && Object.keys(cfg.policy.budgets).length > 0 && (
-              <>
-                <dt>Budgets</dt>
-                <dd class="mono">
-                  {Object.entries(cfg.policy.budgets)
-                    .sort(([a], [b]) => a.localeCompare(b))
-                    .map(([id, b]) => `${id}: ${b.max_active_time} / ${b.window}`)
-                    .join(', ')}
-                </dd>
-              </>
-            )}
-          </dl>
-        </div>
-      </section>
 
       <section class="panel">
         <div class="panel-head">
@@ -318,10 +522,20 @@ export function SettingsView({ status }: SettingsViewProps) {
                   <td class="mono">{c.id}</td>
                   <td class="mono">{c.user}</td>
                   <td>
-                    <span class={`pill ${c.has_key ? 'ok' : ''}`}>{c.has_key ? 'set' : 'none'}</span>
+                    {c.has_key ? (
+                      <span class="pill ok">set</span>
+                    ) : (
+                      <span class="muted">none</span>
+                    )}
                   </td>
                   <td class="mono muted">{c.identity || '-'}</td>
-                  <td>{c.auto_reserve ? <span class="pill info">yes</span> : <span class="muted">no</span>}</td>
+                  <td>
+                    {c.auto_reserve ? (
+                      <span class="pill info">yes</span>
+                    ) : (
+                      <span class="muted">no</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

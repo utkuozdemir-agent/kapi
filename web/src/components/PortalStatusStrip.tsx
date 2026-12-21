@@ -226,6 +226,10 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
       ? 'In-flight inference requests against the configured upstream concurrency cap. Embeddings requests are exempt.'
       : 'Total inference requests currently in flight against the upstream.'
 
+  const groups = status.groups ?? []
+  const isMultiGroup = groups.length > 1
+  const [targetGroup, setTargetGroup] = useState('')
+
   const submitReserve = async (e: Event) => {
     e.preventDefault()
     if (!selectedDuration) {
@@ -233,7 +237,8 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
     }
     setBusy(true)
     try {
-      await setMyReservation(selectedDuration, reason)
+      const gid = groups.length > 0 ? targetGroup || reservableGroups[0]?.id || groups[0]?.id : undefined
+      await setMyReservation(selectedDuration, reason, gid)
       setReserveOpen(false)
       setReason('')
       onNotify('ok', `Reserved server for ${selectedDuration}`)
@@ -245,10 +250,10 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
     }
   }
 
-  const handleCancel = async () => {
+  const handleCancel = async (groupId?: string) => {
     setBusy(true)
     try {
-      await cancelMyReservation()
+      await cancelMyReservation(groupId)
       onNotify('info', 'Reservation canceled')
       await onRefresh()
     } catch (err: unknown) {
@@ -258,13 +263,86 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
     }
   }
 
-  const showCancelButton = Boolean(res?.is_mine && res.self_reserved)
+  const reservableGroups = groups.filter((g) => !g.reservation || (g.reservation.kind === 'auto' && g.reservation.is_mine))
+  const mySelfResGroup = groups.find((g) => g.reservation?.is_mine && g.reservation.self_reserved)
+  const showCancelButton = !isMultiGroup && Boolean(mySelfResGroup || (res?.is_mine && res.self_reserved))
   const showReserveButton =
     status.self_reservation.enabled && status.self_reservation.can_reserve && durationOptions.length > 0
   const showBlockedReserveButton =
     status.self_reservation.enabled && !status.self_reservation.can_reserve && !showCancelButton
 
   return (
+    <>
+    {isMultiGroup && (
+      <section class="panel" aria-label="Resource groups" style={{ marginBottom: '0.75rem' }}>
+        <div class="panel-header">
+          <span class="panel-title">Groups</span>
+          <span class="muted">{groups.length} groups</span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.6rem', padding: '0.75rem' }}>
+          {groups.map((g) => {
+            const gRes = g.reservation
+            let gTone = 'ok'
+            let gBadge = 'OPEN'
+            if (!g.available) {
+              gTone = g.access === 'paused' ? 'fail' : 'warn'
+              gBadge =
+                g.status === 'maintenance'
+                  ? 'MAINTENANCE'
+                  : g.access === 'paused'
+                    ? 'PAUSED'
+                    : g.status === 'budget_exhausted'
+                      ? 'BUDGET LIMIT'
+                      : gRes?.kind === 'auto'
+                        ? 'AUTO-RESERVED'
+                        : 'RESERVED'
+            } else if (gRes?.is_mine) {
+              gTone = gRes.kind === 'manual' ? 'purple' : 'info'
+              gBadge = gRes.kind === 'manual' ? 'RESERVED · YOU' : 'AUTO · YOU'
+            }
+            const gSlots =
+              g.concurrency.max > 0
+                ? `${g.concurrency.counted}/${g.concurrency.max} slots`
+                : `${g.concurrency.in_flight} active`
+            return (
+              <div
+                key={g.id}
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: '6px',
+                  padding: '0.55rem 0.7rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.35rem',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
+                  <strong style={{ fontSize: '0.88rem' }}>{g.name}</strong>
+                  <span class={`badge ${gTone}`}>{gBadge}</span>
+                </div>
+                <div class="muted num" style={{ fontSize: '0.78rem' }}>
+                  {gSlots}
+                  {g.holder && !gRes?.is_mine ? ` · ${g.holder}` : ''}
+                </div>
+                {g.reason && <div class="muted" style={{ fontSize: '0.76rem' }}>{g.reason}</div>}
+                {gRes?.is_mine && gRes.self_reserved && !readOnly && (
+                  <div>
+                    <button
+                      type="button"
+                      class="btn sm danger"
+                      disabled={busy}
+                      onClick={() => void handleCancel(g.id)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </section>
+    )}
     <section class={`status-strip ${stateClass}`} aria-label="Operational status">
       <div class="status-main">
         <span class={`badge ${badgeTone}`}>{badgeText}</span>
@@ -312,7 +390,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
             class="btn sm danger"
             disabled={busy || readOnly}
             title={readOnly ? 'Preview mode: use Admin controls to place or cancel reservations.' : undefined}
-            onClick={() => void handleCancel()}
+            onClick={() => void handleCancel(mySelfResGroup?.id)}
           >
             Cancel my reservation
           </button>
@@ -352,6 +430,23 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
               <div class="popover-title">
                 Reserve server (up to {maxLabel})
               </div>
+              {isMultiGroup && (
+                <div class="popover-field">
+                  <label htmlFor="self-res-group">Group</label>
+                  <select
+                    id="self-res-group"
+                    class="select"
+                    value={targetGroup || reservableGroups[0]?.id || ''}
+                    onChange={(e) => setTargetGroup((e.currentTarget as HTMLSelectElement).value)}
+                  >
+                    {reservableGroups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div class="popover-field">
                 <label htmlFor="self-res-duration">Duration</label>
                 <select
@@ -392,5 +487,6 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
         )}
       </div>
     </section>
+    </>
   )
 }

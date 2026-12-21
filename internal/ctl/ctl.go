@@ -270,6 +270,7 @@ func (r runner) cmdReservation(ctx context.Context, args []string) error {
 func (r runner) cmdReservationSet(ctx context.Context, args []string) error {
 	fs := pflag.NewFlagSet("reservation set", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
 	dur := fs.String("duration", "", "Reservation duration (e.g. 30m, 2h)")
 	indef := fs.Bool("indefinite", false, "Reserve indefinitely")
 	reason := fs.String("reason", "", "Optional reservation reason")
@@ -277,12 +278,21 @@ func (r runner) cmdReservationSet(ctx context.Context, args []string) error {
 		return errUsage("%v", err)
 	}
 	if fs.NArg() != 1 {
-		return errUsage("usage: reservation set <user> (--duration <dur> | --indefinite) [--reason <text>]")
+		return errUsage(
+			"usage: reservation set <user> (--duration <dur> | --indefinite) [--group <id>] [--reason <text>]",
+		)
 	}
 	if (*dur == "") == !*indef {
 		return errUsage("specify exactly one of --duration or --indefinite")
 	}
 	body := api.SetReservationJSONRequestBody{User: fs.Arg(0)}
+	if fs.Changed("group") {
+		g := strings.TrimSpace(*group)
+		if g == "" {
+			return errUsage("--group must not be empty")
+		}
+		body.Group = &g
+	}
 	if *dur != "" {
 		norm, err := parseAPIDuration(*dur)
 		if err != nil {
@@ -304,12 +314,13 @@ func (r runner) cmdReservationSet(ctx context.Context, args []string) error {
 func (r runner) cmdReservationExtend(ctx context.Context, args []string) error {
 	fs := pflag.NewFlagSet("reservation extend", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
 	startAt := fs.String("start-at", "", "Expected reservation start_at (RFC3339)")
 	if err := fs.Parse(args); err != nil {
 		return errUsage("%v", err)
 	}
 	if fs.NArg() != 1 {
-		return errUsage("usage: reservation extend <duration> [--start-at <rfc3339>]")
+		return errUsage("usage: reservation extend <duration> [--group <id>] [--start-at <rfc3339>]")
 	}
 	norm, err := parseAPIDuration(fs.Arg(0))
 	if err != nil {
@@ -323,10 +334,18 @@ func (r runner) cmdReservationExtend(ctx context.Context, args []string) error {
 		}
 		ts = &parsed
 	}
-	resp, err := r.client.UpdateReservationWithResponse(ctx, api.UpdateReservationJSONRequestBody{
+	body := api.UpdateReservationJSONRequestBody{
 		ExtendBy: &norm,
 		StartAt:  ts,
-	})
+	}
+	if fs.Changed("group") {
+		g := strings.TrimSpace(*group)
+		if g == "" {
+			return errUsage("--group must not be empty")
+		}
+		body.Group = &g
+	}
+	resp, err := r.client.UpdateReservationWithResponse(ctx, body)
 	if err != nil {
 		return err
 	}
@@ -337,6 +356,7 @@ func (r runner) cmdReservationExtend(ctx context.Context, args []string) error {
 func (r runner) cmdReservationNote(ctx context.Context, args []string) error {
 	fs := pflag.NewFlagSet("reservation note", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
 	clearNote := fs.Bool("clear", false, "Clear the reservation note")
 	startAt := fs.String("start-at", "", "Expected reservation start_at (RFC3339)")
 	if err := fs.Parse(args); err != nil {
@@ -349,7 +369,7 @@ func (r runner) cmdReservationNote(ctx context.Context, args []string) error {
 	case !*clearNote && fs.NArg() == 1:
 		reason = fs.Arg(0)
 	default:
-		return errUsage("usage: reservation note (<reason> | --clear) [--start-at <rfc3339>]")
+		return errUsage("usage: reservation note (<reason> | --clear) [--group <id>] [--start-at <rfc3339>]")
 	}
 	var ts *time.Time
 	if fs.Changed("start-at") {
@@ -359,10 +379,18 @@ func (r runner) cmdReservationNote(ctx context.Context, args []string) error {
 		}
 		ts = &parsed
 	}
-	resp, err := r.client.UpdateReservationWithResponse(ctx, api.UpdateReservationJSONRequestBody{
+	body := api.UpdateReservationJSONRequestBody{
 		Reason:  &reason,
 		StartAt: ts,
-	})
+	}
+	if fs.Changed("group") {
+		g := strings.TrimSpace(*group)
+		if g == "" {
+			return errUsage("--group must not be empty")
+		}
+		body.Group = &g
+	}
+	resp, err := r.client.UpdateReservationWithResponse(ctx, body)
 	if err != nil {
 		return err
 	}
@@ -373,22 +401,30 @@ func (r runner) cmdReservationNote(ctx context.Context, args []string) error {
 func (r runner) cmdReservationCancel(ctx context.Context, args []string) error {
 	fs := pflag.NewFlagSet("reservation cancel", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
 	user := fs.String("user", "", "Only cancel if held by this user ID")
 	if err := fs.Parse(args); err != nil {
 		return errUsage("%v", err)
 	}
 	if fs.NArg() != 0 {
-		return errUsage("usage: reservation cancel [--user <id>]")
+		return errUsage("usage: reservation cancel [--group <id>] [--user <id>]")
 	}
-	var params *api.CancelReservationParams
+	var params api.CancelReservationParams
 	if fs.Changed("user") {
 		u := strings.TrimSpace(*user)
 		if u == "" {
 			return errUsage("--user must not be empty")
 		}
-		params = &api.CancelReservationParams{User: &u}
+		params.User = &u
 	}
-	resp, err := r.client.CancelReservationWithResponse(ctx, params)
+	if fs.Changed("group") {
+		g := strings.TrimSpace(*group)
+		if g == "" {
+			return errUsage("--group must not be empty")
+		}
+		params.Group = &g
+	}
+	resp, err := r.client.CancelReservationWithResponse(ctx, &params)
 	if err != nil {
 		return err
 	}
@@ -724,10 +760,24 @@ func (r runner) cmdRequest(ctx context.Context, args []string) error {
 		return r.checkStatus(resp.StatusCode(), resp.Body)
 
 	case "abort":
-		if len(args) != 1 {
-			return errUsage("usage: request abort")
+		fs := pflag.NewFlagSet("request abort", pflag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		group := fs.String("group", "", "Optional contention group ID")
+		if err := fs.Parse(args[1:]); err != nil {
+			return errUsage("%v", err)
 		}
-		resp, err := r.client.AbortRequestsWithResponse(ctx)
+		if fs.NArg() != 0 {
+			return errUsage("usage: request abort [--group <id>]")
+		}
+		var params *api.AbortRequestsParams
+		if fs.Changed("group") {
+			g := strings.TrimSpace(*group)
+			if g == "" {
+				return errUsage("--group must not be empty")
+			}
+			params = &api.AbortRequestsParams{Group: &g}
+		}
+		resp, err := r.client.AbortRequestsWithResponse(ctx, params)
 		if err != nil {
 			return err
 		}
@@ -908,10 +958,10 @@ Global flags:
 Commands:
   status
   config
-  reservation set <user> (--duration <dur> | --indefinite) [--reason <text>]
-  reservation extend <duration> [--start-at <rfc3339>]
-  reservation note (<reason> | --clear) [--start-at <rfc3339>]
-  reservation cancel [--user <id>]
+  reservation set <user> (--duration <dur> | --indefinite) [--group <id>] [--reason <text>]
+  reservation extend <duration> [--group <id>] [--start-at <rfc3339>]
+  reservation note (<reason> | --clear) [--group <id>] [--start-at <rfc3339>]
+  reservation cancel [--group <id>] [--user <id>]
   maintenance on [--reason <text>] | off
   user pause <user> (--duration <dur> | --indefinite) [--reason <text>]
   user resume <user>
@@ -926,7 +976,7 @@ Commands:
   model prune <model>
   model refresh
   request cancel <id>
-  request abort
+  request abort [--group <id>]
   activity [list] [--user ...] [--client ...] [--model ...] [--kind ...] [--endpoint ...] [--result ...] [--reason ...] [--limit N]
   activity get <id>
   usage [--range 6h|24h|7d|30d] [--group-by user|model|client|kind|endpoint] [--user <id>] [--shared]

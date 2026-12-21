@@ -243,20 +243,39 @@ func registerReadTools(srv *mcp.Server, client *api.ClientWithResponses) {
 	})
 }
 
+func normalizeOptionalString(in *string) *string {
+	if in == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*in)
+	if trimmed == "" {
+		return nil
+	}
+
+	return &trimmed
+}
+
 type setReservationInput struct {
+	Group    *string `json:"group,omitempty"  jsonschema:"Optional contention group ID (required when multiple groups exist)"`
 	User     string  `json:"user"             jsonschema:"User ID to reserve for"`
 	Duration string  `json:"duration"         jsonschema:"Positive Go duration (e.g. 30m, 2h) or 'indefinite'"`
 	Reason   *string `json:"reason,omitempty" jsonschema:"Optional reservation reason"`
 }
 
 type updateReservationInput struct {
+	Group    *string `json:"group,omitempty"     jsonschema:"Optional contention group ID (required when multiple groups exist)"`
 	ExtendBy *string `json:"extend_by,omitempty" jsonschema:"Positive Go duration to extend (e.g. 30m, 1h)"`
 	Reason   *string `json:"reason,omitempty"    jsonschema:"New reservation note (empty string clears)"`
 	StartAt  *string `json:"start_at,omitempty"  jsonschema:"Optional RFC3339 start_at precondition"`
 }
 
 type cancelReservationInput struct {
-	User *string `json:"user,omitempty" jsonschema:"Only cancel if held by this user ID"`
+	Group *string `json:"group,omitempty" jsonschema:"Optional contention group ID (required when multiple groups exist)"`
+	User  *string `json:"user,omitempty"  jsonschema:"Only cancel if held by this user ID"`
+}
+
+type abortRequestsInput struct {
+	Group *string `json:"group,omitempty" jsonschema:"Optional contention group ID"`
 }
 
 type maintenanceInput struct {
@@ -364,6 +383,7 @@ func registerReservationAndMaintTools(
 			}, nil, nil
 		}
 		resp, err := client.SetReservationWithResponse(ctx, api.SetReservationJSONRequestBody{
+			Group:    normalizeOptionalString(in.Group),
 			User:     in.User,
 			Duration: dur,
 			Reason:   in.Reason,
@@ -388,6 +408,7 @@ func registerReservationAndMaintTools(
 			}, nil, nil
 		}
 		resp, err := client.UpdateReservationWithResponse(ctx, api.UpdateReservationJSONRequestBody{
+			Group:    normalizeOptionalString(in.Group),
 			ExtendBy: in.ExtendBy,
 			Reason:   in.Reason,
 			StartAt:  ts,
@@ -404,7 +425,10 @@ func registerReservationAndMaintTools(
 		Description: "Cancel the active reservation, optionally guarded by holder user ID.",
 		Annotations: destructiveAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cancelReservationInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.CancelReservationWithResponse(ctx, &api.CancelReservationParams{User: in.User})
+		resp, err := client.CancelReservationWithResponse(ctx, &api.CancelReservationParams{
+			Group: normalizeOptionalString(in.Group),
+			User:  in.User,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -648,8 +672,10 @@ func registerUserAndModelTools(
 		Name:        "abort_requests",
 		Description: "Abort in-flight requests (all during maintenance, or non-holder requests otherwise).",
 		Annotations: destructiveAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.AbortRequestsWithResponse(ctx)
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in abortRequestsInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.AbortRequestsWithResponse(ctx, &api.AbortRequestsParams{
+			Group: normalizeOptionalString(in.Group),
+		})
 		if err != nil {
 			return nil, nil, err
 		}

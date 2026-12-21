@@ -210,6 +210,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "429":
@@ -222,6 +224,12 @@ paths:
       operationId: cancelMyReservation
       summary: Cancel an active self-reservation held by the authenticated caller.
       tags: [reservation]
+      parameters:
+        - name: group
+          in: query
+          description: Optional contention group ID. When omitted, cancels the caller's sole active self-reservation.
+          schema:
+            $ref: "#/components/schemas/ID"
       responses:
         "204":
           description: Self-reservation canceled.
@@ -386,6 +394,8 @@ components:
       additionalProperties: false
       required: [duration]
       properties:
+        group:
+          $ref: "#/components/schemas/ID"
         duration:
           $ref: "#/components/schemas/Duration"
         reason:
@@ -437,6 +447,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MemberUpstream"
+        groups:
+          type: array
+          description: Per-group availability and reservation status when multiple groups are configured.
+          items:
+            $ref: "#/components/schemas/MemberGroupStatus"
         concurrency:
           $ref: "#/components/schemas/Concurrency"
         reservation:
@@ -545,6 +560,34 @@ components:
           type: number
           format: double
           description: Active compute seconds freed at this timestamp.
+    MemberGroupStatus:
+      type: object
+      required: [id, name, access, available, concurrency]
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        name:
+          type: string
+        access:
+          type: string
+          enum: [allowed, holding_reservation, holding_auto_reserve, waiting, paused]
+        available:
+          type: boolean
+        status:
+          type: string
+        holder:
+          type: string
+        reason:
+          type: string
+        available_at:
+          type: string
+          format: date-time
+        indefinite:
+          type: boolean
+        concurrency:
+          $ref: "#/components/schemas/Concurrency"
+        reservation:
+          $ref: "#/components/schemas/MemberReservation"
     MemberUpstream:
       type: object
       required: [healthy]
@@ -554,6 +597,8 @@ components:
         name:
           type: string
         type:
+          type: string
+        group:
           type: string
         healthy:
           type: boolean
@@ -605,6 +650,12 @@ components:
         kind:
           $ref: "#/components/schemas/ModelKind"
         upstream:
+          type: string
+        upstreams:
+          type: array
+          items:
+            type: string
+        group:
           type: string
         url:
           type: string

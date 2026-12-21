@@ -60,6 +60,7 @@ type upstreamTarget struct {
 	id                 string
 	name               string
 	upType             string
+	groupID            string
 	url                *url.URL
 	rawURL             string
 	apiKey             string
@@ -86,7 +87,8 @@ type Server struct {
 	cfg               config.Config
 	upstreams         []*upstreamTarget
 	routeMu           sync.RWMutex
-	modelRoutes       map[string]*upstreamTarget
+	modelRoutes       map[string][]*upstreamTarget
+	upstreamHealthy   map[string]bool
 	lastModels        map[string][]policy.DiscoveredModel
 	engine            *policy.Engine
 	metrics           *metrics.Collector
@@ -144,6 +146,7 @@ func New(
 			id:                 nu.ID,
 			name:               nu.Config.Name,
 			upType:             nu.Config.Type,
+			groupID:            nu.Config.Group,
 			url:                u,
 			rawURL:             nu.Config.URL,
 			apiKey:             nu.Config.APIKey,
@@ -195,7 +198,8 @@ func New(
 	return &Server{
 		cfg:               cfg,
 		upstreams:         targets,
-		modelRoutes:       make(map[string]*upstreamTarget),
+		modelRoutes:       make(map[string][]*upstreamTarget),
+		upstreamHealthy:   make(map[string]bool, len(targets)),
 		lastModels:        make(map[string][]policy.DiscoveredModel),
 		engine:            engine,
 		metrics:           col,
@@ -663,11 +667,21 @@ func extractKey(r *http.Request) []byte {
 
 func (s *Server) upstreamForModel(model string) *upstreamTarget {
 	s.routeMu.RLock()
-	target := s.modelRoutes[model]
+	candidates := s.modelRoutes[model]
+	var selected *upstreamTarget
+	for _, cand := range candidates {
+		if s.upstreamHealthy[cand.id] {
+			selected = cand
+			break
+		}
+	}
+	if selected == nil && len(candidates) > 0 {
+		selected = candidates[0]
+	}
 	s.routeMu.RUnlock()
 
-	if target != nil {
-		return target
+	if selected != nil {
+		return selected
 	}
 
 	// Only fall back implicitly when there is a single upstream.
@@ -749,15 +763,18 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 		return results, nil, 0, ctx.Err()
 	}
 
-	seen := make(map[string]struct{})
-	routes := make(map[string]*upstreamTarget)
-	var merged []policy.DiscoveredModel
+	candidatesByModel := make(map[string][]modelCandidate)
+	modelOrder := make([]string, 0)
+	healthyByID := make(map[string]bool, len(results))
 	healthyCount := 0
 	var lastErr error
 
 	s.routeMu.Lock()
 	for _, res := range results {
 		var modelsForTarget []policy.DiscoveredModel
+		isHealthy := res.err == nil
+		healthyByID[res.target.id] = isHealthy
+
 		if res.err != nil {
 			cleanErr := sanitizeTransportError(res.err)
 			lastErr = cleanErr
@@ -794,33 +811,111 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]upstreamModelsResult, []
 		}
 
 		for _, dm := range modelsForTarget {
-			if _, dup := seen[dm.ID]; dup {
-				s.logger.Warn(
-					"duplicate model id across upstreams; keeping earlier upstream",
-					"model", dm.ID,
-					"skipped_upstream", res.target.name,
-				)
-
-				continue
+			if _, exists := candidatesByModel[dm.ID]; !exists {
+				modelOrder = append(modelOrder, dm.ID)
 			}
-
-			seen[dm.ID] = struct{}{}
-			routes[dm.ID] = res.target
-			merged = append(merged, dm)
+			candidatesByModel[dm.ID] = append(candidatesByModel[dm.ID], modelCandidate{
+				target:  res.target,
+				model:   dm,
+				healthy: isHealthy,
+			})
 		}
 	}
 
 	if healthyCount == 0 {
+		s.upstreamHealthy = healthyByID
 		s.routeMu.Unlock()
 		return results, nil, 0, lastErr
 	}
 
+	routes, routeIDs, merged := s.buildMergedModelRoutes(modelOrder, candidatesByModel)
+
 	s.modelRoutes = routes
+	s.upstreamHealthy = healthyByID
+	s.engine.UpdateDiscoveredModelsWithRoutes(merged, routeIDs)
 	s.routeMu.Unlock()
 
-	s.engine.UpdateDiscoveredModelsWithMeta(merged)
-
 	return results, merged, healthyCount, nil
+}
+
+type modelCandidate struct {
+	target  *upstreamTarget
+	model   policy.DiscoveredModel
+	healthy bool
+}
+
+func promotePinnedCandidate(cands []modelCandidate, pin string) {
+	if pin == "" {
+		return
+	}
+	for i := 1; i < len(cands); i++ {
+		if cands[i].target.id == pin {
+			pinned := cands[i]
+			copy(cands[1:i+1], cands[:i])
+			cands[0] = pinned
+			return
+		}
+	}
+}
+
+func (s *Server) buildMergedModelRoutes(
+	modelOrder []string,
+	candidatesByModel map[string][]modelCandidate,
+) (map[string][]*upstreamTarget, map[string][]string, []policy.DiscoveredModel) {
+	routes := make(map[string][]*upstreamTarget, len(modelOrder))
+	routeIDs := make(map[string][]string, len(modelOrder))
+	merged := make([]policy.DiscoveredModel, 0, len(modelOrder))
+
+	for _, id := range modelOrder {
+		cands := candidatesByModel[id]
+		promotePinnedCandidate(cands, strings.TrimSpace(s.cfg.Models[id].Upstream))
+
+		targets := make([]*upstreamTarget, 0, len(cands))
+		ids := make([]string, 0, len(cands))
+		selectedIdx := 0
+		var firstHealthy *modelCandidate
+		for i := range cands {
+			targets = append(targets, cands[i].target)
+			ids = append(ids, cands[i].target.id)
+			if !cands[i].healthy {
+				continue
+			}
+			if firstHealthy == nil {
+				selectedIdx = i
+				firstHealthy = &cands[i]
+				continue
+			}
+			if firstHealthy.model.ContextWindow != cands[i].model.ContextWindow ||
+				!capabilitiesEqual(firstHealthy.model.Capabilities, cands[i].model.Capabilities) {
+				s.logger.Warn(
+					"duplicate model id has diverging metadata across healthy upstreams",
+					"model", id,
+					"primary_upstream", firstHealthy.target.id,
+					"other_upstream", cands[i].target.id,
+				)
+			}
+		}
+
+		routes[id] = targets
+		routeIDs[id] = ids
+		merged = append(merged, cands[selectedIdx].model)
+	}
+
+	return routes, routeIDs, merged
+}
+
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return *a == *b
+}
+
+func capabilitiesEqual(a, b config.ModelCapabilities) bool {
+	return boolPtrEqual(a.Tools, b.Tools) &&
+		boolPtrEqual(a.Reasoning, b.Reasoning) &&
+		boolPtrEqual(a.Vision, b.Vision)
 }
 
 func parseRawModelItems(body []byte) []json.RawMessage {
@@ -852,9 +947,12 @@ func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 func (s *Server) discoveredModelIDs(upstreamID string) []string {
 	s.routeMu.RLock()
 	var ids []string
-	for id, target := range s.modelRoutes {
-		if target.id == upstreamID {
-			ids = append(ids, id)
+	for id, targets := range s.modelRoutes {
+		for _, target := range targets {
+			if target.id == upstreamID {
+				ids = append(ids, id)
+				break
+			}
 		}
 	}
 	s.routeMu.RUnlock()
@@ -1013,7 +1111,7 @@ func recordLlamaCPPRuntime(engine *policy.Engine, upstreamID string, models []po
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientEntry) {
-	results, _, healthyCount, err := s.fetchAllModels(r.Context())
+	results, merged, healthyCount, err := s.fetchAllModels(r.Context())
 	if healthyCount == 0 {
 		if err != nil {
 			s.logger.Warn("upstream /v1/models discovery failed", "error", err)
@@ -1023,33 +1121,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientE
 		return
 	}
 
-	seen := make(map[string]struct{})
-	items := make([]json.RawMessage, 0)
-	for _, res := range results {
-		if res.err != nil {
-			continue
-		}
-
-		for _, item := range res.rawItems {
-			var meta struct {
-				ID string `json:"id"`
-			}
-			if unmarshalErr := json.Unmarshal(item, &meta); unmarshalErr != nil || meta.ID == "" {
-				continue
-			}
-
-			if _, dup := seen[meta.ID]; dup {
-				continue
-			}
-			seen[meta.ID] = struct{}{}
-
-			if cl.role != config.RoleAdmin && !s.engine.IsModelAllowedForUser(cl.userID, meta.ID) {
-				continue
-			}
-
-			items = append(items, item)
-		}
-	}
+	items := s.selectRawModelItems(results, merged, cl)
 
 	payload := struct {
 		Object string            `json:"object"`
@@ -1069,6 +1141,55 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientE
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
+}
+
+func (s *Server) selectRawModelItems(
+	results []upstreamModelsResult,
+	merged []policy.DiscoveredModel,
+	cl clientEntry,
+) []json.RawMessage {
+	rawByUpstream := make(map[string]map[string]json.RawMessage, len(results))
+	for _, res := range results {
+		if res.err != nil {
+			continue
+		}
+
+		m := make(map[string]json.RawMessage, len(res.rawItems))
+		for _, item := range res.rawItems {
+			var meta struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(item, &meta); err != nil || meta.ID == "" {
+				continue
+			}
+			if _, exists := m[meta.ID]; !exists {
+				m[meta.ID] = item
+			}
+		}
+		rawByUpstream[res.target.id] = m
+	}
+
+	items := make([]json.RawMessage, 0, len(merged))
+	for _, dm := range merged {
+		if cl.role != config.RoleAdmin && !s.engine.IsModelAllowedForUser(cl.userID, dm.ID) {
+			continue
+		}
+		if item := rawByUpstream[dm.Upstream][dm.ID]; len(item) > 0 {
+			items = append(items, item)
+			continue
+		}
+		for _, res := range results {
+			if res.err != nil {
+				continue
+			}
+			if item := rawByUpstream[res.target.id][dm.ID]; len(item) > 0 {
+				items = append(items, item)
+				break
+			}
+		}
+	}
+
+	return items
 }
 
 func (s *Server) defaultUpstreamID() string {
@@ -1160,12 +1281,31 @@ func (s *Server) handleInference(
 		return
 	}
 
-	forwardBody, forwardContentType := s.rewriteInferenceBody(
-		spec,
-		r.Header.Get("Content-Type"),
-		body,
-		&meta,
-	)
+	contentType := r.Header.Get("Content-Type")
+	forwardContentType := ""
+	for _, prefix := range s.cfg.Upstream.StripModelPrefixes {
+		if prefix == "" || !strings.HasPrefix(meta.Model, prefix) {
+			continue
+		}
+
+		candidate := strings.TrimPrefix(meta.Model, prefix)
+		if spec.BodyFormat == bodyFormatMultipart {
+			ct, rewritten, err := usage.ReplaceMultipartModel(contentType, body, candidate)
+			if err == nil {
+				meta.Model = candidate
+				forwardContentType = ct
+				body = rewritten
+			}
+		} else {
+			meta.Model = candidate
+			body = usage.ReplaceModel(body, candidate)
+		}
+
+		break
+	}
+
+	target := s.upstreamForModel(meta.Model)
+	forwardBody := s.rewriteInferenceBody(target, spec, body, &meta)
 
 	deadline := time.Now().Add(s.cfg.Policy.DrainRetryTimeout)
 
@@ -1173,6 +1313,7 @@ func (s *Server) handleInference(
 		retry := s.runInferenceAttempt(
 			w,
 			r,
+			target,
 			cl,
 			listener,
 			spec,
@@ -1228,36 +1369,13 @@ func extractInferenceMeta(spec routeSpec, contentType string, body []byte) (usag
 }
 
 func (s *Server) rewriteInferenceBody(
+	target *upstreamTarget,
 	spec routeSpec,
-	contentType string,
 	body []byte,
 	meta *usage.RequestMeta,
-) ([]byte, string) {
+) []byte {
 	forwardBody := body
-	forwardContentType := ""
 
-	for _, prefix := range s.cfg.Upstream.StripModelPrefixes {
-		if prefix == "" || !strings.HasPrefix(meta.Model, prefix) {
-			continue
-		}
-
-		candidate := strings.TrimPrefix(meta.Model, prefix)
-		if spec.BodyFormat == bodyFormatMultipart {
-			ct, rewritten, err := usage.ReplaceMultipartModel(contentType, forwardBody, candidate)
-			if err == nil {
-				meta.Model = candidate
-				forwardContentType = ct
-				forwardBody = rewritten
-			}
-		} else {
-			meta.Model = candidate
-			forwardBody = usage.ReplaceModel(forwardBody, candidate)
-		}
-
-		break
-	}
-
-	target := s.upstreamForModel(meta.Model)
 	injectUsage := s.cfg.Upstream.InjectStreamUsage
 	if target != nil {
 		injectUsage = target.injectStreamUsage
@@ -1270,12 +1388,13 @@ func (s *Server) rewriteInferenceBody(
 		forwardBody = usage.SpliceStreamOptions(forwardBody)
 	}
 
-	return forwardBody, forwardContentType
+	return forwardBody
 }
 
 func (s *Server) runInferenceAttempt(
 	w http.ResponseWriter,
 	r *http.Request,
+	target *upstreamTarget,
 	cl clientEntry,
 	listener activity.Listener,
 	spec routeSpec,
@@ -1291,7 +1410,6 @@ func (s *Server) runInferenceAttempt(
 	reqCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	target := s.upstreamForModel(model)
 	if target == nil {
 		writeOpenAIError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q not found", model), false)
 		return false
@@ -1302,7 +1420,12 @@ func (s *Server) runInferenceAttempt(
 		cl.id,
 		model,
 		cancel,
-		policy.AdmitOptions{ExemptConcurrency: spec.ExemptConcurrency},
+		policy.AdmitOptions{
+			ExemptConcurrency: spec.ExemptConcurrency,
+			Group:             target.groupID,
+			Upstream:          target.id,
+			Kind:              string(spec.Kind),
+		},
 	)
 	if !dec.Allowed {
 		s.recordRequest(cl, activity.Record{
@@ -1344,7 +1467,7 @@ func (s *Server) runInferenceAttempt(
 		return false
 	}
 	defer lease.Release()
-	runtimeState := string(s.engine.ModelRuntimeState(model))
+	runtimeState := string(s.engine.ModelRuntimeStateForUpstream(target.id, model))
 
 	resp, upErr := s.doUpstream(reqCtx, r, target, endpoint, forwardBody, forwardContentType)
 	if upErr != nil {
@@ -1353,11 +1476,11 @@ func (s *Server) runInferenceAttempt(
 		return false
 	}
 
-	// Retry configured memory-pressure status (e.g. 507) once for active Auto-Reserve admissions while other users drain.
+	// Retry configured memory-pressure status (e.g. 507) once for active Auto-Reserve admissions while other users in the same group drain.
 	if canRetry &&
 		lease.AutoReserved() &&
 		slices.Contains(target.retryOnStatus, resp.StatusCode) &&
-		s.engine.HasOtherActiveRequests(cl.userID) &&
+		s.engine.HasOtherActiveRequestsInGroup(target.groupID, cl.userID) &&
 		time.Now().Before(deadline) {
 		_ = resp.Body.Close()
 		lease.Release()
@@ -1445,7 +1568,7 @@ func (s *Server) waitForDrainRetry(
 	deadline time.Time,
 ) bool {
 	endpoint := spec.Endpoint
-	if !s.engine.WaitForDrain(r.Context(), cl.userID, time.Until(deadline)) {
+	if !s.engine.WaitForDrainInGroup(r.Context(), target.groupID, cl.userID, time.Until(deadline)) {
 		status := http.StatusInsufficientStorage
 		if r.Context().Err() != nil {
 			status = 499

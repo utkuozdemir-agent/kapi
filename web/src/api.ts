@@ -1,6 +1,7 @@
 import type { components } from './api.gen'
 
 export type Status = components['schemas']['Status']
+export type GroupStatus = components['schemas']['GroupStatus']
 export type User = components['schemas']['User']
 export type Client = components['schemas']['Client']
 export type Model = components['schemas']['Model']

@@ -205,7 +205,10 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 	switch {
 	case errors.As(err, &ae):
 		writeAPIError(w, ae.status, ae.code, ae.msg)
+	case errors.Is(err, policy.ErrGroupRequired):
+		writeAPIError(w, http.StatusBadRequest, "group_required", err.Error())
 	case errors.Is(err, policy.ErrUnknownUser),
+		errors.Is(err, policy.ErrGroupNotFound),
 		errors.Is(err, policy.ErrUnknownModel),
 		errors.Is(err, policy.ErrUnknownAPIKey):
 		writeAPIError(w, http.StatusNotFound, "not_found", err.Error())
@@ -470,7 +473,12 @@ func (c controlAPI) SetReservation(
 		return nil, err
 	}
 
-	if err = c.s.engine.SetReservationWithReason(req.Body.User, dur, deref(req.Body.Reason)); err != nil {
+	if err = c.s.engine.SetReservationForGroup(
+		deref(req.Body.Group),
+		req.Body.User,
+		dur,
+		deref(req.Body.Reason),
+	); err != nil {
 		return nil, err
 	}
 
@@ -490,8 +498,9 @@ func (c controlAPI) UpdateReservation(
 		start = *body.StartAt
 	}
 
+	groupID := deref(body.Group)
 	if body.Reason != nil {
-		if err := c.s.engine.SetReservationReasonAt(*body.Reason, start); err != nil {
+		if err := c.s.engine.SetReservationReasonForGroupAt(groupID, *body.Reason, start); err != nil {
 			return nil, err
 		}
 
@@ -507,7 +516,7 @@ func (c controlAPI) UpdateReservation(
 		return nil, badRequest("extend_by must be at most 24h")
 	}
 
-	if err = c.s.engine.ExtendReservationAt(delta, start); err != nil {
+	if err = c.s.engine.ExtendReservationForGroupAt(groupID, delta, start); err != nil {
 		return nil, err
 	}
 
@@ -517,11 +526,12 @@ func (c controlAPI) UpdateReservation(
 func (c controlAPI) CancelReservation(
 	_ context.Context, req api.CancelReservationRequestObject,
 ) (api.CancelReservationResponseObject, error) {
+	groupID := deref(req.Params.Group)
 	var err error
 	if req.Params.User != nil {
-		err = c.s.engine.CancelReservationForUser(*req.Params.User)
+		err = c.s.engine.CancelReservationForGroupUser(groupID, *req.Params.User)
 	} else {
-		err = c.s.engine.CancelReservation()
+		err = c.s.engine.CancelReservationForGroup(groupID)
 	}
 
 	if err != nil {
@@ -742,9 +752,14 @@ func (c controlAPI) RefreshModels(
 }
 
 func (c controlAPI) AbortRequests(
-	context.Context, api.AbortRequestsRequestObject,
+	_ context.Context, req api.AbortRequestsRequestObject,
 ) (api.AbortRequestsResponseObject, error) {
-	return api.AbortRequests200JSONResponse{Aborted: c.s.engine.AbortRequests()}, nil
+	groupID := deref(req.Params.Group)
+	if err := c.s.engine.ValidateGroup(groupID); err != nil {
+		return nil, err
+	}
+
+	return api.AbortRequests200JSONResponse{Aborted: c.s.engine.AbortRequestsInGroup(groupID)}, nil
 }
 
 func (c controlAPI) CancelRequest(
@@ -839,6 +854,13 @@ func (s *Server) buildStatus() api.Status {
 		st.Users = append(st.Users, apiUser(u))
 	}
 
+	upstreamGroupMap := make(map[string]string)
+	if s.meta.Config != nil {
+		for _, nu := range s.meta.Config.ResolvedUpstreams() {
+			upstreamGroupMap[nu.ID] = nu.Config.Group
+		}
+	}
+
 	if len(snap.Upstreams) > 0 {
 		ups := make([]api.Upstream, 0, len(snap.Upstreams))
 		for _, u := range snap.Upstreams {
@@ -846,6 +868,7 @@ func (s *Server) buildStatus() api.Status {
 				Id:         optional(u.ID),
 				Name:       optional(u.Name),
 				Type:       optional(u.Type),
+				Group:      optional(upstreamGroupMap[u.ID]),
 				Url:        optional(config.RedactURL(u.URL)),
 				Healthy:    u.Healthy,
 				CheckedAt:  optional(u.LastCheck),
@@ -855,6 +878,14 @@ func (s *Server) buildStatus() api.Status {
 			})
 		}
 		st.Upstreams = &ups
+	}
+
+	if len(snap.Groups) > 1 {
+		groups := make([]api.GroupStatus, 0, len(snap.Groups))
+		for _, g := range snap.Groups {
+			groups = append(groups, apiGroupStatus(g, snap.AutoReserveCooldown))
+		}
+		st.Groups = &groups
 	}
 
 	ranks, scoredTotal := computeOverallRanks(snap.DiscoveredModels, s.meta.Models)
@@ -884,10 +915,16 @@ func (s *Server) buildAdminModel(snap policy.Snapshot, m string, ranks map[strin
 	} else if dk := snap.ModelKinds[m]; dk != "" {
 		kind = api.ModelKind(dk)
 	}
+	var modelUpstreams *[]string
+	if cands := snap.ModelUpstreamLists[m]; len(cands) > 1 {
+		cp := slices.Clone(cands)
+		modelUpstreams = &cp
+	}
 	am := api.Model{
 		Id:            m,
 		Kind:          &kind,
 		Upstream:      optional(snap.ModelUpstreams[m]),
+		Upstreams:     modelUpstreams,
 		MemberEnabled: snap.ModelMemberEnabled[m],
 		LastUsed:      optional(snap.ModelLastUsed[m]),
 		Url:           optional(resolveModelURL(m, mc.URL, s.meta.ModelURLTemplate)),
@@ -933,6 +970,8 @@ func buildAdminActiveRequests(list []policy.ActiveRequestSnapshot) []api.ActiveR
 			UserName:     r.UserName,
 			Client:       r.ClientID,
 			Model:        r.Model,
+			Group:        optional(r.Group),
+			Upstream:     optional(r.Upstream),
 			StartedAt:    r.StartedAt,
 			FirstTokenAt: optional(r.FirstTokenAt),
 		}
@@ -971,45 +1010,17 @@ func applyAdminModelMeta(
 }
 
 func apiReservation(snap policy.Snapshot) *api.Reservation {
-	switch snap.ReservationState {
-	case policy.ReservationManual:
-		res := &api.Reservation{
-			Kind:         api.Manual,
-			User:         snap.ReservationHolderID,
-			UserName:     snap.ReservationHolder,
-			Reason:       optional(snap.ReservationReason),
-			StartAt:      optional(snap.ReservationStartAt),
-			SelfReserved: optional(snap.ReservationSelfReserved),
-		}
-		if snap.ReservationUntil > 0 {
-			res.Until = optional(time.Unix(snap.ReservationUntil, 0))
-		}
-
-		return res
-	case policy.ReservationAutoReserve:
-		cooldown := snap.AutoReserveHolderCooldown
-		if cooldown <= 0 {
-			cooldown = snap.AutoReserveCooldown
-		}
-
-		res := &api.Reservation{
-			Kind:     api.Auto,
-			User:     snap.ReservationHolderID,
-			UserName: snap.ReservationHolder,
-			InUse:    &snap.AutoReserveActive,
-			Cooldown: optional(formatCooldown(cooldown)),
-		}
-
-		// While a request runs the end keeps moving, so it is only reported once the cooldown has started.
-		if !snap.AutoReserveActive && snap.ReservationUntil > 0 {
-			res.Until = optional(time.Unix(snap.ReservationUntil, 0))
-		}
-
-		return res
-	case policy.ReservationOpen:
-	}
-
-	return nil
+	return apiGroupReservation(policy.GroupSnapshot{
+		ReservationState:          snap.ReservationState,
+		ReservationHolderID:       snap.ReservationHolderID,
+		ReservationHolder:         snap.ReservationHolder,
+		ReservationReason:         snap.ReservationReason,
+		ReservationStartAt:        snap.ReservationStartAt,
+		ReservationSelfReserved:   snap.ReservationSelfReserved,
+		ReservationUntil:          snap.ReservationUntil,
+		AutoReserveActive:         snap.AutoReserveActive,
+		AutoReserveHolderCooldown: snap.AutoReserveHolderCooldown,
+	}, snap.AutoReserveCooldown)
 }
 
 func apiUpstreamRuntime(m map[string]policy.UpstreamRuntime, upstreamID string) *api.UpstreamRuntime {
@@ -1026,6 +1037,61 @@ func apiUpstreamRuntime(m map[string]policy.UpstreamRuntime, upstreamID string) 
 		MemoryLimitBytes: rt.MemoryLimitBytes,
 		Error:            optional(rt.Error),
 	}
+}
+
+func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.GroupStatus {
+	gs := api.GroupStatus{
+		Id:          g.ID,
+		Name:        g.Name,
+		AutoReserve: g.AutoReserve,
+		Concurrency: api.Concurrency{
+			InFlight: g.TotalActiveInFlight,
+			Counted:  g.CountedActiveInFlight,
+			Max:      g.MaxConcurrentRequests,
+		},
+	}
+
+	gs.Reservation = apiGroupReservation(g, defaultCooldown)
+
+	return gs
+}
+
+func apiGroupReservation(g policy.GroupSnapshot, defaultCooldown time.Duration) *api.Reservation {
+	if g.ReservationState == policy.ReservationOpen {
+		return nil
+	}
+
+	r := &api.Reservation{
+		Kind:     api.Manual,
+		User:     g.ReservationHolderID,
+		UserName: g.ReservationHolder,
+		Reason:   optional(g.ReservationReason),
+		StartAt:  optional(g.ReservationStartAt),
+	}
+	if g.ReservationSelfReserved {
+		v := true
+		r.SelfReserved = &v
+	}
+	if g.ReservationState == policy.ReservationAutoReserve {
+		r.Kind = api.Auto
+		r.InUse = &g.AutoReserveActive
+		cooldown := g.AutoReserveHolderCooldown
+		if cooldown <= 0 {
+			cooldown = defaultCooldown
+		}
+		if cooldown > 0 {
+			r.Cooldown = optional(formatCooldown(cooldown))
+		}
+		if !g.AutoReserveActive && g.ReservationUntil > 0 {
+			t := time.Unix(g.ReservationUntil, 0).UTC()
+			r.Until = &t
+		}
+	} else if g.ReservationUntil > 0 {
+		t := time.Unix(g.ReservationUntil, 0).UTC()
+		r.Until = &t
+	}
+
+	return r
 }
 
 func apiModelRuntime(m map[string]policy.ModelRuntime, modelID string) *api.ModelRuntime {
@@ -1243,6 +1309,26 @@ func (s *Server) buildConfigSummary() api.ConfigSummary {
 	return BuildConfigSummary(s.meta.Config)
 }
 
+func primaryGroup(raw string) string {
+	g := strings.ToLower(strings.TrimSpace(raw))
+	if g == "" {
+		return "default"
+	}
+
+	return g
+}
+
+func primaryGroupCap(primaryID, rawGroup string, fallback int, groupCaps map[string]int) int {
+	if primaryID == "" {
+		return fallback
+	}
+	if capVal, ok := groupCaps[primaryGroup(rawGroup)]; ok {
+		return capVal
+	}
+
+	return fallback
+}
+
 // BuildConfigSummary builds a redacted ConfigSummary from a loaded Config.
 func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 	users := make([]api.ConfigUser, 0, len(cfg.Users))
@@ -1284,6 +1370,24 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 		retryStatuses = &rs
 	}
 
+	resolvedGroups := cfg.ResolvedGroups()
+	groupCaps := make(map[string]int, len(resolvedGroups))
+	var apiGroups *[]api.ConfigGroup
+	if len(resolvedGroups) > 0 {
+		gs := make([]api.ConfigGroup, 0, len(resolvedGroups))
+		for _, g := range resolvedGroups {
+			groupCaps[g.ID] = g.MaxConcurrentRequests
+			gs = append(gs, api.ConfigGroup{
+				Id:                    g.ID,
+				Name:                  g.Name,
+				AutoReserve:           g.AutoReserve,
+				MaxConcurrentRequests: g.MaxConcurrentRequests,
+				Upstreams:             slices.Clone(g.Upstreams),
+			})
+		}
+		apiGroups = &gs
+	}
+
 	var apiUpstreams *[]api.ConfigUpstream
 	if resolved := cfg.ResolvedUpstreams(); len(resolved) > 0 {
 		ups := make([]api.ConfigUpstream, 0, len(resolved))
@@ -1302,6 +1406,7 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 				Id:                    optional(nu.ID),
 				Name:                  optional(nu.Config.Name),
 				Type:                  optional(nu.Config.Type),
+				Group:                 optional(nu.Config.Group),
 				Url:                   config.RedactURL(nu.Config.URL),
 				HasApiKey:             strings.TrimSpace(nu.Config.APIKey) != "",
 				DefaultModelKind:      optional(nu.Config.DefaultModelKind),
@@ -1311,7 +1416,7 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 				HeaderTimeout:         nu.Config.HeaderTimeout.String(),
 				StreamWriteTimeout:    nu.Config.StreamWriteTimeout.String(),
 				MaxBodyBytes:          nu.Config.MaxBodyBytes,
-				MaxConcurrentRequests: nu.Config.MaxConcurrentRequests,
+				MaxConcurrentRequests: groupCaps[nu.Config.Group],
 			})
 		}
 		apiUpstreams = &ups
@@ -1361,20 +1466,27 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 		},
 		Mcp:       mcpCfg,
 		Upstreams: apiUpstreams,
+		Groups:    apiGroups,
 		Upstream: api.ConfigUpstream{
-			Id:                    optional(primaryID),
-			Name:                  optional(cfg.Upstream.Name),
-			Type:                  optional(cfg.Upstream.Type),
-			Url:                   config.RedactURL(cfg.Upstream.URL),
-			HasApiKey:             strings.TrimSpace(cfg.Upstream.APIKey) != "",
-			DefaultModelKind:      optional(cfg.Upstream.DefaultModelKind),
-			InjectStreamUsage:     cfg.Upstream.InjectStreamUsage,
-			StripModelPrefixes:    prefixes,
-			RetryOnStatus:         retryStatuses,
-			HeaderTimeout:         cfg.Upstream.HeaderTimeout.String(),
-			StreamWriteTimeout:    cfg.Upstream.StreamWriteTimeout.String(),
-			MaxBodyBytes:          cfg.Upstream.MaxBodyBytes,
-			MaxConcurrentRequests: cfg.Upstream.MaxConcurrentRequests,
+			Id:                 optional(primaryID),
+			Name:               optional(cfg.Upstream.Name),
+			Type:               optional(cfg.Upstream.Type),
+			Group:              optional(primaryGroup(cfg.Upstream.Group)),
+			Url:                config.RedactURL(cfg.Upstream.URL),
+			HasApiKey:          strings.TrimSpace(cfg.Upstream.APIKey) != "",
+			DefaultModelKind:   optional(cfg.Upstream.DefaultModelKind),
+			InjectStreamUsage:  cfg.Upstream.InjectStreamUsage,
+			StripModelPrefixes: prefixes,
+			RetryOnStatus:      retryStatuses,
+			HeaderTimeout:      cfg.Upstream.HeaderTimeout.String(),
+			StreamWriteTimeout: cfg.Upstream.StreamWriteTimeout.String(),
+			MaxBodyBytes:       cfg.Upstream.MaxBodyBytes,
+			MaxConcurrentRequests: primaryGroupCap(
+				primaryID,
+				cfg.Upstream.Group,
+				cfg.Upstream.MaxConcurrentRequests,
+				groupCaps,
+			),
 		},
 		Policy: api.ConfigPolicy{
 			DefaultMemberAccess:                string(cfg.Policy.DefaultMemberAccess),

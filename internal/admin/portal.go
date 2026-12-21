@@ -162,7 +162,10 @@ func (s *Server) writePortalAPIErrorFor(w http.ResponseWriter, r *http.Request, 
 	switch {
 	case errors.As(err, &ae):
 		writeAPIError(w, ae.status, ae.code, ae.msg)
+	case errors.Is(err, policy.ErrGroupRequired):
+		writeAPIError(w, http.StatusBadRequest, "group_required", err.Error())
 	case errors.Is(err, policy.ErrSelfReservationDisabled),
+		errors.Is(err, policy.ErrSelfReserveNoModels),
 		errors.Is(err, policy.ErrCallerPaused),
 		errors.Is(err, policy.ErrAPIKeysDisabled):
 		writeAPIError(w, http.StatusForbidden, "forbidden", err.Error())
@@ -173,9 +176,11 @@ func (s *Server) writePortalAPIErrorFor(w http.ResponseWriter, r *http.Request, 
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, policy.ErrMaintenanceActive),
 		errors.Is(err, policy.ErrReservationConflict),
+		errors.Is(err, policy.ErrSelfReserveAlreadyHeld),
 		errors.Is(err, policy.ErrAPIKeyLimitReached):
 		writeAPIError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, policy.ErrNoReservation),
+		errors.Is(err, policy.ErrGroupNotFound),
 		errors.Is(err, policy.ErrUnknownUser),
 		errors.Is(err, policy.ErrUnknownAPIKey):
 		writeAPIError(w, http.StatusNotFound, "not_found", err.Error())

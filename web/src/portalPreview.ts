@@ -1,7 +1,16 @@
 import type { Status } from './api'
-import type { MemberModel, MemberReservation, MemberStatus, SelfReservationConfig } from './portalApi'
+import type { MemberGroupStatus, MemberModel, MemberReservation, MemberStatus, SelfReservationConfig } from './portalApi'
 
-function buildSelfReservation(status: Status, userId: string, access: string, selfReserveAllowed: boolean): SelfReservationConfig {
+function buildSelfReservation(
+  status: Status,
+  userId: string,
+  access: string,
+  paused: boolean,
+  selfReserveAllowed: boolean,
+  memberGroups?: MemberGroupStatus[],
+  allowedModelCount?: number,
+  isAdmin?: boolean,
+): SelfReservationConfig {
   const maxSecs = status.member_reservation_max_duration_seconds ?? 0
   const maxDur = status.member_reservation_max_duration
   if (maxSecs <= 0) {
@@ -23,10 +32,22 @@ function buildSelfReservation(status: Status, userId: string, access: string, se
   let blockedReason: string | undefined
   if (status.maintenance.enabled) {
     blockedReason = 'Maintenance mode is active.'
-  } else if (access === 'paused') {
+  } else if (paused || access === 'paused') {
     blockedReason = 'Your access is currently paused.'
   } else if (status.users.find((u) => u.id === userId)?.budgets?.some((b) => b.exhausted)) {
     blockedReason = 'Your usage budget is exhausted.'
+  } else if (status.groups && status.groups.length > 1) {
+    if (status.groups.some((g) => g.reservation?.kind === 'manual' && g.reservation.self_reserved && g.reservation.user === userId)) {
+      blockedReason = 'You already hold an active self-reservation.'
+    } else if (memberGroups && memberGroups.length === 0) {
+      blockedReason = 'No groups have models enabled for your account.'
+    } else if (memberGroups && memberGroups.some((g) => !g.reservation || (g.reservation.kind === 'auto' && g.reservation.is_mine))) {
+      canReserve = true
+    } else {
+      blockedReason = 'All available groups are currently reserved.'
+    }
+  } else if (!isAdmin && allowedModelCount === 0) {
+    blockedReason = 'No models are enabled for your account.'
   } else if (status.reservation?.kind === 'manual') {
     blockedReason =
       status.reservation.user === userId
@@ -82,6 +103,8 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
       admin_only: user.role === 'admin' && !m.member_enabled ? true : undefined,
       kind: m.kind,
       upstream: m.upstream,
+      upstreams: allowed ? m.upstreams : undefined,
+      group: allowed && m.upstream ? status.upstreams?.find((u) => u.id === m.upstream)?.group : undefined,
       url: m.url,
       tags: m.tags,
       scores,
@@ -121,6 +144,7 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
     id: u.id,
     name: u.name,
     type: u.type,
+    group: u.group,
     healthy: u.healthy,
     checked_at: u.checked_at,
     model_count: u.id ? (countsByUpstream.get(u.id) ?? 0) : enabledCount,
@@ -154,6 +178,101 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
       }
     : undefined
 
+  const visibleGroupIds = new Set<string>()
+  const isAdmin = user.role === 'admin'
+  if (isAdmin) {
+    for (const g of status.groups ?? []) {
+      visibleGroupIds.add(g.id)
+    }
+  } else {
+    for (const g of status.groups ?? []) {
+      if (g.reservation?.kind === 'manual' && g.reservation.user === userId) {
+        visibleGroupIds.add(g.id)
+      }
+    }
+    for (const m of models) {
+      if (m.enabled && m.group) {
+        visibleGroupIds.add(m.group)
+      }
+    }
+  }
+
+  const isPaused = Boolean(user.pause)
+  const exhaustedBudget = user.budgets?.find((b) => b.exhausted)
+  const groups: MemberGroupStatus[] | undefined =
+    status.groups && status.groups.length > 1
+      ? status.groups
+          .filter((g) => visibleGroupIds.has(g.id))
+          .map((g) => {
+            const gRes: MemberReservation | undefined = g.reservation
+              ? {
+                  kind: g.reservation.kind,
+                  user_name: g.reservation.user_name,
+                  until: g.reservation.until,
+                  reason: g.reservation.reason,
+                  in_use: g.reservation.in_use,
+                  cooldown: g.reservation.cooldown,
+                  is_mine: g.reservation.user === userId,
+                  self_reserved: Boolean(g.reservation.self_reserved),
+                }
+              : undefined
+            let access: MemberGroupStatus['access'] = 'allowed'
+            let available = true
+            let statusLabel = 'available'
+            let reason = gRes?.reason
+            if (status.maintenance.enabled) {
+              access = 'waiting'
+              available = false
+              statusLabel = 'maintenance'
+              reason = status.maintenance.reason
+            } else if (gRes?.kind === 'manual') {
+              access = gRes.is_mine ? 'holding_reservation' : 'waiting'
+              available = gRes.is_mine
+              statusLabel = gRes.is_mine ? 'holding_reservation' : 'reserved'
+            } else if (gRes?.kind === 'auto' && !gRes.is_mine && !isAdmin) {
+              access = 'waiting'
+              available = false
+              statusLabel = 'auto_reserved'
+            } else if (isPaused) {
+              access = 'paused'
+              available = false
+              statusLabel = 'paused'
+              reason = user.pause?.reason
+            } else if (gRes?.kind === 'auto' && gRes.is_mine) {
+              access = 'holding_auto_reserve'
+              available = true
+              statusLabel = 'holding_auto_reserve'
+            }
+            if (available && exhaustedBudget) {
+              available = false
+              statusLabel = 'budget_exhausted'
+              reason = `${exhaustedBudget.label} exhausted`
+            }
+            return {
+              id: g.id,
+              name: g.name,
+              access,
+              available,
+              status: statusLabel,
+              holder: gRes?.user_name,
+              reason,
+              concurrency: g.concurrency,
+              reservation: gRes,
+            }
+          })
+      : undefined
+
+  const topReservation = groups
+    ? groups.length === 1
+      ? groups[0].reservation
+      : undefined
+    : reservation
+  const topConcurrency = groups
+    ? groups.length === 1
+      ? { ...status.concurrency, counted: groups[0].concurrency.counted, max: groups[0].concurrency.max }
+      : { ...status.concurrency, counted: 0, max: 0 }
+    : status.concurrency
+
   return {
     version: status.version,
     now: status.now,
@@ -183,9 +302,10 @@ export function deriveMemberStatus(status: Status, userId: string): MemberStatus
       model_count: topCount,
     },
     upstreams,
-    concurrency: status.concurrency,
-    reservation,
-    self_reservation: buildSelfReservation(status, userId, user.access, user.self_reserve),
+    groups,
+    concurrency: topConcurrency,
+    reservation: topReservation,
+    self_reservation: buildSelfReservation(status, userId, user.access, isPaused, user.self_reserve, groups, enabledCount, isAdmin),
     max_api_keys: 0,
     proxy_url: status.ui?.proxy_url,
     models,

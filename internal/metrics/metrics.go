@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"slices"
 	"strconv"
 	"sync"
 
@@ -44,6 +45,11 @@ type Collector struct {
 	upstreamMemoryUsedDesc    *prometheus.Desc
 	upstreamMemoryLimitDesc   *prometheus.Desc
 	modelLoadedDesc           *prometheus.Desc
+	groupReservationStateDesc *prometheus.Desc
+	groupReservationUntilDesc *prometheus.Desc
+	groupMaxConcurrentDesc    *prometheus.Desc
+	groupActiveRequestsDesc   *prometheus.Desc
+	groupUserAccessStateDesc  *prometheus.Desc
 }
 
 // New constructs a Collector and registers it with reg.
@@ -109,7 +115,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		userAccessStateDesc: prometheus.NewDesc(
 			"kapi_user_access_state",
-			"Per-user access state: 0=allowed, 1=holding_reservation, 2=holding_auto_reserve, 3=denied_reservation, 4=denied_auto_reserve, 5=denied_blocked.",
+			"Per-user access state: 0=allowed, 1=holding_reservation, 2=holding_auto_reserve, 3=denied_reservation, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef.",
 			[]string{"user"},
 			nil,
 		),
@@ -165,8 +171,36 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		modelLoadedDesc: prometheus.NewDesc(
 			"kapi_model_loaded",
-			"Whether a model is currently loaded on its routed upstream (1=loaded, 0=loading or unloaded).",
+			"Whether a model is currently loaded on a candidate upstream (1=loaded, 0=loading or unloaded).",
 			[]string{"upstream", "model"}, nil,
+		),
+		groupReservationStateDesc: prometheus.NewDesc(
+			"kapi_group_reservation_state",
+			"Per-group reservation state: 0=open, 1=auto_reserve, 2=reservation (emitted when multiple groups are configured).",
+			[]string{"group"},
+			nil,
+		),
+		groupReservationUntilDesc: prometheus.NewDesc(
+			"kapi_group_reservation_until_timestamp_seconds",
+			"Unix timestamp when a group reservation ends (0=open, -1=indefinite; emitted when multiple groups are configured).",
+			[]string{"group"},
+			nil,
+		),
+		groupMaxConcurrentDesc: prometheus.NewDesc(
+			"kapi_group_max_concurrent_requests",
+			"Configured concurrency limit for a group (0=unlimited; emitted when multiple groups are configured).",
+			[]string{"group"}, nil,
+		),
+		groupActiveRequestsDesc: prometheus.NewDesc(
+			"kapi_group_active_requests",
+			"Counted in-flight inference requests in a group (emitted when multiple groups are configured).",
+			[]string{"group"}, nil,
+		),
+		groupUserAccessStateDesc: prometheus.NewDesc(
+			"kapi_group_user_access_state",
+			"Per-group per-user access state: 0=allowed, 1=holding_reservation, 2=holding_auto_reserve, 3=denied_reservation, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef (emitted when multiple groups are configured).",
+			[]string{"group", "user"},
+			nil,
 		),
 	}
 
@@ -206,6 +240,11 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.upstreamMemoryUsedDesc
 	ch <- c.upstreamMemoryLimitDesc
 	ch <- c.modelLoadedDesc
+	ch <- c.groupReservationStateDesc
+	ch <- c.groupReservationUntilDesc
+	ch <- c.groupMaxConcurrentDesc
+	ch <- c.groupActiveRequestsDesc
+	ch <- c.groupUserAccessStateDesc
 }
 
 // Collect emits fresh policy and active-request metrics on every Prometheus scrape.
@@ -242,6 +281,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 
+	c.collectGroups(ch, snap)
+
 	for _, m := range snap.DiscoveredModels {
 		v := 0.0
 		if snap.ModelMemberEnabled[m] {
@@ -251,17 +292,9 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(
 			c.modelMemberEnabledDesc, prometheus.GaugeValue, v, m,
 		)
-
-		if mr, ok := snap.ModelRuntime[m]; ok {
-			lv := 0.0
-			if mr.State == policy.ModelStateLoaded {
-				lv = 1.0
-			}
-			ch <- prometheus.MustNewConstMetric(
-				c.modelLoadedDesc, prometheus.GaugeValue, lv, snap.ModelUpstreams[m], m,
-			)
-		}
 	}
+
+	c.collectModelLoaded(ch, snap)
 
 	for _, u := range snap.Upstreams {
 		rt, ok := snap.UpstreamRuntime[u.ID]
@@ -290,6 +323,70 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(
 			c.activeSecondsTotalDesc, prometheus.CounterValue, secs, k.User, k.Client, k.Model,
 		)
+	}
+}
+
+func (c *Collector) collectGroups(ch chan<- prometheus.Metric, snap policy.Snapshot) {
+	if len(snap.Groups) <= 1 {
+		return
+	}
+
+	for _, g := range snap.Groups {
+		ch <- prometheus.MustNewConstMetric(
+			c.groupReservationStateDesc, prometheus.GaugeValue, float64(g.ReservationState), g.ID,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.groupReservationUntilDesc, prometheus.GaugeValue, float64(g.ReservationUntil), g.ID,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.groupMaxConcurrentDesc, prometheus.GaugeValue, float64(g.MaxConcurrentRequests), g.ID,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.groupActiveRequestsDesc, prometheus.GaugeValue, float64(g.CountedActiveInFlight), g.ID,
+		)
+		groupAccess := snap.GroupUserAccess[g.ID]
+		if len(groupAccess) == 0 {
+			continue
+		}
+		for _, u := range snap.Users {
+			st, ok := groupAccess[u.ID]
+			if !ok {
+				continue
+			}
+			ch <- prometheus.MustNewConstMetric(
+				c.groupUserAccessStateDesc, prometheus.GaugeValue, float64(st), g.ID, u.Name,
+			)
+		}
+	}
+}
+
+func (c *Collector) collectModelLoaded(ch chan<- prometheus.Metric, snap policy.Snapshot) {
+	if len(snap.UpstreamModelRuntime) == 0 {
+		return
+	}
+
+	upstreamIDs := make([]string, 0, len(snap.UpstreamModelRuntime))
+	for uid := range snap.UpstreamModelRuntime {
+		upstreamIDs = append(upstreamIDs, uid)
+	}
+	slices.Sort(upstreamIDs)
+
+	for _, uid := range upstreamIDs {
+		modelsMap := snap.UpstreamModelRuntime[uid]
+		modelIDs := make([]string, 0, len(modelsMap))
+		for m := range modelsMap {
+			modelIDs = append(modelIDs, m)
+		}
+		slices.Sort(modelIDs)
+		for _, m := range modelIDs {
+			lv := 0.0
+			if modelsMap[m].State == policy.ModelStateLoaded {
+				lv = 1.0
+			}
+			ch <- prometheus.MustNewConstMetric(
+				c.modelLoadedDesc, prometheus.GaugeValue, lv, uid, m,
+			)
+		}
 	}
 }
 

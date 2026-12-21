@@ -1,8 +1,8 @@
 import { useState } from 'preact/hooks'
 
-import { upstreamTypeLabel } from '../format'
 import type { MemberStatus } from '../portalApi'
 import { copyTextToClipboard, portalBaseURL } from '../portalBaseUrl'
+import { UpstreamChip } from './UpstreamChip'
 
 interface PortalHeaderProps {
   status: MemberStatus
@@ -20,23 +20,10 @@ export function PortalHeader({ status, previewMode, onNavigate, onNotify }: Port
 
   const proxyURL = portalBaseURL(previewMode)
 
-  const extraUpstreams = (status.upstreams?.length ?? 0) > 1 ? (status.upstreams?.length ?? 1) - 1 : 0
-  const baseLabel = status.upstream.name
-    ? `${upstreamTypeLabel(status.upstream.type)} · ${status.upstream.name}`
-    : upstreamTypeLabel(status.upstream.type)
-  const upstreamLabel = extraUpstreams > 0 ? `${baseLabel} +${extraUpstreams}` : baseLabel
-
-  const upstreamTitle =
-    status.upstreams && status.upstreams.length > 1
-      ? status.upstreams
-          .map((u) => {
-            const label = u.name || u.id || 'upstream'
-            return u.healthy ? `${label}: ok (${u.model_count ?? 0} models)` : `${label}: down`
-          })
-          .join('\n')
-      : status.upstream.healthy
-        ? `${status.upstream.model_count ?? status.models.filter((m) => m.enabled).length} models`
-        : 'Upstream unavailable'
+  const groupNames = status.groups
+    ? Object.fromEntries(status.groups.map((g) => [g.id, g.name]))
+    : undefined
+  const showGroups = (status.groups?.length ?? 0) > 1
 
   const copyProxyURL = async () => {
     if (!proxyURL) {
@@ -66,11 +53,13 @@ export function PortalHeader({ status, previewMode, onNavigate, onNotify }: Port
           <img src="/static/logo.png" alt="kapi logo" />
           <span>kapi</span>
         </a>
-        <span class="upstream-chip" title={upstreamTitle}>
-          <span class={`dot ${status.upstream.checked_at ? (status.upstream.healthy ? 'ok' : 'fail') : ''}`} />
-          <span>{upstreamLabel}</span>
-          {!status.upstream.healthy && status.upstream.checked_at && <span class="fail">down</span>}
-        </span>
+        <UpstreamChip
+          primary={status.upstream}
+          upstreams={status.upstreams}
+          fallbackModelCount={status.models.filter((m) => m.enabled).length}
+          groupNames={groupNames}
+          showGroups={showGroups}
+        />
         {proxyURL && (
           <button
             type="button"

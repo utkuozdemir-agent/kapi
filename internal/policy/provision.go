@@ -383,28 +383,28 @@ func (e *Engine) rollbackProvisionLocked(
 }
 
 type deleteUserRollback struct {
-	userID          string
-	runtimeUser     RuntimeUser
-	removedClients  map[string]RuntimeClient
-	prevPause       *UserPause
-	hadPause        bool
-	prevCooldown    string
-	hadCooldown     bool
-	prevSelfReserve bool
-	hadSelfReserve  bool
-	prevBudgetReset time.Time
-	hadBudgetReset  bool
-	prevModelAccess []UserModelAccessRule
-	prevReservation *Reservation
+	userID           string
+	runtimeUser      RuntimeUser
+	removedClients   map[string]RuntimeClient
+	prevPause        *UserPause
+	hadPause         bool
+	prevCooldown     string
+	hadCooldown      bool
+	prevSelfReserve  bool
+	hadSelfReserve   bool
+	prevBudgetReset  time.Time
+	hadBudgetReset   bool
+	prevModelAccess  []UserModelAccessRule
+	prevReservations map[string]*Reservation
 }
 
 func (e *Engine) snapshotDeleteUserLocked(userID string, ru RuntimeUser) deleteUserRollback {
 	rb := deleteUserRollback{
-		userID:          userID,
-		runtimeUser:     ru,
-		removedClients:  make(map[string]RuntimeClient),
-		prevModelAccess: e.state.UserModelAccess,
-		prevReservation: e.state.Reservation,
+		userID:           userID,
+		runtimeUser:      ru,
+		removedClients:   make(map[string]RuntimeClient),
+		prevModelAccess:  e.state.UserModelAccess,
+		prevReservations: maps.Clone(e.state.Reservations),
 	}
 	rb.prevPause, rb.hadPause = e.state.UserPauses[userID]
 	rb.prevCooldown, rb.hadCooldown = e.state.UserAutoReserveCooldown[userID]
@@ -436,7 +436,7 @@ func (e *Engine) restoreDeleteUserLocked(rb deleteUserRollback) {
 		e.state.BudgetResetAt[rb.userID] = rb.prevBudgetReset
 	}
 	e.state.UserModelAccess = rb.prevModelAccess
-	e.state.Reservation = rb.prevReservation
+	e.state.Reservations = rb.prevReservations
 }
 
 // DeleteProvisionedUser removes an auto-provisioned user, its owned portal API keys, and its
@@ -479,8 +479,10 @@ func (e *Engine) DeleteProvisionedUser(userID string) error {
 		}
 	}
 
-	if e.state.Reservation != nil && e.state.Reservation.UserID == userID {
-		e.state.Reservation = nil
+	for gid, res := range e.state.Reservations {
+		if res != nil && res.UserID == userID {
+			delete(e.state.Reservations, gid)
+		}
 	}
 
 	if err := e.saveStateLocked(); err != nil {
@@ -494,11 +496,17 @@ func (e *Engine) DeleteProvisionedUser(userID string) error {
 	delete(e.cfg.Clients, derivedTrustedClientID(userID))
 	delete(e.provisionedUsers, userID)
 
-	if e.autoReserve != nil && e.autoReserve.userID == userID {
-		e.autoReserve = nil
+	for gid, ar := range e.autoReserve {
+		if ar != nil && ar.userID == userID {
+			delete(e.autoReserve, gid)
+		}
 	}
 	delete(e.budgetBuckets, userID)
-	delete(e.memberAutoCooldownUntil, userID)
+	for k := range e.memberAutoCooldownUntil {
+		if k.user == userID {
+			delete(e.memberAutoCooldownUntil, k)
+		}
+	}
 	delete(e.userLastActive, userID)
 	delete(e.userSessionReqs, userID)
 	delete(e.userSessionToks, userID)

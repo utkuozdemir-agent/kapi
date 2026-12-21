@@ -35,26 +35,36 @@ Runtime UI state persists atomically (temp file + rename) to `--state-file` (`st
 
 ## 4. Policy Engine
 
-Evaluated atomically under one lock against `time.Now()`:
-1. Active manual **Reservation** (exclusive to holder, even when an `admin` reserves for a `member`; overrides **Auto-Reserve** and the holder's own **Pause**). Non-holders get `503`.
-2. Active **Auto-Reserve**. Non-holders get `503`.
-3. **Pause** (manual **Reservation** holder exempt, timed or indefinite). Paused users get `503`.
+Evaluated atomically under one lock against `time.Now()` for the selected upstream's contention **Group** (ADR 0013):
+0. Global maintenance drain mode (`503`).
+1. Active manual **Reservation** on the target group (exclusive to holder, even when an `admin` reserves for a `member`; overrides **Auto-Reserve** and the holder's own **Pause** on that group only). Non-holders get `503`.
+2. Active **Auto-Reserve** on the target group. Non-holders get `503`.
+3. **Pause** (manual **Reservation** holder exempt only on the reserved group, timed or indefinite). Paused users get `503`.
 4. **Model** member access (`admin` exempt; `member` users including reservation holders require model enabled). Denied requests get `403`.
-4.5. **Upstream Concurrency** (`upstream.max_concurrent_requests`, `/v1/embeddings` exempt). Overflow requests get `503` (`server_busy`) with jittered `Retry-After` (`< 60s`) and IETF `RateLimit` headers.
-5. Post-admission **Auto-Reserve**: only after Steps 1 to 4.5 pass for an eligible **User** (via `users.<id>.auto_reserve`, `clients.<id>.auto_reserve`, or runtime UI override, when no manual **Reservation** is active) does it acquire or extend **Auto-Reserve** for `auto_reserve_cooldown` after that client's last active request finishes.
+4.25. Rolling active-time **Budgets** (`admin` exempt; manual **Reservation** holder not exempt). Exhausted budgets get `429`.
+4.5. **Group Concurrency** (`groups.<id>.max_concurrent_requests`, defaulting to `upstream.max_concurrent_requests`; `/v1/embeddings` exempt). Overflow requests get `503` (`server_busy`) with jittered `Retry-After` (`< 60s`) and IETF `RateLimit` headers.
+5. Post-admission **Auto-Reserve**: only after Steps 0 to 4.5 pass for an eligible **Client** (`clients.<id>.auto_reserve: true`) on a group with `groups.<id>.auto_reserve: true`, on a non-exempt route and non-utility model kind (`embedding`, `rerank`, `decision`), when the **User** is not switched off at runtime and no manual **Reservation** is active on that group, does it acquire or extend **Auto-Reserve** for `auto_reserve_cooldown`.
 
-Policy-generated `503` denials include `x-should-retry: false` and omit multi-hour `Retry-After` headers. On configured `retry_on_status` (default `[507]`) before response bytes are forwarded while other users have active requests, an `auto_reserve` client waits up to `drain_retry_timeout` (aborting on client disconnect) for conflicting requests to finish, rechecks admission, and retries with brief 250ms backoff.
+Policy-generated `503` denials include `x-should-retry: false` and omit multi-hour `Retry-After` headers. On configured `retry_on_status` (default `[507]`) before response bytes are forwarded while other users in the same group have active requests, an `auto_reserve` client waits up to `drain_retry_timeout` (aborting on client disconnect) for conflicting requests in that group to finish, rechecks admission, and retries with brief 250ms backoff.
 
 ## 5. Prometheus Metrics & Monitoring Templates
 
 A custom Prometheus collector emits fresh snapshots on every scrape (zero stale label churn):
 - `kapi_reservation_state` (`0=open`, `1=auto_reserve`, `2=reservation`)
 - `kapi_reservation_until_timestamp_seconds` (`0=open`, `-1=indefinite`, `>0=unix seconds`)
-- `kapi_user_access_state{user}` (`0=allowed`, `1=holding_reservation`, `2=holding_auto_reserve`, `3=denied_reservation`, `4=denied_auto_reserve`, `5=denied_blocked`)
+- `kapi_user_access_state{user}` (`0=allowed`, `1=holding_reservation`, `2=holding_auto_reserve`, `3=denied_reservation`, `4=denied_auto_reserve`, `5=denied_blocked`, `6=denied_blocked_indef`)
 - `kapi_user_available_at_timestamp_seconds{user}` (`0=now`, `-1=indefinite`, `>0=unix seconds`)
 - `kapi_model_member_enabled{model}` (`0`/`1`)
+- `kapi_model_loaded{upstream, model}` (`1=loaded`, `0=loading or unloaded`)
 - `kapi_active_requests{user, client, model}`
 - `kapi_request_active_seconds_total{user, client, model}` (completed + elapsed in-flight)
+
+When multiple contention groups are configured, five additive gauges are also emitted:
+- `kapi_group_reservation_state{group}` (`0=open`, `1=auto_reserve`, `2=reservation`)
+- `kapi_group_reservation_until_timestamp_seconds{group}` (`0=open`, `-1=indefinite`, `>0=unix seconds`)
+- `kapi_group_max_concurrent_requests{group}`
+- `kapi_group_active_requests{group}`
+- `kapi_group_user_access_state{group, user}` (`0` to `6`, same encoding as `kapi_user_access_state`)
 
 Inference counters and histograms (`kapi_requests_total`, `kapi_input_tokens_total`, `kapi_cache_read_input_tokens_total`, `kapi_output_tokens_total`, `kapi_stream_output_tokens_total`, `kapi_decode_seconds_total`, `kapi_ttft_seconds`, `kapi_request_duration_seconds`, `kapi_denied_requests_total`) normalize unrecognized models to `model="unknown"`.
 

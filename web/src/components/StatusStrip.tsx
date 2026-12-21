@@ -24,12 +24,15 @@ const DURATION_OPTIONS = [
 export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripProps) {
   const [reserveOpen, setReserveOpen] = useState(false)
   const [noteOpen, setNoteOpen] = useState(false)
+  const [targetGroup, setTargetGroup] = useState('')
   const [user, setUser] = useState(() => status.users[0]?.id ?? '')
   const [duration, setDuration] = useState('2h')
   const [reason, setReason] = useState('')
   const [editNote, setEditNote] = useState('')
   const [busy, setBusy] = useState(false)
 
+  const groups = status.groups ?? []
+  const isMultiGroup = groups.length > 1
   const res = status.reservation
   const maint = status.maintenance
 
@@ -39,7 +42,13 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
   let detail = 'All allowed users can run inference.'
   let subReason = ''
 
-  if (maint.enabled) {
+  if (isMultiGroup && !maint.enabled) {
+    const openGroups = groups.filter((g) => !g.reservation).length
+    stateClass = openGroups > 0 ? 'state-open' : 'state-manual'
+    badgeTone = openGroups > 0 ? 'ok' : 'purple'
+    badgeText = `${openGroups}/${groups.length} GROUPS OPEN`
+    detail = `${status.concurrency.in_flight} active across ${groups.length} groups.`
+  } else if (maint.enabled) {
     stateClass = 'state-maint'
     badgeTone = 'fail'
     badgeText = 'MAINTENANCE'
@@ -65,8 +74,9 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
       : `Until ${formatClockWithRemaining(res.until, nowMs)}.`
   }
 
-  const slotLabel =
-    status.concurrency.max > 0
+  const slotLabel = isMultiGroup
+    ? `${status.concurrency.in_flight} active`
+    : status.concurrency.max > 0
       ? `${status.concurrency.counted}/${status.concurrency.max} slots`
       : `${status.concurrency.in_flight} active`
 
@@ -78,7 +88,10 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
     }
     setBusy(true)
     try {
-      const payload: { user: string; duration?: string; reason?: string } = { user: targetUser }
+      const payload: { group?: string; user: string; duration?: string; reason?: string } = { user: targetUser }
+      if (isMultiGroup) {
+        payload.group = targetGroup || groups[0]?.id
+      }
       if (duration) {
         payload.duration = duration
       }
@@ -97,15 +110,19 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
     }
   }
 
-  const extendReservation = async (extendBy: string) => {
-    if (!res) {
+  const extendReservation = async (extendBy: string, groupId?: string, startAt?: string) => {
+    const useStart = startAt ?? res?.start_at
+    if (!groupId && !res) {
       return
     }
     setBusy(true)
     try {
-      const payload: { extend_by: string; start_at?: string } = { extend_by: extendBy }
-      if (res.start_at) {
-        payload.start_at = res.start_at
+      const payload: { group?: string; extend_by: string; start_at?: string } = { extend_by: extendBy }
+      if (groupId) {
+        payload.group = groupId
+      }
+      if (useStart) {
+        payload.start_at = useStart
       }
       await apiRequest('PATCH', '/reservation', payload)
       onNotify('ok', `Extended reservation by ${extendBy}`)
@@ -139,10 +156,11 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
     }
   }
 
-  const cancelReservation = async () => {
+  const cancelReservation = async (groupId?: string) => {
     setBusy(true)
     try {
-      await apiRequest('DELETE', '/reservation')
+      const qs = groupId ? `?group=${encodeURIComponent(groupId)}` : ''
+      await apiRequest('DELETE', `/reservation${qs}`)
       onNotify('info', 'Reservation canceled')
       await onRefresh()
     } catch (err: unknown) {
@@ -152,10 +170,11 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
     }
   }
 
-  const abortRequests = async () => {
+  const abortRequests = async (groupId?: string) => {
     setBusy(true)
     try {
-      const result = await apiRequest<{ aborted: number }>('DELETE', '/requests')
+      const qs = groupId ? `?group=${encodeURIComponent(groupId)}` : ''
+      const result = await apiRequest<{ aborted: number }>('DELETE', `/requests${qs}`)
       onNotify('info', `Aborted ${result.aborted} request(s)`)
       await onRefresh()
     } catch (err: unknown) {
@@ -184,6 +203,127 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
         : 'All allowed users can run inference against the upstream.'
 
   return (
+    <>
+    {isMultiGroup && (
+      <section class="panel" aria-label="Resource groups" style={{ marginBottom: '0.75rem' }}>
+        <div class="panel-header">
+          <span class="panel-title">Groups</span>
+          <span class="muted">{groups.length} contention groups</span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.6rem', padding: '0.75rem' }}>
+          {groups.map((g) => {
+            const gRes = g.reservation
+            const gSlots =
+              g.concurrency.max > 0
+                ? `${g.concurrency.counted}/${g.concurrency.max} slots`
+                : `${g.concurrency.in_flight} active`
+            let gTone = 'ok'
+            let gBadge = 'OPEN'
+            if (isMultiGroup && !maint.enabled) {
+    const openGroups = groups.filter((g) => !g.reservation).length
+    stateClass = openGroups > 0 ? 'state-open' : 'state-manual'
+    badgeTone = openGroups > 0 ? 'ok' : 'purple'
+    badgeText = `${openGroups}/${groups.length} GROUPS OPEN`
+    detail = `${status.concurrency.in_flight} active across ${groups.length} groups.`
+  } else if (maint.enabled) {
+              gTone = 'fail'
+              gBadge = 'MAINTENANCE'
+            } else if (gRes?.kind === 'manual') {
+              gTone = 'purple'
+              gBadge = `RESERVED · ${gRes.user_name}`
+            } else if (gRes?.kind === 'auto') {
+              gTone = 'info'
+              gBadge = `AUTO · ${gRes.user_name}`
+            }
+            return (
+              <div
+                key={g.id}
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: '6px',
+                  padding: '0.6rem 0.75rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.4rem',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
+                  <strong style={{ fontSize: '0.9rem' }}>{g.name}</strong>
+                  <span class={`badge ${gTone}`}>{gBadge}</span>
+                </div>
+                <div class="muted num" style={{ fontSize: '0.78rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span>{gSlots}</span>
+                  {!g.auto_reserve && <span>auto-reserve off</span>}
+                  {gRes?.kind === 'auto' && gRes.in_use && <span>in use</span>}
+                  {gRes?.until && <span>until {formatClockWithRemaining(gRes.until, nowMs)}</span>}
+                </div>
+                {gRes?.reason && <div class="muted" style={{ fontSize: '0.78rem' }}>Note: {gRes.reason}</div>}
+                {!maint.enabled && (
+                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.15rem' }}>
+                    {gRes?.kind === 'manual' && gRes.until && (
+                      <>
+                        <button
+                          type="button"
+                          class="btn sm"
+                          disabled={busy}
+                          onClick={() => void extendReservation('30m', g.id, gRes.start_at)}
+                        >
+                          +30m
+                        </button>
+                        <button
+                          type="button"
+                          class="btn sm"
+                          disabled={busy}
+                          onClick={() => void extendReservation('1h', g.id, gRes.start_at)}
+                        >
+                          +1h
+                        </button>
+                      </>
+                    )}
+                    {gRes && (
+                      <button
+                        type="button"
+                        class="btn sm danger"
+                        disabled={busy}
+                        onClick={() => void cancelReservation(g.id)}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    {!gRes && status.users.length > 0 && (
+                      <button
+                        type="button"
+                        class="btn sm"
+                        disabled={busy}
+                        onClick={() => {
+                          setTargetGroup(g.id)
+                          if (!user && status.users[0]) {
+                            setUser(status.users[0].id)
+                          }
+                          setReserveOpen(true)
+                        }}
+                      >
+                        Reserve
+                      </button>
+                    )}
+                    {status.requests.some((r) => r.group === g.id && (!gRes || r.user !== gRes.user)) && (
+                      <button
+                        type="button"
+                        class="btn sm danger"
+                        disabled={busy}
+                        onClick={() => void abortRequests(g.id)}
+                      >
+                        Abort
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </section>
+    )}
     <section class={`status-strip ${stateClass}`} aria-label="Operational status">
       <div class="status-main">
         <span class={`badge ${badgeTone}`}>{badgeText}</span>
@@ -219,7 +359,7 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
           </button>
         )}
 
-        {!maint.enabled && res?.kind === 'manual' && (
+        {!maint.enabled && !isMultiGroup && res?.kind === 'manual' && (
           <>
             {res.until && (
               <>
@@ -282,35 +422,58 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
           </>
         )}
 
-        {!maint.enabled && res?.kind === 'auto' && (
+        {!maint.enabled && !isMultiGroup && res?.kind === 'auto' && (
           <button type="button" class="btn sm danger" disabled={busy} onClick={() => void cancelReservation()}>
             Cancel auto-reserve
           </button>
         )}
 
-        {!maint.enabled && !res && status.users.length > 0 && (
+        {!maint.enabled && (isMultiGroup ? reserveOpen : !res) && status.users.length > 0 && (
           <Popover
             open={reserveOpen}
             onClose={() => setReserveOpen(false)}
             trigger={
-              <button
-                type="button"
-                class="btn sm"
-                disabled={busy}
-                aria-expanded={reserveOpen}
-                onClick={() => {
-                  if (!user && status.users[0]) {
-                    setUser(status.users[0].id)
-                  }
-                  setReserveOpen((v) => !v)
-                }}
-              >
-                Reserve for...
-              </button>
+              isMultiGroup ? (
+                <button type="button" class="btn sm" disabled={busy} onClick={() => setReserveOpen(false)}>
+                  Reserving {groups.find((g) => g.id === targetGroup)?.name ?? targetGroup}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  class="btn sm"
+                  disabled={busy}
+                  aria-expanded={reserveOpen}
+                  onClick={() => {
+                    if (!user && status.users[0]) {
+                      setUser(status.users[0].id)
+                    }
+                    setReserveOpen((v) => !v)
+                  }}
+                >
+                  Reserve for...
+                </button>
+              )
             }
           >
             <form onSubmit={(e) => void submitReserve(e)}>
               <div class="popover-title">Reserve upstream</div>
+              {isMultiGroup && (
+                <div class="popover-field">
+                  <label htmlFor="res-group">Group</label>
+                  <select
+                    id="res-group"
+                    class="select"
+                    value={targetGroup || groups[0]?.id || ''}
+                    onChange={(e) => setTargetGroup((e.currentTarget as HTMLSelectElement).value)}
+                  >
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div class="popover-field">
                 <label htmlFor="res-user">User</label>
                 <select
@@ -366,5 +529,6 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
         )}
       </div>
     </section>
+    </>
   )
 }

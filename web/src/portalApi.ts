@@ -2,6 +2,7 @@ import { apiRequest } from './api'
 import type { components } from './portal.api.gen'
 
 export type MemberStatus = components['schemas']['MemberStatus']
+export type MemberGroupStatus = components['schemas']['MemberGroupStatus']
 export type MemberCaller = components['schemas']['MemberCaller']
 export type MemberModel = components['schemas']['MemberModel']
 export type MemberReservation = components['schemas']['MemberReservation']
@@ -104,16 +105,20 @@ export function cancelMyRequest(id: number): Promise<void> {
   return apiRequest<void>('DELETE', `/me/requests/${encodeURIComponent(String(id))}`)
 }
 
-export function setMyReservation(duration: string, reason?: string): Promise<void> {
-  const body: { duration: string; reason?: string } = { duration }
+export function setMyReservation(duration: string, reason?: string, group?: string): Promise<void> {
+  const body: { duration: string; reason?: string; group?: string } = { duration }
   if (reason && reason.trim()) {
     body.reason = reason.trim()
+  }
+  if (group && group.trim()) {
+    body.group = group.trim()
   }
   return apiRequest<void>('PUT', '/me/reservation', body)
 }
 
-export function cancelMyReservation(): Promise<void> {
-  return apiRequest<void>('DELETE', '/me/reservation')
+export function cancelMyReservation(group?: string): Promise<void> {
+  const qs = group && group.trim() ? `?group=${encodeURIComponent(group.trim())}` : ''
+  return apiRequest<void>('DELETE', `/me/reservation${qs}`)
 }
 
 export function createMyAPIKey(name: string): Promise<CreateAPIKeyResponse> {

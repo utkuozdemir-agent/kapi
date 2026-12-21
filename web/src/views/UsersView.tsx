@@ -569,7 +569,7 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
                       </td>
                       <td class="right">
                         <div class="row-actions">
-                          {isHolder ? (
+                          {(status.groups?.length ?? 0) > 1 ? null : isHolder ? (
                             <button
                               type="button"
                               class="btn sm danger"

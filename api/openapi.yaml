@@ -317,6 +317,8 @@ paths:
           description: The reservation is updated.
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
     delete:
@@ -329,11 +331,18 @@ paths:
           description: Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled.
           schema:
             $ref: "#/components/schemas/ID"
+        - name: group
+          in: query
+          description: Target contention group ID (required when multiple groups are configured).
+          schema:
+            $ref: "#/components/schemas/ID"
       responses:
         "204":
           description: No reservation is held by the given user, or by anyone when `user` is absent.
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /policy/self-reservation:
     put:
       operationId: setSelfReservationPolicy
@@ -566,6 +575,12 @@ paths:
         During maintenance every in-flight request is canceled. Otherwise the requests of the reservation holder,
         if any, keep running.
       tags: [requests]
+      parameters:
+        - name: group
+          in: query
+          description: Optional contention group ID. When omitted, cancels targeted requests across all groups.
+          schema:
+            $ref: "#/components/schemas/ID"
       responses:
         "200":
           description: How many requests were canceled.
@@ -575,6 +590,8 @@ paths:
                 $ref: "#/components/schemas/AbortRequestsResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /requests/{id}:
     delete:
       operationId: cancelRequest
@@ -664,6 +681,8 @@ components:
       additionalProperties: false
       required: [user]
       properties:
+        group:
+          $ref: "#/components/schemas/ID"
         user:
           $ref: "#/components/schemas/ID"
         duration:
@@ -674,6 +693,8 @@ components:
       type: object
       additionalProperties: false
       properties:
+        group:
+          $ref: "#/components/schemas/ID"
         extend_by:
           allOf:
             - $ref: "#/components/schemas/Duration"
@@ -811,6 +832,11 @@ components:
           description: Per-upstream health entries when one or more upstreams are configured.
           items:
             $ref: "#/components/schemas/Upstream"
+        groups:
+          type: array
+          description: Per-group contention and reservation status when multiple groups are configured.
+          items:
+            $ref: "#/components/schemas/GroupStatus"
         concurrency:
           $ref: "#/components/schemas/Concurrency"
         reservation:
@@ -865,6 +891,8 @@ components:
           type: string
         type:
           type: string
+        group:
+          type: string
         url:
           type: string
         healthy:
@@ -879,6 +907,22 @@ components:
           type: integer
         runtime:
           $ref: "#/components/schemas/UpstreamRuntime"
+    GroupStatus:
+      type: object
+      required: [id, name, auto_reserve, concurrency]
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        name:
+          type: string
+        auto_reserve:
+          type: boolean
+        concurrency:
+          $ref: "#/components/schemas/Concurrency"
+        reservation:
+          allOf:
+            - $ref: "#/components/schemas/Reservation"
+          nullable: true
     UpstreamRuntime:
       type: object
       description: Optional read-only runtime telemetry reported by a backend-specific adapter.
@@ -1127,6 +1171,10 @@ components:
           $ref: "#/components/schemas/ModelKind"
         upstream:
           type: string
+        upstreams:
+          type: array
+          items:
+            type: string
         member_enabled:
           type: boolean
         last_used:
@@ -1173,6 +1221,10 @@ components:
         client:
           type: string
         model:
+          type: string
+        group:
+          type: string
+        upstream:
           type: string
         started_at:
           type: string
@@ -2125,6 +2177,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ConfigUpstream"
+        groups:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConfigGroup"
         policy:
           $ref: "#/components/schemas/ConfigPolicy"
         ui:
@@ -2160,6 +2216,22 @@ components:
           type: string
         retention:
           type: string
+    ConfigGroup:
+      type: object
+      required: [id, name, auto_reserve, max_concurrent_requests, upstreams]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        auto_reserve:
+          type: boolean
+        max_concurrent_requests:
+          type: integer
+        upstreams:
+          type: array
+          items:
+            type: string
     ConfigUpstream:
       type: object
       required: [url, has_api_key, inject_stream_usage, header_timeout, stream_write_timeout, max_body_bytes, max_concurrent_requests]
@@ -2169,6 +2241,8 @@ components:
         name:
           type: string
         type:
+          type: string
+        group:
           type: string
         url:
           type: string

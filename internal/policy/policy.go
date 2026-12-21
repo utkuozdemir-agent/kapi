@@ -86,6 +86,7 @@ type PersistedState struct {
 	Maintenance                  bool                     `yaml:"maintenance,omitempty"`
 	MaintenanceReason            string                   `yaml:"maintenance_reason,omitempty"`
 	Reservation                  *Reservation             `yaml:"reservation,omitempty"`
+	Reservations                 map[string]*Reservation  `yaml:"reservations,omitempty"`
 	UserPauses                   map[string]*UserPause    `yaml:"user_pauses,omitempty"`
 	ModelMemberEnabled           map[string]bool          `yaml:"model_member_enabled,omitempty"`
 	UserModelAccess              []UserModelAccessRule    `yaml:"user_model_access,omitempty"`
@@ -114,6 +115,8 @@ type activeReq struct {
 	clientID          string
 	metricsClientID   string
 	model             string
+	groupID           string
+	upstreamID        string
 	autoReserve       *autoReserveState
 	startedAt         time.Time
 	cancel            context.CancelFunc
@@ -125,6 +128,9 @@ type activeReq struct {
 // AdmitOptions controls per-request admission behavior.
 type AdmitOptions struct {
 	ExemptConcurrency bool
+	Group             string
+	Upstream          string
+	Kind              string
 }
 
 // ActiveKey identifies a (user, client, model) tuple for active metrics.
@@ -206,6 +212,8 @@ type ActiveRequestSnapshot struct {
 	UserName       string
 	ClientID       string
 	Model          string
+	Group          string
+	Upstream       string
 	StartedAt      time.Time
 	FirstTokenAt   time.Time
 	StreamedTokens int64
@@ -267,6 +275,20 @@ type ModelInfo struct {
 	Scores *config.ModelScores `json:"scores,omitempty"`
 }
 
+// UserGroupStatus summarizes one contention group in GET /v1/kapi/status.
+type UserGroupStatus struct {
+	ID                    string  `json:"id"`
+	Name                  string  `json:"name"`
+	Status                string  `json:"status"`
+	Available             bool    `json:"available"`
+	Holder                string  `json:"holder,omitempty"`
+	Reason                string  `json:"reason,omitempty"`
+	AvailableAt           *string `json:"available_at,omitempty"`
+	Indefinite            bool    `json:"indefinite,omitempty"`
+	MaxConcurrentRequests int     `json:"max_concurrent_requests,omitempty"`
+	ActiveRequests        *int    `json:"active_requests,omitempty"`
+}
+
 // UserStatus is the self-serve availability view returned by GET /v1/kapi/status.
 type UserStatus struct {
 	User                  string               `json:"user"`
@@ -283,6 +305,7 @@ type UserStatus struct {
 	MaxConcurrentRequests int                  `json:"max_concurrent_requests,omitempty"`
 	ActiveRequests        *int                 `json:"active_requests,omitempty"`
 	Budgets               []BudgetStatus       `json:"budgets,omitempty"`
+	Groups                []UserGroupStatus    `json:"groups,omitempty"`
 }
 
 // DiscoveredModel describes a model returned by an upstream /v1/models endpoint.
@@ -293,6 +316,27 @@ type DiscoveredModel struct {
 	ContextWindow int
 	Capabilities  config.ModelCapabilities
 	LoadState     ModelLoadState
+}
+
+// GroupSnapshot is the point-in-time state of one contention group.
+type GroupSnapshot struct {
+	ID                        string
+	Name                      string
+	AutoReserve               bool
+	MaxConcurrentRequests     int
+	CountedActiveInFlight     int
+	TotalActiveInFlight       int
+	ReservationState          ReservationState
+	ReservationHolderID       string
+	ReservationHolder         string
+	ReservationUntil          int64
+	ReservationPreset         string
+	ReservationReason         string
+	ReservationCanExtend      bool
+	ReservationStartAt        time.Time
+	ReservationSelfReserved   bool
+	AutoReserveActive         bool
+	AutoReserveHolderCooldown time.Duration
 }
 
 // Snapshot is a consistent point-in-time view used by both /metrics and the admin UI.
@@ -313,6 +357,8 @@ type Snapshot struct {
 	AutoReserveCooldown          time.Duration
 	AutoReserveHolderCooldown    time.Duration
 	MemberReservationMaxDuration time.Duration
+	Groups                       []GroupSnapshot
+	GroupUserAccess              map[string]map[string]AccessState
 	Users                        []UserSnapshot
 	DiscoveredModels             []string
 	StaleModels                  []string
@@ -321,6 +367,7 @@ type Snapshot struct {
 	ModelContextWindows          map[string]int
 	ModelCapabilities            map[string]config.ModelCapabilities
 	ModelUpstreams               map[string]string
+	ModelUpstreamLists           map[string][]string
 	UserModelAccess              []UserModelAccessRule
 	ModelLastUsed                map[string]time.Time
 	ActiveRequests               map[ActiveKey]int
@@ -335,6 +382,12 @@ type Snapshot struct {
 	Upstreams                    []NamedUpstreamHealth
 	UpstreamRuntime              map[string]UpstreamRuntime
 	ModelRuntime                 map[string]ModelRuntime
+	UpstreamModelRuntime         map[string]map[string]ModelRuntime
+}
+
+type groupUserKey struct {
+	group string
+	user  string
 }
 
 // Engine enforces all kapi access policies, persists runtime state, and tracks in-flight requests.
@@ -344,14 +397,18 @@ type Engine struct {
 	stateFile string
 	now       func() time.Time
 
+	groups                  []config.NamedGroup
+	groupMap                map[string]config.NamedGroup
+	upstreamGroups          map[string]string
 	state                   PersistedState
-	autoReserve             *autoReserveState
-	memberAutoCooldownUntil map[string]time.Time
+	autoReserve             map[string]*autoReserveState
+	memberAutoCooldownUntil map[groupUserKey]time.Time
 	discoveredModels        []string
 	modelKinds              map[string]string
 	modelContextWindows     map[string]int
 	modelCapabilities       map[string]config.ModelCapabilities
 	modelUpstreams          map[string]string
+	modelUpstreamLists      map[string][]string
 	upstreamDefaultKinds    map[string]string
 	nextReqID               uint64
 	active                  map[uint64]*activeReq
@@ -391,8 +448,15 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		cfg.Clients = make(map[string]config.ClientConfig)
 	}
 
+	groups := cfg.ResolvedGroups()
+	groupMap := make(map[string]config.NamedGroup, len(groups))
+	for _, g := range groups {
+		groupMap[g.ID] = g
+	}
+	upstreamGroups := make(map[string]string)
 	upstreamDefaultKinds := make(map[string]string)
 	for _, nu := range cfg.ResolvedUpstreams() {
+		upstreamGroups[nu.ID] = nu.Config.Group
 		if k := config.NormalizeModelKind(nu.Config.DefaultModelKind); k != "" {
 			upstreamDefaultKinds[nu.ID] = k
 		}
@@ -402,7 +466,11 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		cfg:                     cfg,
 		stateFile:               stateFile,
 		now:                     now,
-		memberAutoCooldownUntil: make(map[string]time.Time),
+		groups:                  groups,
+		groupMap:                groupMap,
+		upstreamGroups:          upstreamGroups,
+		autoReserve:             make(map[string]*autoReserveState),
+		memberAutoCooldownUntil: make(map[groupUserKey]time.Time),
 		active:                  make(map[uint64]*activeReq),
 		completedSeconds:        make(map[ActiveKey]float64),
 		drainCh:                 make(chan struct{}),
@@ -413,12 +481,14 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		modelKinds:              make(map[string]string),
 		modelContextWindows:     make(map[string]int),
 		modelUpstreams:          make(map[string]string),
+		modelUpstreamLists:      make(map[string][]string),
 		upstreamDefaultKinds:    upstreamDefaultKinds,
 		upstreamHealth:          make(map[string]NamedUpstreamHealth),
 		upstreamRuntime:         make(map[string]UpstreamRuntime),
 		budgetDefs:              buildBudgetDefs(cfg),
 		budgetBuckets:           make(map[string][]budgetBucket),
 		state: PersistedState{
+			Reservations:            make(map[string]*Reservation),
 			UserPauses:              make(map[string]*UserPause),
 			ModelMemberEnabled:      make(map[string]bool),
 			UserAutoReserveCooldown: make(map[string]string),
@@ -433,14 +503,100 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 	}
 
 	userWarnings := e.reconcileRuntimeUsers()
-	e.ensureDefaults()
+	groupWarnings := e.ensureDefaults()
 	clientWarnings := e.reconcileRuntimeClients()
-	e.startupWarnings = slices.Concat(userWarnings, clientWarnings)
+	e.startupWarnings = slices.Concat(userWarnings, groupWarnings, clientWarnings)
 
 	return e, nil
 }
 
-func (e *Engine) ensureDefaults() {
+func (e *Engine) isMultiGroup() bool {
+	return len(e.groups) > 1
+}
+
+func (e *Engine) soleGroupID() string {
+	if len(e.groups) > 0 {
+		return e.groups[0].ID
+	}
+
+	return "default"
+}
+
+func (e *Engine) resolveGroupIDLocked(raw string) (string, error) {
+	gid := strings.ToLower(strings.TrimSpace(raw))
+	if gid == "" {
+		if e.isMultiGroup() {
+			return "", ErrGroupRequired
+		}
+
+		return e.soleGroupID(), nil
+	}
+	if len(e.groupMap) == 0 && gid == "default" {
+		return gid, nil
+	}
+	if _, ok := e.groupMap[gid]; !ok {
+		return "", fmt.Errorf("%w %q", ErrGroupNotFound, gid)
+	}
+
+	return gid, nil
+}
+
+func (e *Engine) groupNameLocked(gid string) string {
+	if g, ok := e.groupMap[gid]; ok && g.Name != "" {
+		return g.Name
+	}
+
+	return gid
+}
+
+func (e *Engine) groupTargetLabelLocked(gid string) string {
+	if !e.isMultiGroup() {
+		return "Server"
+	}
+
+	return "Group " + e.groupNameLocked(gid)
+}
+
+func (e *Engine) migrateLegacyReservationsLocked() []string {
+	var warnings []string
+
+	if e.state.Reservations == nil {
+		e.state.Reservations = make(map[string]*Reservation)
+	}
+	if len(e.state.Reservations) == 0 && e.state.Reservation != nil {
+		if _, hasDefault := e.groupMap["default"]; hasDefault || len(e.groups) == 0 {
+			e.state.Reservations["default"] = e.state.Reservation
+		} else if !e.isMultiGroup() {
+			e.state.Reservations[e.groups[0].ID] = e.state.Reservation
+		} else {
+			warnings = append(
+				warnings,
+				"state.yaml contained a legacy singular reservation, which was dropped because multiple non-default groups are configured",
+			)
+		}
+	}
+	e.state.Reservation = nil
+
+	if len(e.groupMap) == 0 {
+		return warnings
+	}
+
+	for gid := range e.state.Reservations {
+		if _, ok := e.groupMap[gid]; !ok {
+			delete(e.state.Reservations, gid)
+			warnings = append(
+				warnings,
+				fmt.Sprintf("state.yaml contained a reservation for unknown group %q, which was dropped", gid),
+			)
+		}
+	}
+
+	return warnings
+}
+
+func (e *Engine) ensureDefaults() []string {
+	warnings := e.migrateLegacyReservationsLocked()
+
 	if e.state.UserPauses == nil {
 		e.state.UserPauses = make(map[string]*UserPause)
 	}
@@ -480,6 +636,8 @@ func (e *Engine) ensureDefaults() {
 	e.state.UserAutoReserveEnabled = nil
 
 	e.state.UserModelAccess = normalizeUserModelAccess(e.state.UserModelAccess)
+
+	return warnings
 }
 
 type userModelKey struct {
@@ -653,7 +811,15 @@ func (e *Engine) saveStateLocked() error {
 		return nil
 	}
 
-	data, err := yaml.Marshal(&e.state)
+	out := e.state
+	if !e.isMultiGroup() {
+		out.Reservation = e.state.Reservations[e.soleGroupID()]
+		out.Reservations = nil
+	} else {
+		out.Reservation = nil
+	}
+
+	data, err := yaml.Marshal(&out)
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
@@ -705,37 +871,43 @@ func clampAutoReserveUntil(ar *autoReserveState, candidate time.Time) time.Time 
 	return candidate
 }
 
-func (e *Engine) releaseAutoReserveAtCapLocked(ar *autoReserveState, now time.Time) {
+func (e *Engine) releaseAutoReserveAtCapLocked(groupID string, ar *autoReserveState, now time.Time) {
 	uid := ar.userID
-	e.autoReserve = nil
+	delete(e.autoReserve, groupID)
 	if e.cfg.Policy.MemberAutoReserveReacquireCooldown > 0 {
 		until := ar.maxUntil.Add(e.cfg.Policy.MemberAutoReserveReacquireCooldown)
 		if now.Before(until) {
-			e.memberAutoCooldownUntil[uid] = until
+			e.memberAutoCooldownUntil[groupUserKey{group: groupID, user: uid}] = until
 		}
 	}
 }
 
 func (e *Engine) expireLocked(now time.Time) {
-	if e.state.Reservation != nil && e.state.Reservation.EndAt != nil && !now.Before(*e.state.Reservation.EndAt) {
-		e.state.Reservation = nil
-	}
-
-	for uid, until := range e.memberAutoCooldownUntil {
-		if !now.Before(until) {
-			delete(e.memberAutoCooldownUntil, uid)
+	for gid, res := range e.state.Reservations {
+		if res != nil && res.EndAt != nil && !now.Before(*res.EndAt) {
+			delete(e.state.Reservations, gid)
 		}
 	}
 
-	if e.autoReserve != nil {
-		idleExpired := e.autoReserve.activeClients == 0 &&
-			(e.autoReserve.maxUntil.IsZero() || e.autoReserve.until.Before(e.autoReserve.maxUntil)) &&
-			!now.Before(e.autoReserve.until)
+	for key, until := range e.memberAutoCooldownUntil {
+		if !now.Before(until) {
+			delete(e.memberAutoCooldownUntil, key)
+		}
+	}
+
+	for gid, ar := range e.autoReserve {
+		if ar == nil {
+			delete(e.autoReserve, gid)
+			continue
+		}
+		idleExpired := ar.activeClients == 0 &&
+			(ar.maxUntil.IsZero() || ar.until.Before(ar.maxUntil)) &&
+			!now.Before(ar.until)
 		switch {
 		case idleExpired:
-			e.autoReserve = nil
-		case !e.autoReserve.maxUntil.IsZero() && !now.Before(e.autoReserve.maxUntil):
-			e.releaseAutoReserveAtCapLocked(e.autoReserve, now)
+			delete(e.autoReserve, gid)
+		case !ar.maxUntil.IsZero() && !now.Before(ar.maxUntil):
+			e.releaseAutoReserveAtCapLocked(gid, ar, now)
 		}
 	}
 
@@ -748,33 +920,46 @@ func (e *Engine) expireLocked(now time.Time) {
 	e.pruneBudgetResetsLocked(now)
 }
 
-func (e *Engine) blockedByAutoReserveLocked(userID string) bool {
-	if e.autoReserve == nil || e.autoReserve.userID == userID {
+func (e *Engine) blockedByAutoReserveInGroupLocked(groupID, userID string) bool {
+	ar := e.autoReserve[groupID]
+	if ar == nil || ar.userID == userID {
 		return false
 	}
 
-	if e.cfg.Users[userID].Role == config.RoleAdmin && e.autoReserve.role != config.RoleAdmin {
+	if e.cfg.Users[userID].Role == config.RoleAdmin && ar.role != config.RoleAdmin {
 		return false
 	}
 
 	return true
 }
 
-func (e *Engine) autoReserveUntilLocked(now time.Time) time.Time {
-	if e.autoReserve == nil {
+func (e *Engine) autoReserveUntilInGroupLocked(groupID string, now time.Time) time.Time {
+	ar := e.autoReserve[groupID]
+	if ar == nil {
 		return time.Time{}
 	}
 
-	if e.autoReserve.activeClients > 0 {
-		cooldown := e.userAutoReserveCooldownLocked(e.autoReserve.userID)
+	if ar.activeClients > 0 {
+		cooldown := e.userAutoReserveCooldownLocked(ar.userID)
 		if cooldown <= 0 {
 			cooldown = e.cfg.Policy.AutoReserveCooldown
 		}
 
-		return clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
+		return clampAutoReserveUntil(ar, now.Add(cooldown))
 	}
 
-	return e.autoReserve.until
+	return ar.until
+}
+
+func (e *Engine) releaseIdleAutoReservesForUserLocked(userID, exceptGroup string) {
+	for gid, ar := range e.autoReserve {
+		if gid == exceptGroup || ar == nil {
+			continue
+		}
+		if ar.userID == userID && ar.activeClients == 0 {
+			delete(e.autoReserve, gid)
+		}
+	}
 }
 
 func (e *Engine) isModelEnabledForMemberLocked(model string) bool {
@@ -821,10 +1006,10 @@ func (e *Engine) Admit(
 	return e.AdmitWithOptions(userID, clientID, model, cancel, AdmitOptions{})
 }
 
-func (e *Engine) countedActiveLocked() int {
+func (e *Engine) totalActiveInGroupLocked(groupID string) int {
 	n := 0
 	for _, req := range e.active {
-		if !req.exemptConcurrency {
+		if groupID == "" || req.groupID == groupID {
 			n++
 		}
 	}
@@ -832,12 +1017,89 @@ func (e *Engine) countedActiveLocked() int {
 	return n
 }
 
+func (e *Engine) countedActiveInGroupLocked(groupID string) int {
+	n := 0
+	for _, req := range e.active {
+		if !req.exemptConcurrency && (groupID == "" || req.groupID == groupID) {
+			n++
+		}
+	}
+
+	return n
+}
+
+func (e *Engine) groupAutoReserveAllowedLocked(groupID string) bool {
+	if g, ok := e.groupMap[groupID]; ok {
+		return g.AutoReserve
+	}
+
+	return true
+}
+
+func (e *Engine) groupMaxConcurrentLocked(groupID string) int {
+	if g, ok := e.groupMap[groupID]; ok {
+		return g.MaxConcurrentRequests
+	}
+
+	return e.cfg.Upstream.MaxConcurrentRequests
+}
+
+func isUtilityModelKind(kind string) bool {
+	switch config.NormalizeModelKind(kind) {
+	case string(config.ModelKindEmbedding), string(config.ModelKindRerank), string(config.ModelKindDecision):
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *Engine) resolvedModelKindLocked(model, upstreamID string) string {
+	norm := e.normalizeModelLocked(model)
+	if k := strings.TrimSpace(e.cfg.Models[model].Kind); k != "" {
+		return k
+	}
+	if k := e.modelKinds[norm]; k != "" {
+		return k
+	}
+	uid := upstreamID
+	if uid == "" {
+		uid = e.modelUpstreams[norm]
+	}
+	if uid != "" {
+		if rt, ok := e.upstreamRuntime[uid]; ok && rt.Error == "" {
+			if mr, found := rt.Models[norm]; found && mr.Kind != "" {
+				return mr.Kind
+			}
+		}
+		if k := e.upstreamDefaultKinds[uid]; k != "" {
+			return k
+		}
+	}
+
+	return ""
+}
+
 func nextCapacityRetryAfterSecs() int {
 	span := maxRetryAfterSecs - minRetryAfterSecs + 1
 	return minRetryAfterSecs + rand.IntN(span) //nolint:gosec // Non-cryptographic retry jitter.
 }
 
-// AdmitWithOptions atomically evaluates access policy and upstream concurrency limits.
+func (e *Engine) resolveAdmitGroupLocked(model string, opts AdmitOptions) string {
+	if groupID := strings.ToLower(strings.TrimSpace(opts.Group)); groupID != "" {
+		return groupID
+	}
+	if opts.Upstream != "" && e.upstreamGroups[opts.Upstream] != "" {
+		return e.upstreamGroups[opts.Upstream]
+	}
+	norm := e.normalizeModelLocked(model)
+	if uid := e.modelUpstreams[norm]; uid != "" && e.upstreamGroups[uid] != "" {
+		return e.upstreamGroups[uid]
+	}
+
+	return e.soleGroupID()
+}
+
+// AdmitWithOptions atomically evaluates access policy and group concurrency limits.
 func (e *Engine) AdmitWithOptions(
 	userID, clientID, model string,
 	cancel context.CancelFunc,
@@ -849,14 +1111,25 @@ func (e *Engine) AdmitWithOptions(
 	now := e.now()
 	e.expireLocked(now)
 
+	groupID := e.resolveAdmitGroupLocked(model, opts)
+	targetLabel := e.groupTargetLabelLocked(groupID)
+
 	user, ok := e.cfg.Users[userID]
 	if !ok {
-		return Decision{HTTPStatus: http.StatusUnauthorized, Reason: "unknown_user", Message: "unknown user"}, nil
+		return Decision{
+			HTTPStatus: http.StatusUnauthorized,
+			Reason:     "unknown_user",
+			Message:    "unknown user",
+		}, nil
 	}
 
 	clientOwner, clientAutoReserve, metricsClientID, ok := e.clientLocked(clientID)
 	if !ok || clientOwner != userID {
-		return Decision{HTTPStatus: http.StatusUnauthorized, Reason: "unknown_client", Message: "unknown client"}, nil
+		return Decision{
+			HTTPStatus: http.StatusUnauthorized,
+			Reason:     "unknown_client",
+			Message:    "unknown client",
+		}, nil
 	}
 
 	// Step 0: Maintenance drain mode stops all new admissions while letting in-flight requests finish.
@@ -869,17 +1142,17 @@ func (e *Engine) AdmitWithOptions(
 		}, nil
 	}
 
-	// Step 1: Active manual Reservation.
+	// Step 1: Active manual Reservation on the target group.
 	var holdsManual bool
-	if res := e.state.Reservation; res != nil && !now.Before(res.StartAt) {
+	if res := e.state.Reservations[groupID]; res != nil && !now.Before(res.StartAt) {
 		if res.UserID != userID {
 			holderName := e.cfg.Users[res.UserID].Name
-			avail := e.earliestAvailableLocked(userID, now)
+			avail := e.earliestAvailableInGroupLocked(groupID, userID, now)
 
 			return Decision{
 				HTTPStatus:  http.StatusServiceUnavailable,
 				Reason:      "reservation",
-				Message:     formatReservationDenied(holderName, res.EndAt, res.Reason),
+				Message:     formatGroupReservationDenied(targetLabel, holderName, res.EndAt, res.Reason),
 				AvailableAt: avail,
 			}, nil
 		}
@@ -887,28 +1160,23 @@ func (e *Engine) AdmitWithOptions(
 		holdsManual = true
 	}
 
-	// Step 2: Active Auto-Reserve (admins always preempt member-held Auto-Reserve once admitted).
-	var preemptMemberAuto bool
-	if !holdsManual && e.autoReserve != nil && e.autoReserve.userID != userID {
-		if user.Role == config.RoleAdmin && e.autoReserve.role != config.RoleAdmin {
-			preemptMemberAuto = true
-		} else {
-			holderName := e.cfg.Users[e.autoReserve.userID].Name
-			avail := e.earliestAvailableLocked(userID, now)
-
-			return Decision{
-				HTTPStatus:  http.StatusServiceUnavailable,
-				Reason:      "auto_reserve",
-				Message:     fmt.Sprintf("Server is currently in use by %s (auto-reserved)", holderName),
-				AvailableAt: avail,
-			}, nil
-		}
+	// Step 2: Active Auto-Reserve on the target group (admins always preempt member-held Auto-Reserve once admitted).
+	preemptMemberAuto, deniedAuto := e.checkAutoReserveAdmissionLocked(
+		groupID,
+		targetLabel,
+		userID,
+		user.Role,
+		holdsManual,
+		now,
+	)
+	if deniedAuto != nil {
+		return *deniedAuto, nil
 	}
 
-	// Step 3: Pause (holder of manual Reservation is exempt).
+	// Step 3: Pause (holder of manual Reservation on THIS group is exempt for this group only).
 	if !holdsManual {
 		if blocked, until := e.isUserBlockedLocked(userID, now); blocked {
-			avail := e.earliestAvailableLocked(userID, now)
+			avail := e.earliestAvailableInGroupLocked(groupID, userID, now)
 			var pauseReason string
 			if p := e.state.UserPauses[userID]; p != nil {
 				pauseReason = p.Reason
@@ -937,27 +1205,32 @@ func (e *Engine) AdmitWithOptions(
 		return dec, nil
 	}
 
-	// Step 4.5: Upstream concurrency cap (checked before mutating Auto-Reserve).
-	maxConc := e.cfg.Upstream.MaxConcurrentRequests
-	if !opts.ExemptConcurrency && maxConc > 0 && e.countedActiveLocked() >= maxConc {
+	// Step 4.5: Group concurrency cap (checked before mutating Auto-Reserve).
+	maxConc := e.groupMaxConcurrentLocked(groupID)
+	if !opts.ExemptConcurrency && maxConc > 0 && e.countedActiveInGroupLocked(groupID) >= maxConc {
 		secs := nextCapacityRetryAfterSecs()
 
 		return Decision{
 			HTTPStatus:        http.StatusServiceUnavailable,
 			Reason:            "server_busy",
-			Message:           fmt.Sprintf("Server is at capacity, retry in %ds", secs),
+			Message:           fmt.Sprintf("%s is at capacity, retry in %ds", targetLabel, secs),
 			RetryAfterSeconds: secs,
 			ConcurrencyLimit:  maxConc,
 		}, nil
 	}
 
 	if preemptMemberAuto {
-		e.autoReserve = nil
+		delete(e.autoReserve, groupID)
 	}
 
 	// Step 5: Post-admission Auto-Reserve acquisition / extension.
+	skipAutoReserve := opts.ExemptConcurrency ||
+		!e.groupAutoReserveAllowedLocked(groupID) ||
+		isUtilityModelKind(opts.Kind) ||
+		isUtilityModelKind(e.resolvedModelKindLocked(model, opts.Upstream))
 	acquiredAuto := e.acquireAutoReserveLocked(
-		holdsManual,
+		groupID,
+		holdsManual || skipAutoReserve,
 		userID,
 		user.Role,
 		clientAutoReserve,
@@ -972,6 +1245,8 @@ func (e *Engine) AdmitWithOptions(
 		clientID:          clientID,
 		metricsClientID:   metricsClientID,
 		model:             e.normalizeModelLocked(model),
+		groupID:           groupID,
+		upstreamID:        opts.Upstream,
 		autoReserve:       acquiredAuto,
 		startedAt:         now,
 		userName:          e.cfg.Users[userID].Name,
@@ -984,7 +1259,7 @@ func (e *Engine) AdmitWithOptions(
 	avail := 0
 	if !opts.ExemptConcurrency && maxConc > 0 {
 		limit = maxConc
-		avail = max(maxConc-e.countedActiveLocked(), 0)
+		avail = max(maxConc-e.countedActiveInGroupLocked(groupID), 0)
 	}
 
 	return Decision{
@@ -999,15 +1274,41 @@ func (e *Engine) AdmitWithOptions(
 	}
 }
 
+func (e *Engine) checkAutoReserveAdmissionLocked(
+	groupID, targetLabel, userID string,
+	role config.Role,
+	holdsManual bool,
+	now time.Time,
+) (bool, *Decision) {
+	if holdsManual {
+		return false, nil
+	}
+	ar := e.autoReserve[groupID]
+	if ar == nil || ar.userID == userID {
+		return false, nil
+	}
+	if role == config.RoleAdmin && ar.role != config.RoleAdmin {
+		return true, nil
+	}
+
+	holderName := e.cfg.Users[ar.userID].Name
+	avail := e.earliestAvailableInGroupLocked(groupID, userID, now)
+
+	return false, &Decision{
+		HTTPStatus:  http.StatusServiceUnavailable,
+		Reason:      "auto_reserve",
+		Message:     fmt.Sprintf("%s is currently in use by %s (auto-reserved)", targetLabel, holderName),
+		AvailableAt: avail,
+	}
+}
+
 func (e *Engine) budgetDenialLocked(userID string, now time.Time) (Decision, bool) {
 	blocked, bs, availUnix := e.checkBudgetsLocked(userID, now)
 	if !blocked {
 		return Decision{}, false
 	}
 
-	if e.autoReserve != nil && e.autoReserve.userID == userID && e.autoReserve.activeClients == 0 {
-		e.autoReserve = nil
-	}
+	e.releaseIdleAutoReservesForUserLocked(userID, "")
 
 	retryAfter := 0
 	msg := bs.Label + " exhausted"
@@ -1054,9 +1355,9 @@ func (e *Engine) release(reqID uint64) {
 	}
 
 	e.releaseAutoReserveLocked(req, now)
-	if e.autoReserve != nil && e.autoReserve.userID == req.userID && e.autoReserve.activeClients == 0 {
+	if req.autoReserve != nil {
 		if blocked, _, _ := e.checkBudgetsLocked(req.userID, now); blocked {
-			e.autoReserve = nil
+			e.releaseIdleAutoReservesForUserLocked(req.userID, "")
 		}
 	}
 
@@ -1064,13 +1365,14 @@ func (e *Engine) release(reqID uint64) {
 }
 
 func (e *Engine) acquireAutoReserveLocked(
-	holdsManual bool,
+	groupID string,
+	skip bool,
 	userID string,
 	role config.Role,
 	clientAutoReserve bool,
 	now time.Time,
 ) *autoReserveState {
-	if holdsManual || !clientAutoReserve {
+	if skip || !clientAutoReserve {
 		return nil
 	}
 
@@ -1079,12 +1381,16 @@ func (e *Engine) acquireAutoReserveLocked(
 		return nil
 	}
 
-	if role != config.RoleAdmin && now.Before(e.memberAutoCooldownUntil[userID]) {
+	if role != config.RoleAdmin && now.Before(e.memberAutoCooldownUntil[groupUserKey{group: groupID, user: userID}]) {
 		return nil
 	}
 
-	if e.autoReserve == nil || e.autoReserve.userID != userID {
-		ar := &autoReserveState{
+	// Clean session handover: release any idle Auto-Reserve held by this user on other groups.
+	e.releaseIdleAutoReservesForUserLocked(userID, groupID)
+
+	ar := e.autoReserve[groupID]
+	if ar == nil || ar.userID != userID {
+		ar = &autoReserveState{
 			userID:    userID,
 			role:      role,
 			startedAt: now,
@@ -1092,26 +1398,27 @@ func (e *Engine) acquireAutoReserveLocked(
 		if role != config.RoleAdmin && e.cfg.Policy.MemberAutoReserveMaxDuration > 0 {
 			ar.maxUntil = now.Add(e.cfg.Policy.MemberAutoReserveMaxDuration)
 		}
-		e.autoReserve = ar
+		e.autoReserve[groupID] = ar
 	}
 
-	e.autoReserve.activeClients++
-	e.autoReserve.until = clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
+	ar.activeClients++
+	ar.until = clampAutoReserveUntil(ar, now.Add(cooldown))
 
-	return e.autoReserve
+	return ar
 }
 
 func (e *Engine) releaseAutoReserveLocked(req *activeReq, now time.Time) {
-	if req.autoReserve == nil || e.autoReserve != req.autoReserve {
+	ar := e.autoReserve[req.groupID]
+	if req.autoReserve == nil || ar != req.autoReserve {
 		return
 	}
 
-	if e.autoReserve.activeClients > 0 {
-		e.autoReserve.activeClients--
+	if ar.activeClients > 0 {
+		ar.activeClients--
 	}
 
-	if !e.autoReserve.maxUntil.IsZero() && !now.Before(e.autoReserve.maxUntil) {
-		e.releaseAutoReserveAtCapLocked(e.autoReserve, now)
+	if !ar.maxUntil.IsZero() && !now.Before(ar.maxUntil) {
+		e.releaseAutoReserveAtCapLocked(req.groupID, ar, now)
 
 		return
 	}
@@ -1121,7 +1428,7 @@ func (e *Engine) releaseAutoReserveLocked(req *activeReq, now time.Time) {
 		cooldown = e.cfg.Policy.AutoReserveCooldown
 	}
 
-	e.autoReserve.until = clampAutoReserveUntil(e.autoReserve, now.Add(cooldown))
+	ar.until = clampAutoReserveUntil(ar, now.Add(cooldown))
 }
 
 // normalizeModelLocked maps unrecognized model IDs to "unknown" to bound Prometheus cardinality.
@@ -1151,11 +1458,17 @@ func (e *Engine) NormalizeModel(model string) string {
 
 // HasOtherActiveRequests reports whether any other User currently has an in-flight request.
 func (e *Engine) HasOtherActiveRequests(excludeUserID string) bool {
+	return e.HasOtherActiveRequestsInGroup("", excludeUserID)
+}
+
+// HasOtherActiveRequestsInGroup reports whether any other User currently has an in-flight request
+// in groupID (or any group when groupID is empty).
+func (e *Engine) HasOtherActiveRequestsInGroup(groupID, excludeUserID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	for _, req := range e.active {
-		if req.userID != excludeUserID {
+		if req.userID != excludeUserID && (groupID == "" || req.groupID == groupID) {
 			return true
 		}
 	}
@@ -1165,6 +1478,16 @@ func (e *Engine) HasOtherActiveRequests(excludeUserID string) bool {
 
 // WaitForDrain blocks until no other User has active requests, ctx cancels, or timeout expires.
 func (e *Engine) WaitForDrain(ctx context.Context, excludeUserID string, timeout time.Duration) bool {
+	return e.WaitForDrainInGroup(ctx, "", excludeUserID, timeout)
+}
+
+// WaitForDrainInGroup blocks until no other User has active requests in groupID (or any group
+// when groupID is empty), ctx cancels, or timeout expires.
+func (e *Engine) WaitForDrainInGroup(
+	ctx context.Context,
+	groupID, excludeUserID string,
+	timeout time.Duration,
+) bool {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
@@ -1172,7 +1495,7 @@ func (e *Engine) WaitForDrain(ctx context.Context, excludeUserID string, timeout
 		e.mu.Lock()
 		hasOther := false
 		for _, req := range e.active {
-			if req.userID != excludeUserID {
+			if req.userID != excludeUserID && (groupID == "" || req.groupID == groupID) {
 				hasOther = true
 
 				break
@@ -1196,26 +1519,58 @@ func (e *Engine) WaitForDrain(ctx context.Context, excludeUserID string, timeout
 	}
 }
 
-// AbortRequests cancels in-flight requests and returns how many were canceled. During maintenance it
-// cancels every request. Otherwise the requests of the Reservation or Auto-Reserve holder keep running.
+// ValidateGroup returns nil if groupID is empty or matches a configured contention group,
+// and ErrGroupNotFound otherwise.
+func (e *Engine) ValidateGroup(groupID string) error {
+	gid := strings.ToLower(strings.TrimSpace(groupID))
+	if gid == "" {
+		return nil
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.groupMap) == 0 && gid == "default" {
+		return nil
+	}
+	if _, ok := e.groupMap[gid]; !ok {
+		return fmt.Errorf("%w %q", ErrGroupNotFound, gid)
+	}
+
+	return nil
+}
+
+// AbortRequests cancels in-flight requests across all groups and returns how many were canceled.
 func (e *Engine) AbortRequests() int {
+	return e.AbortRequestsInGroup("")
+}
+
+// AbortRequestsInGroup cancels in-flight requests in groupID (or all groups when groupID is empty)
+// and returns how many were canceled. During maintenance it cancels every targeted request.
+// Otherwise requests of each group's Reservation or Auto-Reserve holder keep running.
+func (e *Engine) AbortRequestsInGroup(groupID string) int {
 	e.mu.Lock()
 	now := e.now()
 	e.expireLocked(now)
 
-	exclude := ""
-	if !e.state.Maintenance {
-		switch {
-		case e.state.Reservation != nil && !now.Before(e.state.Reservation.StartAt):
-			exclude = e.state.Reservation.UserID
-		case e.autoReserve != nil:
-			exclude = e.autoReserve.userID
-		}
-	}
-
+	gid := strings.ToLower(strings.TrimSpace(groupID))
 	cancels := make([]context.CancelFunc, 0, len(e.active))
 	for _, req := range e.active {
-		if req.cancel != nil && (exclude == "" || req.userID != exclude) {
+		if gid != "" && req.groupID != gid {
+			continue
+		}
+		if !e.state.Maintenance {
+			exclude := ""
+			if res := e.state.Reservations[req.groupID]; res != nil && !now.Before(res.StartAt) {
+				exclude = res.UserID
+			} else if ar := e.autoReserve[req.groupID]; ar != nil {
+				exclude = ar.userID
+			}
+			if exclude != "" && req.userID == exclude {
+				continue
+			}
+		}
+		if req.cancel != nil {
 			cancels = append(cancels, req.cancel)
 		}
 	}
@@ -1358,16 +1713,27 @@ func (e *Engine) SetMaintenance(enabled bool, reason string) error {
 // SetReservation creates or replaces a manual Reservation and clears any active Auto-Reserve.
 // Pass duration <= 0 for an indefinite Reservation.
 func (e *Engine) SetReservation(userID string, duration time.Duration) error {
-	return e.SetReservationWithReason(userID, duration, "")
+	return e.SetReservationForGroup("", userID, duration, "")
 }
 
 // SetReservationWithReason creates or replaces a manual Reservation with an optional reason note.
 func (e *Engine) SetReservationWithReason(userID string, duration time.Duration, reason string) error {
+	return e.SetReservationForGroup("", userID, duration, reason)
+}
+
+// SetReservationForGroup creates or replaces a manual Reservation on groupID (empty uses the sole
+// group in single-group mode and returns ErrGroupRequired when multiple groups exist).
+func (e *Engine) SetReservationForGroup(groupID, userID string, duration time.Duration, reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	if _, ok := e.cfg.Users[userID]; !ok {
 		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
+	}
+
+	gid, err := e.resolveGroupIDLocked(groupID)
+	if err != nil {
+		return err
 	}
 
 	now := e.now()
@@ -1386,14 +1752,23 @@ func (e *Engine) SetReservationWithReason(userID string, duration time.Duration,
 	}
 	res.Preset = preset
 
-	prevRes := e.state.Reservation
-	prevAuto := e.autoReserve
-	e.state.Reservation = res
-	e.autoReserve = nil
+	prevRes, existedRes := e.state.Reservations[gid]
+	prevAuto := e.autoReserve[gid]
+	if e.state.Reservations == nil {
+		e.state.Reservations = make(map[string]*Reservation)
+	}
+	e.state.Reservations[gid] = res
+	delete(e.autoReserve, gid)
 
 	if err := e.saveStateLocked(); err != nil {
-		e.state.Reservation = prevRes
-		e.autoReserve = prevAuto
+		if existedRes {
+			e.state.Reservations[gid] = prevRes
+		} else {
+			delete(e.state.Reservations, gid)
+		}
+		if prevAuto != nil {
+			e.autoReserve[gid] = prevAuto
+		}
 
 		return err
 	}
@@ -1405,6 +1780,10 @@ func (e *Engine) SetReservationWithReason(userID string, duration time.Duration,
 var (
 	// ErrUnknownUser is returned when a User ID is not configured.
 	ErrUnknownUser = errors.New("unknown user")
+	// ErrGroupRequired is returned when a multi-group mutation omits the target group.
+	ErrGroupRequired = errors.New("group is required when multiple groups are configured")
+	// ErrGroupNotFound is returned when a mutation targets an unknown group ID.
+	ErrGroupNotFound = errors.New("unknown group")
 	// ErrNoReservation is returned when an edit needs an active manual Reservation and there is none.
 	ErrNoReservation = errors.New("no active manual reservation")
 	// ErrIndefiniteReservation is returned when extending a Reservation that has no end.
@@ -1420,6 +1799,10 @@ var (
 	ErrSelfReservationDisabled = errors.New("self-reservations are disabled")
 	// ErrSelfReservationDuration is returned when a self-reservation duration is non-positive or exceeds the cap.
 	ErrSelfReservationDuration = errors.New("self-reservation duration out of bounds")
+	// ErrSelfReserveAlreadyHeld is returned when a member tries to hold more than one active self-reservation across groups.
+	ErrSelfReserveAlreadyHeld = errors.New("caller already holds an active self-reservation")
+	// ErrSelfReserveNoModels is returned when a member tries to self-reserve a group with no enabled models.
+	ErrSelfReserveNoModels = errors.New("group has no models enabled for your account")
 	// ErrMaintenanceActive is returned when a self-reservation is attempted during maintenance mode.
 	ErrMaintenanceActive = errors.New("maintenance mode is active")
 	// ErrCallerPaused is returned when a paused user attempts to create a self-reservation.
@@ -1432,15 +1815,78 @@ var (
 	ErrNoAutoReserveClient = errors.New("no client of user sets auto_reserve")
 )
 
+func (e *Engine) userHasEnabledModelInGroupLocked(userID, groupID string) bool {
+	if e.cfg.Users[userID].Role == config.RoleAdmin {
+		return true
+	}
+	if len(e.discoveredModels) == 0 {
+		return !e.isMultiGroup()
+	}
+
+	for _, m := range e.discoveredModels {
+		if !e.isModelAllowedForUserLocked(userID, m) {
+			continue
+		}
+		if e.modelInGroupLocked(m, groupID) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (e *Engine) modelInGroupLocked(model, groupID string) bool {
+	if groupID == "" {
+		return true
+	}
+	if uid := e.modelUpstreams[model]; uid != "" {
+		return e.upstreamGroups[uid] == groupID
+	}
+	if candidates := e.modelUpstreamLists[model]; len(candidates) > 0 {
+		return e.upstreamGroups[candidates[0]] == groupID
+	}
+
+	return !e.isMultiGroup() || groupID == e.soleGroupID()
+}
+
+func (e *Engine) eligibleGroupsForUserLocked(uid string) []config.NamedGroup {
+	if !e.isMultiGroup() || e.cfg.Users[uid].Role == config.RoleAdmin || len(e.discoveredModels) == 0 {
+		return e.groups
+	}
+
+	out := make([]config.NamedGroup, 0, len(e.groups))
+	for _, g := range e.groups {
+		hasManual := e.state.Reservations[g.ID] != nil && e.state.Reservations[g.ID].UserID == uid
+		if hasManual || e.userHasEnabledModelInGroupLocked(uid, g.ID) {
+			out = append(out, g)
+		}
+	}
+	if len(out) == 0 {
+		return e.groups
+	}
+
+	return out
+}
+
 // SetSelfReservation creates a bounded immediate manual Reservation for userID.
-// Unlike SetReservationWithReason, it refuses to override maintenance, pauses,
-// any active manual reservation, or another user's auto-reserve.
 func (e *Engine) SetSelfReservation(userID string, duration time.Duration, reason string) error {
+	return e.SetSelfReservationForGroup("", userID, duration, reason)
+}
+
+// SetSelfReservationForGroup creates a bounded immediate manual Reservation for userID on groupID.
+// Unlike SetReservationForGroup, it refuses to override maintenance, pauses,
+// any active manual reservation, another user's auto-reserve, or a second self-reservation by the same caller.
+func (e *Engine) SetSelfReservationForGroup(groupID, userID string, duration time.Duration, reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	if _, ok := e.cfg.Users[userID]; !ok {
 		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
+	}
+
+	gid, err := e.resolveGroupIDLocked(groupID)
+	if err != nil {
+		return err
 	}
 
 	now := e.now()
@@ -1467,11 +1913,22 @@ func (e *Engine) SetSelfReservation(userID string, duration time.Duration, reaso
 		return ErrBudgetExhausted
 	}
 
-	if e.state.Reservation != nil {
+	// Enforce at most 1 active self-reservation per member across all groups.
+	for _, r := range e.state.Reservations {
+		if r != nil && r.UserID == userID && r.SelfReserved {
+			return ErrSelfReserveAlreadyHeld
+		}
+	}
+
+	if !e.userHasEnabledModelInGroupLocked(userID, gid) {
+		return ErrSelfReserveNoModels
+	}
+
+	if e.state.Reservations[gid] != nil {
 		return ErrReservationConflict
 	}
 
-	if e.autoReserve != nil && e.autoReserve.userID != userID {
+	if ar := e.autoReserve[gid]; ar != nil && ar.userID != userID {
 		return ErrReservationConflict
 	}
 
@@ -1485,14 +1942,23 @@ func (e *Engine) SetSelfReservation(userID string, duration time.Duration, reaso
 		SelfReserved: true,
 	}
 
-	prevRes := e.state.Reservation
-	prevAuto := e.autoReserve
-	e.state.Reservation = res
-	e.autoReserve = nil
+	prevRes, existedRes := e.state.Reservations[gid]
+	prevAuto := e.autoReserve[gid]
+	if e.state.Reservations == nil {
+		e.state.Reservations = make(map[string]*Reservation)
+	}
+	e.state.Reservations[gid] = res
+	delete(e.autoReserve, gid)
 
 	if err := e.saveStateLocked(); err != nil {
-		e.state.Reservation = prevRes
-		e.autoReserve = prevAuto
+		if existedRes {
+			e.state.Reservations[gid] = prevRes
+		} else {
+			delete(e.state.Reservations, gid)
+		}
+		if prevAuto != nil {
+			e.autoReserve[gid] = prevAuto
+		}
 
 		return err
 	}
@@ -1501,23 +1967,57 @@ func (e *Engine) SetSelfReservation(userID string, duration time.Duration, reaso
 }
 
 // CancelSelfReservation clears an active self-reserved manual Reservation held by userID.
-// It refuses to clear Auto-Reserve (so callers cannot bypass the Auto-Reserve time cap)
-// or admin-placed manual reservations.
+// When multiple groups exist, it cancels the caller's sole active self-reservation.
 func (e *Engine) CancelSelfReservation(userID string) error {
+	return e.CancelSelfReservationForGroup("", userID)
+}
+
+func (e *Engine) findSoleSelfReservationGroupLocked(userID string) (string, error) {
+	found := ""
+	for g, r := range e.state.Reservations {
+		if r == nil || r.UserID != userID || !r.SelfReserved {
+			continue
+		}
+		if found != "" {
+			return "", ErrGroupRequired
+		}
+		found = g
+	}
+	if found == "" {
+		return "", ErrNoReservation
+	}
+
+	return found, nil
+}
+
+// CancelSelfReservationForGroup clears an active self-reserved manual Reservation held by userID
+// on groupID (or the caller's sole active self-reservation when groupID is empty).
+func (e *Engine) CancelSelfReservationForGroup(groupID, userID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	e.expireLocked(e.now())
 
-	if e.state.Reservation == nil || e.state.Reservation.UserID != userID || !e.state.Reservation.SelfReserved {
+	gid := strings.ToLower(strings.TrimSpace(groupID))
+	var err error
+	if gid == "" {
+		gid, err = e.findSoleSelfReservationGroupLocked(userID)
+	} else {
+		gid, err = e.resolveGroupIDLocked(gid)
+	}
+	if err != nil {
+		return err
+	}
+
+	res := e.state.Reservations[gid]
+	if res == nil || res.UserID != userID || !res.SelfReserved {
 		return ErrNoReservation
 	}
 
-	prevRes := e.state.Reservation
-	e.state.Reservation = nil
+	delete(e.state.Reservations, gid)
 
 	if err := e.saveStateLocked(); err != nil {
-		e.state.Reservation = prevRes
+		e.state.Reservations[gid] = res
 
 		return err
 	}
@@ -1578,12 +2078,17 @@ func (e *Engine) AllowedModelsForUser(userID string) map[string]bool {
 
 // ExtendReservation adds delta to the active timed manual Reservation's EndAt.
 func (e *Engine) ExtendReservation(delta time.Duration) error {
-	return e.ExtendReservationAt(delta, time.Time{})
+	return e.ExtendReservationForGroupAt("", delta, time.Time{})
 }
 
 // ExtendReservationAt adds delta to the active timed manual Reservation if expectedStart is zero
 // or equals the active reservation's StartAt.
 func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStart time.Time) error {
+	return e.ExtendReservationForGroupAt("", delta, expectedStart)
+}
+
+// ExtendReservationForGroupAt adds delta to the active timed manual Reservation on groupID.
+func (e *Engine) ExtendReservationForGroupAt(groupID string, delta time.Duration, expectedStart time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -1591,10 +2096,15 @@ func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStart time.Tim
 		return errors.New("extension duration must be positive")
 	}
 
+	gid, err := e.resolveGroupIDLocked(groupID)
+	if err != nil {
+		return err
+	}
+
 	now := e.now()
 	e.expireLocked(now)
 
-	res := e.state.Reservation
+	res := e.state.Reservations[gid]
 	if res == nil || now.Before(res.StartAt) {
 		return ErrNoReservation
 	}
@@ -1628,19 +2138,29 @@ func (e *Engine) ExtendReservationAt(delta time.Duration, expectedStart time.Tim
 
 // SetReservationReason updates the optional reason note on the active manual Reservation.
 func (e *Engine) SetReservationReason(reason string) error {
-	return e.SetReservationReasonAt(reason, time.Time{})
+	return e.SetReservationReasonForGroupAt("", reason, time.Time{})
 }
 
 // SetReservationReasonAt updates the reason note on the active manual Reservation if expectedStart
 // is zero or equals the active reservation's StartAt.
 func (e *Engine) SetReservationReasonAt(reason string, expectedStart time.Time) error {
+	return e.SetReservationReasonForGroupAt("", reason, expectedStart)
+}
+
+// SetReservationReasonForGroupAt updates the reason note on the active manual Reservation on groupID.
+func (e *Engine) SetReservationReasonForGroupAt(groupID, reason string, expectedStart time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	gid, err := e.resolveGroupIDLocked(groupID)
+	if err != nil {
+		return err
+	}
 
 	now := e.now()
 	e.expireLocked(now)
 
-	res := e.state.Reservation
+	res := e.state.Reservations[gid]
 	if res == nil || now.Before(res.StartAt) {
 		return ErrNoReservation
 	}
@@ -1671,17 +2191,31 @@ func formatPreset(d time.Duration) string {
 
 // CancelReservation clears whichever of manual Reservation or Auto-Reserve is active.
 func (e *Engine) CancelReservation() error {
+	return e.CancelReservationForGroup("")
+}
+
+// CancelReservationForGroup clears whichever of manual Reservation or Auto-Reserve is active on groupID.
+func (e *Engine) CancelReservationForGroup(groupID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	prevRes := e.state.Reservation
-	prevAuto := e.autoReserve
-	e.state.Reservation = nil
-	e.autoReserve = nil
+	gid, err := e.resolveGroupIDLocked(groupID)
+	if err != nil {
+		return err
+	}
+
+	prevRes, existedRes := e.state.Reservations[gid]
+	prevAuto := e.autoReserve[gid]
+	delete(e.state.Reservations, gid)
+	delete(e.autoReserve, gid)
 
 	if err := e.saveStateLocked(); err != nil {
-		e.state.Reservation = prevRes
-		e.autoReserve = prevAuto
+		if existedRes {
+			e.state.Reservations[gid] = prevRes
+		}
+		if prevAuto != nil {
+			e.autoReserve[gid] = prevAuto
+		}
 
 		return err
 	}
@@ -1692,25 +2226,36 @@ func (e *Engine) CancelReservation() error {
 // CancelReservationForUser clears the active manual Reservation or Auto-Reserve only if
 // userID is the current holder. It is a no-op when another user holds the reservation.
 func (e *Engine) CancelReservationForUser(userID string) error {
+	return e.CancelReservationForGroupUser("", userID)
+}
+
+// CancelReservationForGroupUser clears the active manual Reservation or Auto-Reserve on groupID
+// only if userID is the current holder.
+func (e *Engine) CancelReservationForGroupUser(groupID, userID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	gid, err := e.resolveGroupIDLocked(groupID)
+	if err != nil {
+		return err
+	}
+
 	e.expireLocked(e.now())
 
-	holdsManual := e.state.Reservation != nil && e.state.Reservation.UserID == userID
-	holdsAuto := e.autoReserve != nil && e.autoReserve.userID == userID
+	holdsManual := e.state.Reservations[gid] != nil && e.state.Reservations[gid].UserID == userID
+	holdsAuto := e.autoReserve[gid] != nil && e.autoReserve[gid].userID == userID
 	if !holdsManual && !holdsAuto {
 		return nil
 	}
 
-	prevRes := e.state.Reservation
-	prevAuto := e.autoReserve
+	prevRes := e.state.Reservations[gid]
+	prevAuto := e.autoReserve[gid]
 	if holdsManual {
-		e.state.Reservation = nil
+		delete(e.state.Reservations, gid)
 	}
 
 	if holdsAuto {
-		e.autoReserve = nil
+		delete(e.autoReserve, gid)
 	}
 
 	if !holdsManual {
@@ -1718,8 +2263,10 @@ func (e *Engine) CancelReservationForUser(userID string) error {
 	}
 
 	if err := e.saveStateLocked(); err != nil {
-		e.state.Reservation = prevRes
-		e.autoReserve = prevAuto
+		e.state.Reservations[gid] = prevRes
+		if prevAuto != nil {
+			e.autoReserve[gid] = prevAuto
+		}
 
 		return err
 	}
@@ -1745,8 +2292,8 @@ func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, p
 
 	cleanReason := sanitizeReason(reason)
 	prev, existed := e.state.UserPauses[userID]
-	prevRes := e.state.Reservation
-	prevAuto := e.autoReserve
+	prevRes := maps.Clone(e.state.Reservations)
+	prevAuto := maps.Clone(e.autoReserve)
 	switch {
 	case preset == "off":
 		delete(e.state.UserPauses, userID)
@@ -1761,13 +2308,17 @@ func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, p
 		e.state.UserPauses[userID] = &UserPause{Preset: "indef", Reason: cleanReason}
 	}
 
-	if preset != "off" && e.autoReserve != nil && e.autoReserve.userID == userID {
-		e.autoReserve = nil
-	}
-
-	if preset != "off" && e.state.Reservation != nil &&
-		e.state.Reservation.UserID == userID && e.state.Reservation.SelfReserved {
-		e.state.Reservation = nil
+	if preset != "off" {
+		for gid, ar := range e.autoReserve {
+			if ar != nil && ar.userID == userID {
+				delete(e.autoReserve, gid)
+			}
+		}
+		for gid, r := range e.state.Reservations {
+			if r != nil && r.UserID == userID && r.SelfReserved {
+				delete(e.state.Reservations, gid)
+			}
+		}
 	}
 
 	if err := e.saveStateLocked(); err != nil {
@@ -1776,7 +2327,7 @@ func (e *Engine) SetUserPauseWithReason(userID string, duration time.Duration, p
 		} else {
 			delete(e.state.UserPauses, userID)
 		}
-		e.state.Reservation = prevRes
+		e.state.Reservations = prevRes
 		e.autoReserve = prevAuto
 
 		return err
@@ -1861,8 +2412,12 @@ func (e *Engine) SetUserAutoReserveCooldown(userID string, cooldown time.Duratio
 		return err
 	}
 
-	if cooldown <= 0 && e.autoReserve != nil && e.autoReserve.userID == userID {
-		e.autoReserve = nil
+	if cooldown <= 0 {
+		for gid, ar := range e.autoReserve {
+			if ar != nil && ar.userID == userID {
+				delete(e.autoReserve, gid)
+			}
+		}
 	}
 
 	return nil
@@ -2127,6 +2682,11 @@ func (e *Engine) UpdateDiscoveredModels(models []string) {
 
 // UpdateDiscoveredModelsWithMeta replaces discovered models and stores their normalized kind and upstream metadata.
 func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
+	e.UpdateDiscoveredModelsWithRoutes(models, nil)
+}
+
+// UpdateDiscoveredModelsWithRoutes replaces discovered models, metadata, and ordered upstream candidate lists.
+func (e *Engine) UpdateDiscoveredModelsWithRoutes(models []DiscoveredModel, routes map[string][]string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -2134,6 +2694,7 @@ func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 	out := make([]string, 0, len(models))
 	kinds := make(map[string]string, len(models))
 	upstreams := make(map[string]string, len(models))
+	upstreamLists := make(map[string][]string, len(models))
 	contextWindows := make(map[string]int, len(models))
 	capabilities := make(map[string]config.ModelCapabilities)
 
@@ -2158,6 +2719,12 @@ func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 			upstreams[id] = u
 		}
 
+		if cands := routes[id]; len(cands) > 0 {
+			upstreamLists[id] = slices.Clone(cands)
+		} else if u := strings.TrimSpace(dm.Upstream); u != "" {
+			upstreamLists[id] = []string{u}
+		}
+
 		if dm.ContextWindow > 0 {
 			contextWindows[id] = dm.ContextWindow
 		}
@@ -2171,6 +2738,7 @@ func (e *Engine) UpdateDiscoveredModelsWithMeta(models []DiscoveredModel) {
 	e.discoveredModels = out
 	e.modelKinds = kinds
 	e.modelUpstreams = upstreams
+	e.modelUpstreamLists = upstreamLists
 	e.modelContextWindows = contextWindows
 	e.modelCapabilities = capabilities
 
@@ -2201,19 +2769,19 @@ func (e *Engine) IsModelAllowedForUser(userID, model string) bool {
 	return e.isModelAllowedForUserLocked(userID, model)
 }
 
-func (e *Engine) earliestAvailableLocked(userID string, now time.Time) int64 {
+func (e *Engine) earliestAvailableInGroupLocked(groupID, userID string, now time.Time) int64 {
 	if e.state.Maintenance {
 		return -1
 	}
 
-	// If the user holds an active manual Reservation, they are allowed now.
-	if res := e.state.Reservation; res != nil && !now.Before(res.StartAt) && res.UserID == userID {
+	// If the user holds an active manual Reservation on this group, they are allowed now.
+	if res := e.state.Reservations[groupID]; res != nil && !now.Before(res.StartAt) && res.UserID == userID {
 		return 0
 	}
 
 	var maxUntil int64
 
-	if res := e.state.Reservation; res != nil && !now.Before(res.StartAt) && res.UserID != userID {
+	if res := e.state.Reservations[groupID]; res != nil && !now.Before(res.StartAt) && res.UserID != userID {
 		if res.EndAt == nil {
 			return -1
 		}
@@ -2221,8 +2789,8 @@ func (e *Engine) earliestAvailableLocked(userID string, now time.Time) int64 {
 		maxUntil = max(maxUntil, res.EndAt.Unix())
 	}
 
-	if e.blockedByAutoReserveLocked(userID) {
-		maxUntil = max(maxUntil, e.autoReserveUntilLocked(now).Unix())
+	if e.blockedByAutoReserveInGroupLocked(groupID, userID) {
+		maxUntil = max(maxUntil, e.autoReserveUntilInGroupLocked(groupID, now).Unix())
 	}
 
 	if blocked, until := e.isUserBlockedLocked(userID, now); blocked {
@@ -2236,6 +2804,36 @@ func (e *Engine) earliestAvailableLocked(userID string, now time.Time) int64 {
 	return maxUntil
 }
 
+func (e *Engine) earliestAvailableLocked(userID string, now time.Time) int64 {
+	if !e.isMultiGroup() {
+		return e.earliestAvailableInGroupLocked(e.soleGroupID(), userID, now)
+	}
+
+	if e.state.Maintenance {
+		return -1
+	}
+
+	// Return the earliest time any group becomes available for this user.
+	var earliest int64
+	hasFinite := false
+	for _, g := range e.eligibleGroupsForUserLocked(userID) {
+		avail := e.earliestAvailableInGroupLocked(g.ID, userID, now)
+		if avail == 0 {
+			return 0
+		}
+		if avail > 0 && (!hasFinite || avail < earliest) {
+			earliest = avail
+			hasFinite = true
+		}
+	}
+
+	if hasFinite {
+		return earliest
+	}
+
+	return -1
+}
+
 // Snapshot returns a consistent point-in-time view of all policy and activity state.
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
@@ -2244,6 +2842,7 @@ func (e *Engine) Snapshot() Snapshot {
 	now := e.now()
 	e.expireLocked(now)
 
+	primaryGroup := e.soleGroupID()
 	snap := Snapshot{
 		Now:                          now,
 		AutoReserveCooldown:          e.cfg.Policy.AutoReserveCooldown,
@@ -2255,13 +2854,14 @@ func (e *Engine) Snapshot() Snapshot {
 		ModelContextWindows:          maps.Clone(e.modelContextWindows),
 		ModelCapabilities:            maps.Clone(e.modelCapabilities),
 		ModelUpstreams:               maps.Clone(e.modelUpstreams),
+		ModelUpstreamLists:           cloneStringSliceMap(e.modelUpstreamLists),
 		UserModelAccess:              slices.Clone(e.state.UserModelAccess),
 		ModelLastUsed:                maps.Clone(e.modelLastUsed),
 		ActiveRequests:               make(map[ActiveKey]int),
 		ActiveSecondsTotal:           make(map[ActiveKey]float64, len(e.completedSeconds)+len(e.active)),
 		TotalActiveInFlight:          len(e.active),
-		CountedActiveInFlight:        e.countedActiveLocked(),
-		MaxConcurrentRequests:        e.cfg.Upstream.MaxConcurrentRequests,
+		CountedActiveInFlight:        e.countedActiveInGroupLocked(primaryGroup),
+		MaxConcurrentRequests:        e.groupMaxConcurrentLocked(primaryGroup),
 		Upstream:                     e.upstream,
 	}
 
@@ -2290,6 +2890,19 @@ func (e *Engine) Snapshot() Snapshot {
 	}
 
 	return snap
+}
+
+func cloneStringSliceMap(in map[string][]string) map[string][]string {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make(map[string][]string, len(in))
+	for k, v := range in {
+		out[k] = slices.Clone(v)
+	}
+
+	return out
 }
 
 func (e *Engine) populateUpstreamsLocked(snap *Snapshot) {
@@ -2396,6 +3009,8 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 			UserName:       uName,
 			ClientID:       req.clientID,
 			Model:          req.model,
+			Group:          req.groupID,
+			Upstream:       req.upstreamID,
 			StartedAt:      req.startedAt,
 			FirstTokenAt:   firstTokAt,
 			StreamedTokens: streamed,
@@ -2426,37 +3041,73 @@ func (e *Engine) populateActiveLocked(snap *Snapshot, now time.Time) map[string]
 	return activeByUser
 }
 
+func (e *Engine) buildGroupSnapshotLocked(g config.NamedGroup, now time.Time) GroupSnapshot {
+	gs := GroupSnapshot{
+		ID:                    g.ID,
+		Name:                  g.Name,
+		AutoReserve:           g.AutoReserve,
+		MaxConcurrentRequests: g.MaxConcurrentRequests,
+		CountedActiveInFlight: e.countedActiveInGroupLocked(g.ID),
+		TotalActiveInFlight:   e.totalActiveInGroupLocked(g.ID),
+		ReservationState:      ReservationOpen,
+	}
+
+	if res := e.state.Reservations[g.ID]; res != nil && !now.Before(res.StartAt) {
+		gs.ReservationState = ReservationManual
+		gs.ReservationHolderID = res.UserID
+		gs.ReservationHolder = e.cfg.Users[res.UserID].Name
+		gs.ReservationPreset = res.Preset
+		gs.ReservationReason = res.Reason
+		gs.ReservationStartAt = res.StartAt
+		gs.ReservationSelfReserved = res.SelfReserved
+		gs.ReservationUntil = -1
+		if res.EndAt != nil {
+			gs.ReservationUntil = res.EndAt.Unix()
+			gs.ReservationCanExtend = true
+		}
+
+		return gs
+	}
+
+	if ar := e.autoReserve[g.ID]; ar != nil {
+		gs.ReservationState = ReservationAutoReserve
+		gs.ReservationHolderID = ar.userID
+		gs.ReservationHolder = e.cfg.Users[ar.userID].Name
+		gs.AutoReserveActive = ar.activeClients > 0
+		gs.AutoReserveHolderCooldown = e.userAutoReserveCooldownLocked(ar.userID)
+		gs.ReservationUntil = e.autoReserveUntilInGroupLocked(g.ID, now).Unix()
+	}
+
+	return gs
+}
+
 func (e *Engine) populateReservationLocked(snap *Snapshot, now time.Time) {
 	snap.Maintenance = e.state.Maintenance
 	snap.MaintenanceReason = e.state.MaintenanceReason
 
-	if res := e.state.Reservation; res != nil && !now.Before(res.StartAt) {
-		snap.ReservationState = ReservationManual
-		snap.ReservationHolderID = res.UserID
-		snap.ReservationHolder = e.cfg.Users[res.UserID].Name
-		snap.ReservationPreset = res.Preset
-		snap.ReservationReason = res.Reason
-		snap.ReservationStartAt = res.StartAt
-		snap.ReservationSelfReserved = res.SelfReserved
-		snap.ReservationUntil = -1
-		if res.EndAt != nil {
-			snap.ReservationUntil = res.EndAt.Unix()
-			snap.ReservationCanExtend = true
-		}
+	snap.Groups = make([]GroupSnapshot, 0, len(e.groups))
+	for _, g := range e.groups {
+		snap.Groups = append(snap.Groups, e.buildGroupSnapshotLocked(g, now))
+	}
 
+	if len(snap.Groups) == 0 {
 		return
 	}
 
-	if e.autoReserve == nil {
-		return
-	}
-
-	snap.ReservationState = ReservationAutoReserve
-	snap.ReservationHolderID = e.autoReserve.userID
-	snap.ReservationHolder = e.cfg.Users[e.autoReserve.userID].Name
-	snap.AutoReserveActive = e.autoReserve.activeClients > 0
-	snap.AutoReserveHolderCooldown = e.userAutoReserveCooldownLocked(e.autoReserve.userID)
-	snap.ReservationUntil = e.autoReserveUntilLocked(now).Unix()
+	primary := snap.Groups[0]
+	snap.ReservationState = primary.ReservationState
+	snap.ReservationHolderID = primary.ReservationHolderID
+	snap.ReservationHolder = primary.ReservationHolder
+	snap.ReservationPreset = primary.ReservationPreset
+	snap.ReservationReason = primary.ReservationReason
+	snap.ReservationStartAt = primary.ReservationStartAt
+	snap.ReservationSelfReserved = primary.ReservationSelfReserved
+	snap.ReservationCanExtend = primary.ReservationCanExtend
+	snap.ReservationUntil = primary.ReservationUntil
+	snap.AutoReserveActive = primary.AutoReserveActive
+	snap.AutoReserveHolderCooldown = primary.AutoReserveHolderCooldown
+	snap.MaxConcurrentRequests = primary.MaxConcurrentRequests
+	snap.CountedActiveInFlight = primary.CountedActiveInFlight
 }
 
 func (e *Engine) populateUsersLocked(
@@ -2492,10 +3143,21 @@ func (e *Engine) populateUsersLocked(
 		})
 	}
 
+	if e.isMultiGroup() {
+		snap.GroupUserAccess = make(map[string]map[string]AccessState, len(e.groups))
+		for _, g := range e.groups {
+			m := make(map[string]AccessState, len(e.cfg.Users))
+			for _, uid := range e.cfg.SortedUserIDs() {
+				m[uid] = e.userAccessStateInGroupLocked(g.ID, uid, now)
+			}
+			snap.GroupUserAccess[g.ID] = m
+		}
+	}
+
 	for _, uid := range e.cfg.SortedUserIDs() {
 		u := e.cfg.Users[uid]
 		p := e.state.UserPauses[uid]
-		state := e.userAccessStateLocked(uid, *snap, now)
+		state := e.userAccessStateLocked(uid, now)
 
 		models := make([]string, 0, len(activeByUser[uid]))
 		for m := range activeByUser[uid] {
@@ -2539,17 +3201,17 @@ func (e *Engine) populateUsersLocked(
 	}
 }
 
-func (e *Engine) userAccessStateLocked(uid string, snap Snapshot, now time.Time) AccessState {
-	if snap.ReservationState == ReservationManual {
-		if snap.ReservationHolderID == uid {
+func (e *Engine) userAccessStateInGroupLocked(groupID, uid string, now time.Time) AccessState {
+	if res := e.state.Reservations[groupID]; res != nil && !now.Before(res.StartAt) {
+		if res.UserID == uid {
 			return AccessHoldingReservation
 		}
 
 		return AccessDeniedReservation
 	}
 
-	if snap.ReservationState == ReservationAutoReserve && snap.ReservationHolderID != uid {
-		if e.blockedByAutoReserveLocked(uid) {
+	if ar := e.autoReserve[groupID]; ar != nil && ar.userID != uid {
+		if e.blockedByAutoReserveInGroupLocked(groupID, uid) {
 			return AccessDeniedAutoReserve
 		}
 	}
@@ -2562,8 +3224,57 @@ func (e *Engine) userAccessStateLocked(uid string, snap Snapshot, now time.Time)
 		return AccessDeniedBlockedIndef
 	}
 
-	if snap.ReservationState == ReservationAutoReserve && snap.ReservationHolderID == uid {
+	if ar := e.autoReserve[groupID]; ar != nil && ar.userID == uid {
 		return AccessHoldingAutoReserve
+	}
+
+	return AccessAllowed
+}
+
+func (e *Engine) userAccessStateLocked(uid string, now time.Time) AccessState {
+	if !e.isMultiGroup() {
+		return e.userAccessStateInGroupLocked(e.soleGroupID(), uid, now)
+	}
+
+	eligible := e.eligibleGroupsForUserLocked(uid)
+	var firstDenied AccessState
+	var earliestFinite int64
+	hasFinite := false
+	hasDenied := false
+	hasAllowed := false
+	for _, g := range eligible {
+		st := e.userAccessStateInGroupLocked(g.ID, uid, now)
+		switch st {
+		case AccessHoldingReservation:
+			return AccessHoldingReservation
+		case AccessHoldingAutoReserve:
+			return AccessHoldingAutoReserve
+		case AccessAllowed:
+			hasAllowed = true
+		case AccessDeniedReservation, AccessDeniedAutoReserve, AccessDeniedBlocked, AccessDeniedBlockedIndef:
+			avail := e.earliestAvailableInGroupLocked(g.ID, uid, now)
+			if !hasDenied || (avail > 0 && (!hasFinite || avail < earliestFinite)) {
+				firstDenied = st
+				hasDenied = true
+				if avail > 0 {
+					earliestFinite = avail
+					hasFinite = true
+				}
+			}
+		}
+	}
+
+	if hasAllowed {
+		return AccessAllowed
+	}
+	if blocked, until := e.isUserBlockedLocked(uid, now); blocked {
+		if until != nil {
+			return AccessDeniedBlocked
+		}
+		return AccessDeniedBlockedIndef
+	}
+	if hasDenied {
+		return firstDenied
 	}
 
 	return AccessAllowed
@@ -2598,7 +3309,7 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 	u := e.cfg.Users[userID]
 	var snap Snapshot
 	e.populateReservationLocked(&snap, now)
-	access := e.userAccessStateLocked(userID, snap, now)
+	access := e.userAccessStateLocked(userID, now)
 	availUnix := e.earliestAvailableLocked(userID, now)
 
 	models := make([]string, 0, len(e.discoveredModels))
@@ -2626,10 +3337,18 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 		ModelInfo: modelInfo,
 		Budgets:   e.userBudgetStatusesLocked(userID, now, true),
 	}
-	if maxConc := e.cfg.Upstream.MaxConcurrentRequests; maxConc > 0 {
-		active := e.countedActiveLocked()
+	if maxConc := e.groupMaxConcurrentLocked(e.soleGroupID()); maxConc > 0 {
+		active := e.countedActiveInGroupLocked(e.soleGroupID())
 		out.MaxConcurrentRequests = maxConc
 		out.ActiveRequests = &active
+	}
+
+	if e.isMultiGroup() {
+		eligible := e.eligibleGroupsForUserLocked(userID)
+		out.Groups = make([]UserGroupStatus, 0, len(eligible))
+		for _, g := range eligible {
+			out.Groups = append(out.Groups, e.buildUserGroupStatusLocked(g, userID, now))
+		}
 	}
 
 	if e.state.Maintenance {
@@ -2641,32 +3360,8 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 		return out
 	}
 
-	switch access {
-	case AccessAllowed:
-		out.Status = "available"
-		out.Available = true
-	case AccessHoldingReservation:
-		out.Status = "holding_reservation"
-		out.Available = true
-		out.Holder = snap.ReservationHolder
-		out.Reason = snap.ReservationReason
-	case AccessHoldingAutoReserve:
-		out.Status = "holding_auto_reserve"
-		out.Available = true
-		out.Holder = snap.ReservationHolder
-	case AccessDeniedReservation:
-		out.Status = "reserved"
-		out.Holder = snap.ReservationHolder
-		out.Reason = snap.ReservationReason
-	case AccessDeniedAutoReserve:
-		out.Status = "auto_reserved"
-		out.Holder = snap.ReservationHolder
-	case AccessDeniedBlocked, AccessDeniedBlockedIndef:
-		out.Status = "paused"
-		if p := e.state.UserPauses[userID]; p != nil {
-			out.Reason = p.Reason
-		}
-	}
+	primarySnap := e.resolvePrimaryStatusSnapshotLocked(snap, userID, access, now)
+	applyStatusAccess(&out, primarySnap, access, e.state.UserPauses[userID])
 
 	if out.Available {
 		if blocked, bs, bAvail := e.checkBudgetsLocked(userID, now); blocked {
@@ -2698,6 +3393,137 @@ func (e *Engine) StatusForUser(userID, clientID string) UserStatus {
 	}
 
 	return out
+}
+
+func (e *Engine) resolvePrimaryStatusSnapshotLocked(
+	snap Snapshot,
+	userID string,
+	access AccessState,
+	now time.Time,
+) Snapshot {
+	if !e.isMultiGroup() {
+		return snap
+	}
+	for i := range snap.Groups {
+		g := &snap.Groups[i]
+		if e.userAccessStateInGroupLocked(g.ID, userID, now) == access {
+			snap.ReservationHolder = g.ReservationHolder
+			snap.ReservationReason = g.ReservationReason
+			return snap
+		}
+	}
+
+	return snap
+}
+
+func applyStatusAccess(out *UserStatus, snap Snapshot, access AccessState, pause *UserPause) {
+	switch access {
+	case AccessAllowed:
+		out.Status = "available"
+		out.Available = true
+	case AccessHoldingReservation:
+		out.Status = "holding_reservation"
+		out.Available = true
+		out.Holder = snap.ReservationHolder
+		out.Reason = snap.ReservationReason
+	case AccessHoldingAutoReserve:
+		out.Status = "holding_auto_reserve"
+		out.Available = true
+		out.Holder = snap.ReservationHolder
+	case AccessDeniedReservation:
+		out.Status = "reserved"
+		out.Holder = snap.ReservationHolder
+		out.Reason = snap.ReservationReason
+	case AccessDeniedAutoReserve:
+		out.Status = "auto_reserved"
+		out.Holder = snap.ReservationHolder
+	case AccessDeniedBlocked, AccessDeniedBlockedIndef:
+		out.Status = "paused"
+		if pause != nil {
+			out.Reason = pause.Reason
+		}
+	}
+}
+
+func (e *Engine) buildUserGroupStatusLocked(g config.NamedGroup, userID string, now time.Time) UserGroupStatus {
+	gs := e.buildGroupSnapshotLocked(g, now)
+	ugs := UserGroupStatus{
+		ID:   g.ID,
+		Name: g.Name,
+	}
+	if g.MaxConcurrentRequests > 0 {
+		act := gs.CountedActiveInFlight
+		ugs.MaxConcurrentRequests = g.MaxConcurrentRequests
+		ugs.ActiveRequests = &act
+	}
+	if e.state.Maintenance {
+		ugs.Status = "maintenance"
+		ugs.Available = false
+		ugs.Reason = e.state.MaintenanceReason
+		ugs.Indefinite = true
+		return ugs
+	}
+
+	gAccess := e.userAccessStateInGroupLocked(g.ID, userID, now)
+	gAvailUnix := e.earliestAvailableInGroupLocked(g.ID, userID, now)
+	applyUserGroupAccess(&ugs, gs, gAccess, e.state.UserPauses[userID])
+	if ugs.Available {
+		if blocked, bs, bAvail := e.checkBudgetsLocked(userID, now); blocked {
+			ugs.Status = "budget_exhausted"
+			ugs.Available = false
+			ugs.Reason = bs.Label + " exhausted"
+			if bAvail > 0 {
+				ts := time.Unix(bAvail, 0).UTC().Format(time.RFC3339)
+				ugs.AvailableAt = &ts
+			}
+			return ugs
+		}
+	}
+	if !ugs.Available && ugs.AvailableAt == nil {
+		if gAvailUnix > 0 {
+			if blocked, _, bAvail := e.checkBudgetsLocked(userID, now); blocked && bAvail > gAvailUnix {
+				gAvailUnix = bAvail
+			}
+		}
+		switch {
+		case gAvailUnix < 0:
+			ugs.Indefinite = true
+		case gAvailUnix > 0:
+			ts := time.Unix(gAvailUnix, 0).UTC().Format(time.RFC3339)
+			ugs.AvailableAt = &ts
+		}
+	}
+
+	return ugs
+}
+
+func applyUserGroupAccess(ugs *UserGroupStatus, gs GroupSnapshot, access AccessState, pause *UserPause) {
+	switch access {
+	case AccessAllowed:
+		ugs.Status = "available"
+		ugs.Available = true
+	case AccessHoldingReservation:
+		ugs.Status = "holding_reservation"
+		ugs.Available = true
+		ugs.Holder = gs.ReservationHolder
+		ugs.Reason = gs.ReservationReason
+	case AccessHoldingAutoReserve:
+		ugs.Status = "holding_auto_reserve"
+		ugs.Available = true
+		ugs.Holder = gs.ReservationHolder
+	case AccessDeniedReservation:
+		ugs.Status = "reserved"
+		ugs.Holder = gs.ReservationHolder
+		ugs.Reason = gs.ReservationReason
+	case AccessDeniedAutoReserve:
+		ugs.Status = "auto_reserved"
+		ugs.Holder = gs.ReservationHolder
+	case AccessDeniedBlocked, AccessDeniedBlockedIndef:
+		ugs.Status = "paused"
+		if pause != nil {
+			ugs.Reason = pause.Reason
+		}
+	}
 }
 
 func sanitizeReason(raw string) string {
@@ -2739,12 +3565,12 @@ func formatMaintenanceDenied(reason string) string {
 	return "Server is in maintenance mode"
 }
 
-func formatReservationDenied(holder string, endAt *time.Time, reason string) string {
+func formatGroupReservationDenied(targetLabel, holder string, endAt *time.Time, reason string) string {
 	var base string
 	if endAt == nil {
-		base = fmt.Sprintf("Server is reserved for %s indefinitely", holder)
+		base = fmt.Sprintf("%s is reserved for %s indefinitely", targetLabel, holder)
 	} else {
-		base = fmt.Sprintf("Server is reserved for %s until %s", holder, endAt.UTC().Format(time.RFC3339))
+		base = fmt.Sprintf("%s is reserved for %s until %s", targetLabel, holder, endAt.UTC().Format(time.RFC3339))
 	}
 
 	if reason != "" {

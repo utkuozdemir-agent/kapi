@@ -446,11 +446,13 @@ export interface components {
             reason?: components["schemas"]["Reason"];
         };
         ReservationRequest: {
+            group?: components["schemas"]["ID"];
             user: components["schemas"]["ID"];
             duration?: components["schemas"]["Duration"];
             reason?: components["schemas"]["Reason"];
         };
         ReservationUpdate: {
+            group?: components["schemas"]["ID"];
             /** @description Extend a timed reservation by this much, at most 24h. */
             extend_by?: components["schemas"]["Duration"];
             /** @description The new note. An empty string clears it. */
@@ -520,6 +522,8 @@ export interface components {
             upstream: components["schemas"]["Upstream"];
             /** @description Per-upstream health entries when one or more upstreams are configured. */
             upstreams?: components["schemas"]["Upstream"][];
+            /** @description Per-group contention and reservation status when multiple groups are configured. */
+            groups?: components["schemas"]["GroupStatus"][];
             concurrency: components["schemas"]["Concurrency"];
             /** @description The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone. */
             reservation: components["schemas"]["Reservation"] | null;
@@ -543,6 +547,7 @@ export interface components {
             id?: string;
             name?: string;
             type?: string;
+            group?: string;
             url?: string;
             healthy: boolean;
             /**
@@ -553,6 +558,13 @@ export interface components {
             error?: string;
             model_count?: number;
             runtime?: components["schemas"]["UpstreamRuntime"];
+        };
+        GroupStatus: {
+            id: components["schemas"]["ID"];
+            name: string;
+            auto_reserve: boolean;
+            concurrency: components["schemas"]["Concurrency"];
+            reservation?: components["schemas"]["Reservation"] | null;
         };
         /** @description Optional read-only runtime telemetry reported by a backend-specific adapter. */
         UpstreamRuntime: {
@@ -718,6 +730,7 @@ export interface components {
             id: string;
             kind?: components["schemas"]["ModelKind"];
             upstream?: string;
+            upstreams?: string[];
             member_enabled: boolean;
             /** Format: date-time */
             last_used?: string;
@@ -741,6 +754,8 @@ export interface components {
             user_name: string;
             client: string;
             model: string;
+            group?: string;
+            upstream?: string;
             /** Format: date-time */
             started_at: string;
             /** Format: date-time */
@@ -1200,6 +1215,7 @@ export interface components {
             mcp?: components["schemas"]["ConfigMCP"];
             upstream: components["schemas"]["ConfigUpstream"];
             upstreams?: components["schemas"]["ConfigUpstream"][];
+            groups?: components["schemas"]["ConfigGroup"][];
             policy: components["schemas"]["ConfigPolicy"];
             ui: components["schemas"]["ConfigUI"];
             users: components["schemas"]["ConfigUser"][];
@@ -1217,10 +1233,18 @@ export interface components {
             path?: string;
             retention: string;
         };
+        ConfigGroup: {
+            id: string;
+            name: string;
+            auto_reserve: boolean;
+            max_concurrent_requests: number;
+            upstreams: string[];
+        };
         ConfigUpstream: {
             id?: string;
             name?: string;
             type?: string;
+            group?: string;
             url: string;
             has_api_key: boolean;
             default_model_kind?: string;
@@ -1559,6 +1583,8 @@ export interface operations {
             query?: {
                 /** @description Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled. */
                 user?: components["schemas"]["ID"];
+                /** @description Target contention group ID (required when multiple groups are configured). */
+                group?: components["schemas"]["ID"];
             };
             header?: never;
             path?: never;
@@ -1574,6 +1600,7 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
         };
     };
     updateReservation: {
@@ -1597,6 +1624,7 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
         };
     };
@@ -1884,7 +1912,10 @@ export interface operations {
     };
     abortRequests: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional contention group ID. When omitted, cancels targeted requests across all groups. */
+                group?: components["schemas"]["ID"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1901,6 +1932,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
         };
     };
     cancelRequest: {

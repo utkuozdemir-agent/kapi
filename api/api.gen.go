@@ -346,14 +346,16 @@ type AbortRequestsResponse struct {
 type ActiveRequest struct {
 	Client       string     `json:"client"`
 	FirstTokenAt *time.Time `json:"first_token_at,omitempty"`
+	Group        *string    `json:"group,omitempty"`
 	Id           int64      `json:"id"`
 	Model        string     `json:"model"`
 	StartedAt    time.Time  `json:"started_at"`
 
 	// StreamedTokens Approximate live SSE output chunk count for this request.
-	StreamedTokens *int64 `json:"streamed_tokens,omitempty"`
-	User           ID     `json:"user"`
-	UserName       string `json:"user_name"`
+	StreamedTokens *int64  `json:"streamed_tokens,omitempty"`
+	Upstream       *string `json:"upstream,omitempty"`
+	User           ID      `json:"user"`
+	UserName       string  `json:"user_name"`
 }
 
 // ActivityEvent defines model for ActivityEvent.
@@ -480,6 +482,15 @@ type ConfigClient struct {
 	User        string  `json:"user"`
 }
 
+// ConfigGroup defines model for ConfigGroup.
+type ConfigGroup struct {
+	AutoReserve           bool     `json:"auto_reserve"`
+	Id                    string   `json:"id"`
+	MaxConcurrentRequests int      `json:"max_concurrent_requests"`
+	Name                  string   `json:"name"`
+	Upstreams             []string `json:"upstreams"`
+}
+
 // ConfigMCP defines model for ConfigMCP.
 type ConfigMCP struct {
 	Mode ConfigMCPMode `json:"mode"`
@@ -511,6 +522,7 @@ type ConfigStorage struct {
 type ConfigSummary struct {
 	AdminListen          string                             `json:"admin_listen"`
 	Clients              []ConfigClient                     `json:"clients"`
+	Groups               *[]ConfigGroup                     `json:"groups,omitempty"`
 	Mcp                  *ConfigMCP                         `json:"mcp,omitempty"`
 	Policy               ConfigPolicy                       `json:"policy"`
 	ProxyListen          string                             `json:"proxy_listen"`
@@ -539,6 +551,7 @@ type ConfigUI struct {
 // ConfigUpstream defines model for ConfigUpstream.
 type ConfigUpstream struct {
 	DefaultModelKind      *string   `json:"default_model_kind,omitempty"`
+	Group                 *string   `json:"group,omitempty"`
 	HasApiKey             bool      `json:"has_api_key"`
 	HeaderTimeout         string    `json:"header_timeout"`
 	Id                    *string   `json:"id,omitempty"`
@@ -600,6 +613,15 @@ type ErrorUsage struct {
 	Status int     `json:"status"`
 }
 
+// GroupStatus defines model for GroupStatus.
+type GroupStatus struct {
+	AutoReserve bool         `json:"auto_reserve"`
+	Concurrency Concurrency  `json:"concurrency"`
+	Id          ID           `json:"id"`
+	Name        string       `json:"name"`
+	Reservation *Reservation `json:"reservation"`
+}
+
 // ID defines model for ID.
 type ID = string
 
@@ -635,6 +657,7 @@ type Model struct {
 	Scores          *ModelScores       `json:"scores,omitempty"`
 	Tags            *[]string          `json:"tags,omitempty"`
 	Upstream        *string            `json:"upstream,omitempty"`
+	Upstreams       *[]string          `json:"upstreams,omitempty"`
 	Url             *string            `json:"url,omitempty"`
 }
 
@@ -765,6 +788,7 @@ type ReservationKind string
 type ReservationRequest struct {
 	// Duration A Go duration string such as `30m` or `2h`, greater than zero.
 	Duration *Duration `json:"duration,omitempty"`
+	Group    *ID       `json:"group,omitempty"`
 	Reason   *Reason   `json:"reason,omitempty"`
 	User     ID        `json:"user"`
 }
@@ -773,6 +797,7 @@ type ReservationRequest struct {
 type ReservationUpdate struct {
 	// ExtendBy Extend a timed reservation by this much, at most 24h.
 	ExtendBy *Duration `json:"extend_by,omitempty"`
+	Group    *ID       `json:"group,omitempty"`
 
 	// Reason The new note. An empty string clears it.
 	Reason *Reason `json:"reason,omitempty"`
@@ -900,7 +925,10 @@ type Status struct {
 	// AutoReserveCooldown A Go duration string such as `30m` or `2h`, greater than zero.
 	AutoReserveCooldown *Duration   `json:"auto_reserve_cooldown,omitempty"`
 	Concurrency         Concurrency `json:"concurrency"`
-	Maintenance         Maintenance `json:"maintenance"`
+
+	// Groups Per-group contention and reservation status when multiple groups are configured.
+	Groups      *[]GroupStatus `json:"groups,omitempty"`
+	Maintenance Maintenance    `json:"maintenance"`
 
 	// MemberReservationMaxDuration A Go duration string such as `30m` or `2h`, greater than zero.
 	MemberReservationMaxDuration        *Duration       `json:"member_reservation_max_duration,omitempty"`
@@ -937,6 +965,7 @@ type Upstream struct {
 	// CheckedAt Absent until the first check.
 	CheckedAt  *time.Time `json:"checked_at,omitempty"`
 	Error      *string    `json:"error,omitempty"`
+	Group      *string    `json:"group,omitempty"`
 	Healthy    bool       `json:"healthy"`
 	Id         *string    `json:"id,omitempty"`
 	ModelCount *int       `json:"model_count,omitempty"`
@@ -1201,10 +1230,19 @@ type PruneModelParams struct {
 	Model ModelID `form:"model" json:"model"`
 }
 
+// AbortRequestsParams defines parameters for AbortRequests.
+type AbortRequestsParams struct {
+	// Group Optional contention group ID. When omitted, cancels targeted requests across all groups.
+	Group *ID `form:"group,omitempty" json:"group,omitempty"`
+}
+
 // CancelReservationParams defines parameters for CancelReservation.
 type CancelReservationParams struct {
 	// User Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled.
 	User *ID `form:"user,omitempty" json:"user,omitempty"`
+
+	// Group Target contention group ID (required when multiple groups are configured).
+	Group *ID `form:"group,omitempty" json:"group,omitempty"`
 }
 
 // GetSharedUsageParams defines parameters for GetSharedUsage.
@@ -1448,7 +1486,7 @@ type ClientInterface interface {
 	// if any, keep running.
 	//
 	// Corresponds with DELETE /requests (the `AbortRequests` operationId).
-	AbortRequests(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AbortRequests(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CancelRequest Cancel one in-flight request.
 	//
@@ -1881,8 +1919,8 @@ func (c *ControlClient) SetSelfReservationPolicy(ctx context.Context, body SetSe
 // if any, keep running.
 //
 // Corresponds with DELETE /requests (the `AbortRequests` operationId).
-func (c *ControlClient) AbortRequests(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAbortRequestsRequest(c.Server)
+func (c *ControlClient) AbortRequests(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAbortRequestsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2808,7 +2846,7 @@ func NewSetSelfReservationPolicyRequestWithBody(server string, contentType strin
 }
 
 // NewAbortRequestsRequest constructs an http.Request for the AbortRequests method
-func NewAbortRequestsRequest(server string) (*http.Request, error) {
+func NewAbortRequestsRequest(server string, params *AbortRequestsParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -2824,6 +2862,33 @@ func NewAbortRequestsRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Group != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "group", *params.Group, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
@@ -2899,6 +2964,18 @@ func NewCancelReservationRequest(server string, params *CancelReservationParams)
 		if params.User != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user", *params.User, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Group != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "group", *params.Group, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -3682,7 +3759,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /requests (the `AbortRequests` operationId).
-	AbortRequestsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AbortRequestsHTTPResponse, error)
+	AbortRequestsWithResponse(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*AbortRequestsHTTPResponse, error)
 
 	// CancelRequestWithResponse Cancel one in-flight request.
 	//
@@ -4406,6 +4483,8 @@ type AbortRequestsHTTPResponse struct {
 	JSON200 *AbortRequestsResponse
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -4416,6 +4495,11 @@ func (r AbortRequestsHTTPResponse) GetJSON200() *AbortRequestsResponse {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AbortRequestsHTTPResponse) GetJSON400() *BadRequest {
 	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AbortRequestsHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -4500,11 +4584,18 @@ type CancelReservationHTTPResponse struct {
 	HTTPResponse *http.Response
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
 }
 
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r CancelReservationHTTPResponse) GetJSON400() *BadRequest {
 	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r CancelReservationHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -4541,6 +4632,8 @@ type UpdateReservationHTTPResponse struct {
 	HTTPResponse *http.Response
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *Conflict
 }
@@ -4548,6 +4641,11 @@ type UpdateReservationHTTPResponse struct {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r UpdateReservationHTTPResponse) GetJSON400() *BadRequest {
 	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r UpdateReservationHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
 }
 
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
@@ -5305,8 +5403,8 @@ func (c *ClientWithResponses) SetSelfReservationPolicyWithResponse(ctx context.C
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with DELETE /requests (the `AbortRequests` operationId).
-func (c *ClientWithResponses) AbortRequestsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AbortRequestsHTTPResponse, error) {
-	rsp, err := c.AbortRequests(ctx, reqEditors...)
+func (c *ClientWithResponses) AbortRequestsWithResponse(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*AbortRequestsHTTPResponse, error) {
+	rsp, err := c.AbortRequests(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -5998,6 +6096,13 @@ func ParseAbortRequestsHTTPResponse(rsp *http.Response) (*AbortRequestsHTTPRespo
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
 	}
 
 	return response, nil
@@ -6063,6 +6168,13 @@ func ParseCancelReservationHTTPResponse(rsp *http.Response) (*CancelReservationH
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
 	}
 
 	return response, nil
@@ -6091,6 +6203,13 @@ func ParseUpdateReservationHTTPResponse(rsp *http.Response) (*UpdateReservationH
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
 		var dest Conflict
@@ -6502,7 +6621,7 @@ type ServerInterface interface {
 	SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request)
 	// AbortRequests Cancel in-flight requests.
 	// (DELETE /requests)
-	AbortRequests(w http.ResponseWriter, r *http.Request)
+	AbortRequests(w http.ResponseWriter, r *http.Request, params AbortRequestsParams)
 	// CancelRequest Cancel one in-flight request.
 	// (DELETE /requests/{id})
 	CancelRequest(w http.ResponseWriter, r *http.Request, id int64)
@@ -6942,8 +7061,27 @@ func (siw *ServerInterfaceWrapper) SetSelfReservationPolicy(w http.ResponseWrite
 // AbortRequests operation middleware
 func (siw *ServerInterfaceWrapper) AbortRequests(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AbortRequestsParams
+
+	// ------------- Optional query parameter "group" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", r.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.AbortRequests(w, r)
+		siw.Handler.AbortRequests(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6997,6 +7135,19 @@ func (siw *ServerInterfaceWrapper) CancelReservation(w http.ResponseWriter, r *h
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "group" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", r.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
 		}
 		return
 	}
@@ -7999,6 +8150,7 @@ func (response SetSelfReservationPolicy400JSONResponse) VisitSetSelfReservationP
 }
 
 type AbortRequestsRequestObject struct {
+	Params AbortRequestsParams
 }
 
 type AbortRequestsResponseObject interface {
@@ -8029,6 +8181,20 @@ func (response AbortRequests400JSONResponse) VisitAbortRequestsResponse(w http.R
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AbortRequests404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response AbortRequests404JSONResponse) VisitAbortRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -8107,6 +8273,20 @@ func (response CancelReservation400JSONResponse) VisitCancelReservationResponse(
 	return err
 }
 
+type CancelReservation404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CancelReservation404JSONResponse) VisitCancelReservationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdateReservationRequestObject struct {
 	Body *UpdateReservationJSONRequestBody
 }
@@ -8133,6 +8313,20 @@ func (response UpdateReservation400JSONResponse) VisitUpdateReservationResponse(
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateReservation404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpdateReservation404JSONResponse) VisitUpdateReservationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -9035,8 +9229,10 @@ func (sh *strictHandler) SetSelfReservationPolicy(w http.ResponseWriter, r *http
 }
 
 // AbortRequests operation middleware
-func (sh *strictHandler) AbortRequests(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) AbortRequests(w http.ResponseWriter, r *http.Request, params AbortRequestsParams) {
 	var request AbortRequestsRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.AbortRequests(ctx, request.(AbortRequestsRequestObject))

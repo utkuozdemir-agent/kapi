@@ -36,25 +36,25 @@ func (e ActivityEventListener) Valid() bool {
 
 // Defines values for MemberCallerAccess.
 const (
-	Allowed            MemberCallerAccess = "allowed"
-	HoldingAutoReserve MemberCallerAccess = "holding_auto_reserve"
-	HoldingReservation MemberCallerAccess = "holding_reservation"
-	Paused             MemberCallerAccess = "paused"
-	Waiting            MemberCallerAccess = "waiting"
+	MemberCallerAccessAllowed            MemberCallerAccess = "allowed"
+	MemberCallerAccessHoldingAutoReserve MemberCallerAccess = "holding_auto_reserve"
+	MemberCallerAccessHoldingReservation MemberCallerAccess = "holding_reservation"
+	MemberCallerAccessPaused             MemberCallerAccess = "paused"
+	MemberCallerAccessWaiting            MemberCallerAccess = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the MemberCallerAccess enum.
 func (e MemberCallerAccess) Valid() bool {
 	switch e {
-	case Allowed:
+	case MemberCallerAccessAllowed:
 		return true
-	case HoldingAutoReserve:
+	case MemberCallerAccessHoldingAutoReserve:
 		return true
-	case HoldingReservation:
+	case MemberCallerAccessHoldingReservation:
 		return true
-	case Paused:
+	case MemberCallerAccessPaused:
 		return true
-	case Waiting:
+	case MemberCallerAccessWaiting:
 		return true
 	default:
 		return false
@@ -73,6 +73,33 @@ func (e MemberCallerRole) Valid() bool {
 	case Admin:
 		return true
 	case Member:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MemberGroupStatusAccess.
+const (
+	MemberGroupStatusAccessAllowed            MemberGroupStatusAccess = "allowed"
+	MemberGroupStatusAccessHoldingAutoReserve MemberGroupStatusAccess = "holding_auto_reserve"
+	MemberGroupStatusAccessHoldingReservation MemberGroupStatusAccess = "holding_reservation"
+	MemberGroupStatusAccessPaused             MemberGroupStatusAccess = "paused"
+	MemberGroupStatusAccessWaiting            MemberGroupStatusAccess = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the MemberGroupStatusAccess enum.
+func (e MemberGroupStatusAccess) Valid() bool {
+	switch e {
+	case MemberGroupStatusAccessAllowed:
+		return true
+	case MemberGroupStatusAccessHoldingAutoReserve:
+		return true
+	case MemberGroupStatusAccessHoldingReservation:
+		return true
+	case MemberGroupStatusAccessPaused:
+		return true
+	case MemberGroupStatusAccessWaiting:
 		return true
 	default:
 		return false
@@ -463,6 +490,24 @@ type MemberCallerAccess string
 // MemberCallerRole defines model for MemberCaller.Role.
 type MemberCallerRole string
 
+// MemberGroupStatus defines model for MemberGroupStatus.
+type MemberGroupStatus struct {
+	Access      MemberGroupStatusAccess `json:"access"`
+	Available   bool                    `json:"available"`
+	AvailableAt *time.Time              `json:"available_at,omitempty"`
+	Concurrency Concurrency             `json:"concurrency"`
+	Holder      *string                 `json:"holder,omitempty"`
+	Id          ID                      `json:"id"`
+	Indefinite  *bool                   `json:"indefinite,omitempty"`
+	Name        string                  `json:"name"`
+	Reason      *string                 `json:"reason,omitempty"`
+	Reservation *MemberReservation      `json:"reservation,omitempty"`
+	Status      *string                 `json:"status,omitempty"`
+}
+
+// MemberGroupStatusAccess defines model for MemberGroupStatus.Access.
+type MemberGroupStatusAccess string
+
 // MemberModel defines model for MemberModel.
 type MemberModel struct {
 	// AdminOnly Present and true only for admin callers when the model is turned off for members.
@@ -472,6 +517,7 @@ type MemberModel struct {
 
 	// Enabled Whether the authenticated caller is currently allowed to call this model. False when disabled by admin.
 	Enabled         bool                `json:"enabled"`
+	Group           *string             `json:"group,omitempty"`
 	Id              string              `json:"id"`
 	Kind            *ModelKind          `json:"kind,omitempty"`
 	MaxOutputTokens *int                `json:"max_output_tokens,omitempty"`
@@ -479,6 +525,7 @@ type MemberModel struct {
 	Scores          *ModelScores        `json:"scores,omitempty"`
 	Tags            *[]string           `json:"tags,omitempty"`
 	Upstream        *string             `json:"upstream,omitempty"`
+	Upstreams       *[]string           `json:"upstreams,omitempty"`
 	Url             *string             `json:"url,omitempty"`
 }
 
@@ -511,7 +558,10 @@ type MemberStatus struct {
 	ActiveUsers         []string    `json:"active_users"`
 	AutoReserveCooldown *Duration   `json:"auto_reserve_cooldown,omitempty"`
 	Concurrency         Concurrency `json:"concurrency"`
-	Maintenance         Maintenance `json:"maintenance"`
+
+	// Groups Per-group availability and reservation status when multiple groups are configured.
+	Groups      *[]MemberGroupStatus `json:"groups,omitempty"`
+	Maintenance Maintenance          `json:"maintenance"`
 
 	// MaxApiKeys Maximum number of self-service API keys a user may hold. Zero disables creating new keys.
 	MaxApiKeys int           `json:"max_api_keys"`
@@ -532,6 +582,7 @@ type MemberStatus struct {
 // MemberUpstream defines model for MemberUpstream.
 type MemberUpstream struct {
 	CheckedAt  *time.Time `json:"checked_at,omitempty"`
+	Group      *string    `json:"group,omitempty"`
 	Healthy    bool       `json:"healthy"`
 	Id         *string    `json:"id,omitempty"`
 	ModelCount *int       `json:"model_count,omitempty"`
@@ -609,6 +660,7 @@ type SelfReservationConfig struct {
 // SelfReservationRequest defines model for SelfReservationRequest.
 type SelfReservationRequest struct {
 	Duration Duration `json:"duration"`
+	Group    *ID      `json:"group,omitempty"`
 	Reason   *string  `json:"reason,omitempty"`
 }
 
@@ -896,6 +948,12 @@ type ListMyActivityParamsResult string
 // ListMyActivityParamsSort defines parameters for ListMyActivity.
 type ListMyActivityParamsSort string
 
+// CancelMyReservationParams defines parameters for CancelMyReservation.
+type CancelMyReservationParams struct {
+	// Group Optional contention group ID. When omitted, cancels the caller's sole active self-reservation.
+	Group *ID `form:"group,omitempty" json:"group,omitempty"`
+}
+
 // GetMyUsageParams defines parameters for GetMyUsage.
 type GetMyUsageParams struct {
 	Range           *UsageRange         `form:"range,omitempty" json:"range,omitempty"`
@@ -939,7 +997,7 @@ type ServerInterface interface {
 	CancelMyRequest(w http.ResponseWriter, r *http.Request, id int64)
 	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
 	// (DELETE /me/reservation)
-	CancelMyReservation(w http.ResponseWriter, r *http.Request)
+	CancelMyReservation(w http.ResponseWriter, r *http.Request, params CancelMyReservationParams)
 	// SetMyReservation Create a bounded immediate self-reservation for the authenticated caller.
 	// (PUT /me/reservation)
 	SetMyReservation(w http.ResponseWriter, r *http.Request)
@@ -1234,8 +1292,27 @@ func (siw *ServerInterfaceWrapper) CancelMyRequest(w http.ResponseWriter, r *htt
 // CancelMyReservation operation middleware
 func (siw *ServerInterfaceWrapper) CancelMyReservation(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelMyReservationParams
+
+	// ------------- Optional query parameter "group" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", r.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.CancelMyReservation(w, r)
+		siw.Handler.CancelMyReservation(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1896,6 +1973,7 @@ func (response CancelMyRequest404JSONResponse) VisitCancelMyRequestResponse(w ht
 }
 
 type CancelMyReservationRequestObject struct {
+	Params CancelMyReservationParams
 }
 
 type CancelMyReservationResponseObject interface {
@@ -2020,6 +2098,20 @@ func (response SetMyReservation403JSONResponse) VisitSetMyReservationResponse(w 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyReservation404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetMyReservation404JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -2413,8 +2505,10 @@ func (sh *strictHandler) CancelMyRequest(w http.ResponseWriter, r *http.Request,
 }
 
 // CancelMyReservation operation middleware
-func (sh *strictHandler) CancelMyReservation(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) CancelMyReservation(w http.ResponseWriter, r *http.Request, params CancelMyReservationParams) {
 	var request CancelMyReservationRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.CancelMyReservation(ctx, request.(CancelMyReservationRequestObject))

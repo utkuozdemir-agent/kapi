@@ -75,6 +75,7 @@ type Config struct {
 	MCP                  MCPConfig                      `koanf:"mcp"`
 	Upstream             UpstreamConfig                 `koanf:"upstream"`
 	Upstreams            map[string]NamedUpstreamConfig `koanf:"upstreams"`
+	Groups               map[string]GroupConfig         `koanf:"groups"`
 	Policy               PolicyConfig                   `koanf:"policy"`
 	UI                   UIConfig                       `koanf:"ui"`
 	Users                map[string]UserConfig          `koanf:"users"`
@@ -158,15 +159,107 @@ func (c ModelCapabilities) MergeDefaults(fallback ModelCapabilities) ModelCapabi
 	return out
 }
 
-// ModelConfig holds optional per-model display and client-setup metadata.
+func normalizeGroupID(raw string) string {
+	g := strings.ToLower(strings.TrimSpace(raw))
+	if g == "" {
+		return "default"
+	}
+
+	return g
+}
+
+// ResolvedGroups returns all active contention groups in deterministic order:
+// "default" first when present, followed by sorted group IDs.
+func (c Config) ResolvedGroups() []NamedGroup {
+	members := make(map[string][]string)
+	for _, nu := range c.ResolvedUpstreams() {
+		gid := normalizeGroupID(nu.Config.Group)
+		members[gid] = append(members[gid], nu.ID)
+	}
+	if len(members) == 0 {
+		return nil
+	}
+
+	ids := make([]string, 0, len(members))
+	for id := range members {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		if a == "default" {
+			return -1
+		}
+		if b == "default" {
+			return 1
+		}
+
+		return strings.Compare(a, b)
+	})
+
+	out := make([]NamedGroup, 0, len(ids))
+	for _, id := range ids {
+		gc := c.Groups[id]
+		name := strings.TrimSpace(gc.Name)
+		if name == "" {
+			if id == "default" && len(ids) == 1 && strings.TrimSpace(c.Upstream.Name) != "" {
+				name = strings.TrimSpace(c.Upstream.Name)
+			} else {
+				name = id
+			}
+		}
+
+		maxConc := c.Upstream.MaxConcurrentRequests
+		if gc.MaxConcurrentRequests != nil {
+			maxConc = *gc.MaxConcurrentRequests
+		}
+
+		autoReserve := true
+		if gc.AutoReserve != nil {
+			autoReserve = *gc.AutoReserve
+		}
+
+		out = append(out, NamedGroup{
+			ID:                    id,
+			Name:                  name,
+			MaxConcurrentRequests: maxConc,
+			AutoReserve:           autoReserve,
+			Upstreams:             members[id],
+		})
+	}
+
+	return out
+}
+
+// IsMultiGroup reports whether the configuration defines more than one contention group.
+func (c Config) IsMultiGroup() bool {
+	return len(c.ResolvedGroups()) > 1
+}
+
+// ModelConfig holds optional per-model display, routing pin, and client-setup metadata.
 type ModelConfig struct {
 	Kind            string            `koanf:"kind"`
+	Upstream        string            `koanf:"upstream"`
 	URL             string            `koanf:"url"`
 	Tags            []string          `koanf:"tags"`
 	Scores          ModelScores       `koanf:"scores"`
 	ContextWindow   *int              `koanf:"context_window"`
 	MaxOutputTokens *int              `koanf:"max_output_tokens"`
 	Capabilities    ModelCapabilities `koanf:"capabilities"`
+}
+
+// GroupConfig configures a shared hardware contention boundary for one or more upstreams.
+type GroupConfig struct {
+	Name                  string `koanf:"name"`
+	MaxConcurrentRequests *int   `koanf:"max_concurrent_requests"`
+	AutoReserve           *bool  `koanf:"auto_reserve"`
+}
+
+// NamedGroup is a resolved contention group with its effective limits and member upstream IDs.
+type NamedGroup struct {
+	ID                    string
+	Name                  string
+	MaxConcurrentRequests int
+	AutoReserve           bool
+	Upstreams             []string
 }
 
 // UIConfig holds optional display links shown in the admin UI header.
@@ -176,13 +269,14 @@ type UIConfig struct {
 	ModelURLTemplate string `koanf:"model_url_template"`
 }
 
-// NamedUpstreamConfig describes an additional upstream sharing hardware, reservations, and limits.
-// Global request limits (max_body_bytes, max_concurrent_requests, strip_model_prefixes) stay on upstream.
+// NamedUpstreamConfig describes an additional upstream sharing hardware, reservations, and limits
+// within its contention group (defaulting to "default").
 type NamedUpstreamConfig struct {
 	Name               string        `koanf:"name"`
 	Type               string        `koanf:"type"`
 	URL                string        `koanf:"url"`
 	APIKey             string        `koanf:"api_key"`
+	Group              string        `koanf:"group"`
 	DefaultModelKind   string        `koanf:"default_model_kind"`
 	InjectStreamUsage  *bool         `koanf:"inject_stream_usage"`
 	RetryOnStatus      []int         `koanf:"retry_on_status"`
@@ -196,6 +290,7 @@ type UpstreamConfig struct {
 	Type                  string        `koanf:"type"`
 	URL                   string        `koanf:"url"`
 	APIKey                string        `koanf:"api_key"`
+	Group                 string        `koanf:"group"`
 	DefaultModelKind      string        `koanf:"default_model_kind"`
 	InjectStreamUsage     bool          `koanf:"inject_stream_usage"`
 	StripModelPrefixes    []string      `koanf:"strip_model_prefixes"`
@@ -680,9 +775,21 @@ const (
 )
 
 func (c Config) validateModels() error {
+	knownUpstreams := make(map[string]struct{})
+	for _, nu := range c.ResolvedUpstreams() {
+		knownUpstreams[nu.ID] = struct{}{}
+	}
+
 	for id, mc := range c.Models {
 		if strings.TrimSpace(id) == "" {
 			return errors.New("models map must not contain an empty model id")
+		}
+
+		mc.Upstream = strings.ToLower(strings.TrimSpace(mc.Upstream))
+		if mc.Upstream != "" {
+			if _, ok := knownUpstreams[mc.Upstream]; !ok {
+				return fmt.Errorf("models.%s.upstream %q does not match any configured upstream", id, mc.Upstream)
+			}
 		}
 
 		if err := validateOptionalHTTPURL(fmt.Sprintf("models.%s.url", id), mc.URL); err != nil {
@@ -860,6 +967,7 @@ func (c Config) ResolvedUpstreams() []NamedUpstream {
 		if primary.Name == "" {
 			primary.Name = "default"
 		}
+		primary.Group = normalizeGroupID(primary.Group)
 
 		out = append(out, NamedUpstream{ID: "default", Config: primary})
 	}
@@ -877,18 +985,18 @@ func (c Config) ResolvedUpstreams() []NamedUpstream {
 	for _, id := range keys {
 		nc := c.Upstreams[id]
 		uc := UpstreamConfig{
-			Name:                  nc.Name,
-			Type:                  nc.Type,
-			URL:                   nc.URL,
-			APIKey:                nc.APIKey,
-			DefaultModelKind:      nc.DefaultModelKind,
-			InjectStreamUsage:     c.Upstream.InjectStreamUsage,
-			HeaderTimeout:         nc.HeaderTimeout,
-			StreamWriteTimeout:    nc.StreamWriteTimeout,
-			RetryOnStatus:         nc.RetryOnStatus,
-			MaxBodyBytes:          c.Upstream.MaxBodyBytes,
-			MaxConcurrentRequests: c.Upstream.MaxConcurrentRequests,
-			StripModelPrefixes:    c.Upstream.StripModelPrefixes,
+			Name:               nc.Name,
+			Type:               nc.Type,
+			URL:                nc.URL,
+			APIKey:             nc.APIKey,
+			Group:              normalizeGroupID(nc.Group),
+			DefaultModelKind:   nc.DefaultModelKind,
+			InjectStreamUsage:  c.Upstream.InjectStreamUsage,
+			HeaderTimeout:      nc.HeaderTimeout,
+			StreamWriteTimeout: nc.StreamWriteTimeout,
+			RetryOnStatus:      nc.RetryOnStatus,
+			MaxBodyBytes:       c.Upstream.MaxBodyBytes,
+			StripModelPrefixes: c.Upstream.StripModelPrefixes,
 		}
 		if nc.InjectStreamUsage != nil {
 			uc.InjectStreamUsage = *nc.InjectStreamUsage
@@ -1036,6 +1144,60 @@ func (c Config) validateUpstream() error {
 
 	if c.Upstream.MaxConcurrentRequests < 0 {
 		return errors.New("upstream.max_concurrent_requests must not be negative")
+	}
+
+	if err := c.validateGroups(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (c Config) validateGroups() error {
+	for id, gc := range c.Groups {
+		if !idPattern.MatchString(id) {
+			return fmt.Errorf("groups.%s: id must match %s", id, idPattern.String())
+		}
+		gc.Name = strings.TrimSpace(gc.Name)
+		if gc.MaxConcurrentRequests != nil && *gc.MaxConcurrentRequests < 0 {
+			return fmt.Errorf("groups.%s.max_concurrent_requests must not be negative", id)
+		}
+		c.Groups[id] = gc
+	}
+
+	referenced := make(map[string]bool)
+	checkRef := func(prefix, raw string) error {
+		g := strings.ToLower(strings.TrimSpace(raw))
+		if g == "" {
+			referenced["default"] = true
+			return nil
+		}
+		if !idPattern.MatchString(g) {
+			return fmt.Errorf("%s.group %q must match %s", prefix, raw, idPattern.String())
+		}
+		if g != "default" {
+			if _, ok := c.Groups[g]; !ok {
+				return fmt.Errorf("%s.group %q is not declared in groups", prefix, g)
+			}
+		}
+		referenced[g] = true
+		return nil
+	}
+
+	if strings.TrimSpace(c.Upstream.URL) != "" {
+		if err := checkRef("upstream", c.Upstream.Group); err != nil {
+			return err
+		}
+	}
+	for id, nc := range c.Upstreams {
+		if err := checkRef("upstreams."+id, nc.Group); err != nil {
+			return err
+		}
+	}
+	for id := range c.Groups {
+		if !referenced[id] {
+			return fmt.Errorf("groups.%s is not referenced by any upstream", id)
+		}
 	}
 
 	return nil

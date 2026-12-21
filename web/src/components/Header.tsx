@@ -1,8 +1,8 @@
 import { useState } from 'preact/hooks'
 
 import { apiRequest, type Status } from '../api'
-import { upstreamTypeLabel } from '../format'
 import { Popover } from './Popover'
+import { UpstreamChip } from './UpstreamChip'
 
 interface HeaderProps {
   status: Status
@@ -22,28 +22,10 @@ export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser 
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
 
-  const extraUpstreams = (status.upstreams?.length ?? 0) > 1 ? (status.upstreams?.length ?? 1) - 1 : 0
-  const baseLabel = status.upstream.name
-    ? `${upstreamTypeLabel(status.upstream.type)} · ${status.upstream.name}`
-    : upstreamTypeLabel(status.upstream.type)
-  const upstreamLabel = extraUpstreams > 0 ? `${baseLabel} +${extraUpstreams}` : baseLabel
-
-  const upstreamTitle =
-    status.upstreams && status.upstreams.length > 1
-      ? status.upstreams
-          .map((u) => {
-            const label = u.name || u.url || 'upstream'
-            if (u.error) {
-              return `${label}: down (${u.error})`
-            }
-            return `${label}: ok (${u.model_count ?? 0} models)`
-          })
-          .join('\n')
-      : status.upstream.error
-        ? `Unreachable: ${status.upstream.error}`
-        : status.upstream.url
-          ? `${status.upstream.url} (${status.upstream.model_count ?? status.models.length} models)`
-          : `${status.models.length} models`
+  const groupNames = status.groups
+    ? Object.fromEntries(status.groups.map((g) => [g.id, g.name]))
+    : undefined
+  const showGroups = (status.groups?.length ?? 0) > 1
 
   const copyProxyURL = async () => {
     const url = status.ui?.proxy_url
@@ -104,11 +86,13 @@ export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser 
           <img src="/static/logo.png" alt="kapi logo" />
           <span>kapi</span>
         </a>
-        <span class="upstream-chip" title={upstreamTitle}>
-          <span class={`dot ${status.upstream.checked_at ? (status.upstream.healthy ? 'ok' : 'fail') : ''}`} />
-          <span>{upstreamLabel}</span>
-          {!status.upstream.healthy && status.upstream.checked_at && <span class="fail">down</span>}
-        </span>
+        <UpstreamChip
+          primary={status.upstream}
+          upstreams={status.upstreams}
+          fallbackModelCount={status.models.length}
+          groupNames={groupNames}
+          showGroups={showGroups}
+        />
         {status.ui?.proxy_url && (
           <button
             type="button"

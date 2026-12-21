@@ -22,3 +22,7 @@ Portal callers can claim an immediate bounded self-reservation via `SetSelfReser
 ## Addendum (Rolling active-time budgets)
 
 Optional rolling active-time **Budgets** ([ADR 0011](0011-rolling-active-time-budgets.md)) are evaluated after **Model** access and before the upstream concurrency cap and **Auto-Reserve** acquisition. Unlike **Pause**, budgets apply to `member` **Users** even while holding a manual **Reservation**, and `SetSelfReservation` is rejected while any budget is exhausted. `admin` **Users** are always exempt by role. If the current **Auto-Reserve** holder is denied on budget with no active requests running, the **Auto-Reserve** hold is released immediately.
+
+## Addendum (2026-12-21, ADR 0013)
+
+Manual Reservations, Auto-Reserve holds, and `max_concurrent_requests` are now scoped to each upstream's contention Group (defaulting to `"default"`). Maintenance remains global, a manual Reservation's Pause exemption applies only to the reserved group, and a member may hold at most one active self-reservation across all groups.

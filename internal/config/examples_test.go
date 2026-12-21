@@ -47,6 +47,12 @@ func TestExamplesLoad(t *testing.T) {
 		require.Len(t, cfg.ResolvedUpstreams(), 2)
 	})
 
+	t.Run("multi host", func(t *testing.T) {
+		cfg, err := config.Load([]string{filepath.Join(dir, "multi-host.yaml")}, nil)
+		require.NoError(t, err)
+		require.Len(t, cfg.ResolvedGroups(), 2)
+	})
+
 	t.Run("helm values", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join(dir, "helm-values.yaml"))
 		require.NoError(t, err)

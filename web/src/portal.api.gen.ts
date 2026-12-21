@@ -174,6 +174,7 @@ export interface components {
             };
         };
         SelfReservationRequest: {
+            group?: components["schemas"]["ID"];
             duration: components["schemas"]["Duration"];
             reason?: string;
         };
@@ -193,6 +194,8 @@ export interface components {
             maintenance: components["schemas"]["Maintenance"];
             upstream: components["schemas"]["MemberUpstream"];
             upstreams?: components["schemas"]["MemberUpstream"][];
+            /** @description Per-group availability and reservation status when multiple groups are configured. */
+            groups?: components["schemas"]["MemberGroupStatus"][];
             concurrency: components["schemas"]["Concurrency"];
             reservation?: components["schemas"]["MemberReservation"];
             self_reservation: components["schemas"]["SelfReservationConfig"];
@@ -254,10 +257,26 @@ export interface components {
              */
             seconds: number;
         };
+        MemberGroupStatus: {
+            id: components["schemas"]["ID"];
+            name: string;
+            /** @enum {string} */
+            access: "allowed" | "holding_reservation" | "holding_auto_reserve" | "waiting" | "paused";
+            available: boolean;
+            status?: string;
+            holder?: string;
+            reason?: string;
+            /** Format: date-time */
+            available_at?: string;
+            indefinite?: boolean;
+            concurrency: components["schemas"]["Concurrency"];
+            reservation?: components["schemas"]["MemberReservation"];
+        };
         MemberUpstream: {
             id?: string;
             name?: string;
             type?: string;
+            group?: string;
             healthy: boolean;
             /** Format: date-time */
             checked_at?: string;
@@ -287,6 +306,8 @@ export interface components {
             admin_only?: boolean;
             kind?: components["schemas"]["ModelKind"];
             upstream?: string;
+            upstreams?: string[];
+            group?: string;
             url?: string;
             tags?: string[];
             scores?: components["schemas"]["ModelScores"];
@@ -1001,6 +1022,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             /** @description Caller's rolling usage budget is exhausted. */
             429: {
@@ -1015,7 +1037,10 @@ export interface operations {
     };
     cancelMyReservation: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional contention group ID. When omitted, cancels the caller's sole active self-reservation. */
+                group?: components["schemas"]["ID"];
+            };
             header?: never;
             path?: never;
             cookie?: never;

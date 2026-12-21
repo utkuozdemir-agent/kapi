@@ -1,0 +1,60 @@
+# Example multi-host configuration with separate contention groups.
+# Upstreams sharing the same physical machine belong to the same group.
+
+proxy_listen: :8080
+admin_listen: 127.0.0.1:9090
+state_file: /var/lib/kapi/state.yaml
+
+groups:
+  workstation:
+    name: Workstation
+    max_concurrent_requests: 2
+    auto_reserve: true
+  gpu_box:
+    name: GPU Box
+    max_concurrent_requests: 4
+    auto_reserve: false
+
+upstreams:
+  workstation_llm:
+    name: Workstation LLM
+    type: omlx
+    url: http://127.0.0.1:8000
+    group: workstation
+  workstation_image:
+    name: Workstation Image
+    type: generic
+    url: http://127.0.0.1:8001
+    group: workstation
+    default_model_kind: image
+  gpu_ollama:
+    name: GPU Box Ollama
+    type: ollama
+    url: http://127.0.0.1:11434
+    group: gpu_box
+
+models:
+  example-chat-model:
+    upstream: gpu_ollama
+
+policy:
+  default_member_access: allow
+  auto_reserve_cooldown: 30m
+  member_reservation_max_duration: 2h
+
+users:
+  alice:
+    name: Alice
+    role: admin
+  bob:
+    name: Bob
+    role: member
+
+clients:
+  alice_cli:
+    user: alice
+    key: replace-with-alice-key
+    auto_reserve: true
+  bob_cli:
+    user: bob
+    key: replace-with-bob-key

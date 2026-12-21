@@ -13,19 +13,23 @@ An authenticated caller entry belonging to a **User**, representing a specific t
 _Avoid_: virtual key, token, account
 
 **Upstream**:
-An OpenAI-compatible AI inference server sitting behind `kapi`. One or more **Upstreams** may share the same hardware, reservations, pauses, and concurrency cap, routed by discovered **Model** ID. Supported local types (`omlx`, `ollama`, `lmstudio`, `llamacpp`) also report optional read-only model residency and memory telemetry.
+An OpenAI-compatible AI inference server sitting behind `kapi`. Each **Upstream** belongs to one contention **Group** (defaulting to `"default"`). Duplicate **Model** IDs across **Upstreams** stay as ordered failover candidates. Supported local types (`omlx`, `ollama`, `lmstudio`, `llamacpp`) also report optional read-only model residency and memory telemetry.
 _Avoid_: backend, provider, host
+
+**Group**:
+A contention boundary grouping one or more **Upstreams** that share the same physical hardware. Manual **Reservations**, **Auto-Reserve** holds, and `max_concurrent_requests` are scoped per **Group**.
+_Avoid_: pool, cluster, partition
 
 **Model**:
 A named AI model advertised by the **Upstream** and individually toggleable for `member` **Users**.
 _Avoid_: deployment, engine
 
 **Reservation**:
-An exclusive claim on the **Upstream** held by one **User** for a bounded time window (`start_at` to `end_at`) or indefinitely, during which all other **Users** are denied inference.
+An exclusive claim on a contention **Group** held by one **User** for a bounded time window (`start_at` to `end_at`) or indefinitely, during which all other **Users** are denied inference on that **Group**.
 _Avoid_: me time, lock, hold
 
 **Auto-Reserve**:
-An automatic, ephemeral **Reservation** claimed on behalf of a **User** whenever one of their **Clients** with `auto_reserve: true` sends a foreground inference request, held for a cooldown after that **User**'s last triggering request ends.
+An automatic, ephemeral **Reservation** claimed on a contention **Group** (when `groups.<id>.auto_reserve` is enabled) on behalf of a **User** whenever one of their **Clients** with `auto_reserve: true` sends a foreground non-utility inference request, held for a cooldown after that **User**'s last triggering request ends.
 _Avoid_: auto me time, preemption lock
 
 **Pause**:

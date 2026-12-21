@@ -374,8 +374,20 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                             <KindPill kind={m.kind} />
                           </td>
                           {showUpstreamCol && (
-                            <td class="mono muted" title={m.upstream || undefined}>
+                            <td
+                              class="mono muted"
+                              title={
+                                m.upstreams && m.upstreams.length > 1
+                                  ? `Candidates: ${m.upstreams.join(', ')}`
+                                  : m.upstream || undefined
+                              }
+                            >
                               {upstreamDisplayName(m.upstream, status.upstreams)}
+                              {m.upstreams && m.upstreams.length > 1 && (
+                                <span class="badge muted" style={{ marginLeft: '0.35rem' }}>
+                                  +{m.upstreams.length - 1}
+                                </span>
+                              )}
                             </td>
                           )}
                           <td>

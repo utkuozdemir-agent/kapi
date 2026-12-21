@@ -14,3 +14,7 @@ Admins are regular users first, so **Auto-Reserve** is now switched on per **Use
 ## Addendum (Client opt-in trigger model)
 
 Supersedes Addendum #37. **Auto-Reserve** holds remain owned by the **User**, so all of the holder's **Clients** stay allowed while other **Users** wait, and the cooldown starts when the **User**'s last triggering request ends. Which **Clients** trigger **Auto-Reserve** is now strictly opt-in via `clients.<id>.auto_reserve: true` (default `false`), removing the hidden sibling subset rule so a forgotten flag on a new chat UI cannot lock other **Users** out. The per-user runtime control (`PUT /api/v1/users/{user}/auto-reserve`) only switches **Auto-Reserve** off (`"off"`) or overrides its cooldown (sending `{enabled: true}` without `cooldown` deletes the override to follow `policy.auto_reserve_cooldown`). Enabling **Auto-Reserve** returns `409` if no **Client** of that **User** sets `auto_reserve: true`. `users.<id>.auto_reserve` is deprecated and normalized onto clients with a warning at config load. Admin preemption remains independent of client trigger eligibility.
+
+## Addendum (2026-12-21, ADR 0013)
+
+Auto-Reserve is now tracked per contention Group, can be disabled per group via `groups.<id>.auto_reserve: false`, and is suppressed for concurrency-exempt routes and utility model kinds (`embedding`, `rerank`, `decision`). Acquiring Auto-Reserve on one group releases any idle Auto-Reserve held by the same user on other groups, and memory-pressure drain retries wait only for other users active in the same group.

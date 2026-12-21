@@ -170,6 +170,127 @@ a:hover {
   cursor: default;
 }
 
+.upstream-chip.interactive {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.upstream-chip.interactive:hover,
+.upstream-chip.interactive.open {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.upstream-chip.interactive .warn {
+  color: var(--warn);
+}
+
+.upstream-chip.interactive .fail {
+  color: var(--fail);
+}
+
+.upstream-chip-chevron {
+  flex: none;
+  opacity: 0.7;
+  transition: transform 0.15s ease;
+}
+
+.upstream-chip.interactive.open .upstream-chip-chevron {
+  transform: rotate(180deg);
+}
+
+.upstream-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upstream-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+}
+
+.upstream-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upstream-popover-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.upstream-pop-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  margin-top: 5px;
+  background: var(--muted);
+}
+
+.upstream-pop-dot.ok {
+  background: var(--ok);
+}
+
+.upstream-pop-dot.fail {
+  background: var(--fail);
+}
+
+.upstream-popover-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.upstream-popover-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.upstream-popover-name {
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upstream-popover-type {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.upstream-popover-count {
+  margin-left: auto;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.upstream-popover-sub {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upstream-popover-err {
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
 .proxy-chip {
   display: inline-flex;
   align-items: center;
@@ -228,6 +349,10 @@ a:hover {
   background: var(--ok);
   box-shadow: 0 0 0 0 rgba(63, 185, 80, 0.55);
   animation: pulse 2s infinite;
+}
+
+.dot.warn {
+  background: var(--warn);
 }
 
 .dot.fail {
@@ -775,6 +900,13 @@ table.data tbody tr.clickable .pill {
   cursor: inherit;
 }
 
+table.data td:not(:first-child):not(.right) > .pill:first-child,
+table.data td:not(:first-child):not(.right) > .badge:first-child,
+table.data td:not(:first-child):not(.right) > .pill-list:not(.right):first-child,
+table.data td:not(:first-child):not(.right) > .info-tip-anchor:first-child:has(> .kind-pill-btn) {
+  margin-left: -8px;
+}
+
 table.data tbody tr.clickable:hover {
   background: var(--hover);
 }
@@ -909,7 +1041,7 @@ table.users-table tbody td {
   right: 0;
   z-index: 40;
   min-width: 260px;
-  max-width: 340px;
+  max-width: min(340px, calc(100vw - 24px));
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -1049,6 +1181,64 @@ table.users-table tbody td {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.row-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.row-expand-btn:hover {
+  color: var(--text);
+}
+
+.row-expand-btn svg {
+  transition: transform 0.15s ease;
+}
+
+.row-expand-btn.open svg {
+  transform: rotate(90deg);
+}
+
+.upstream-detail-row td,
+.upstream-detail-row:hover td {
+  background: var(--surface);
+  padding: 10px 14px;
+}
+
+.upstream-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 16px;
+}
+
+.upstream-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.upstream-detail-label {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.upstream-detail-value {
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 /* Activity filter chips */
