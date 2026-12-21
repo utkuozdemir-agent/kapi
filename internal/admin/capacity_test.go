@@ -175,6 +175,110 @@ func TestGroupCapacityAPIAndStatusQueue(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, doJSON(http.MethodDelete, "/api/v1/groups/missing/capacity", ""))
 }
 
+func TestPortalMultiGroupQueuedRequestsNoAdminQueue(t *testing.T) {
+	cfg := config.Default()
+	maxConc := 1
+	maxQueued := 2
+	qTimeout := 10 * time.Second
+	cfg.Groups = map[string]config.GroupConfig{
+		"alpha": {
+			Name:                  "Alpha",
+			MaxConcurrentRequests: &maxConc,
+			MaxQueuedRequests:     &maxQueued,
+			QueueTimeout:          &qTimeout,
+		},
+		"beta": {
+			Name:                  "Beta",
+			MaxConcurrentRequests: &maxConc,
+			MaxQueuedRequests:     &maxQueued,
+			QueueTimeout:          &qTimeout,
+		},
+	}
+	cfg.Upstreams = map[string]config.NamedUpstreamConfig{
+		"up_a": {Name: "Up A", URL: "http://127.0.0.1:8001", Group: "alpha"},
+		"up_b": {Name: "Up B", URL: "http://127.0.0.1:8002", Group: "beta"},
+	}
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleMember},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "k-a"},
+		"bob_cli":   {User: "bob", Key: "k-b"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModelsWithRoutes(
+		[]policy.DiscoveredModel{
+			{ID: "m1", Kind: "chat", Upstream: "up_a"},
+			{ID: "m2", Kind: "chat", Upstream: "up_b"},
+		},
+		map[string][]string{
+			"m1": {"up_a"},
+			"m2": {"up_b"},
+		},
+	)
+	srv, err := admin.New(eng, nil, nil, nil, nil)
+	require.NoError(t, err)
+	srv.SetMeta(admin.Meta{Version: "test", Config: &cfg})
+
+	_, l1 := eng.AdmitWait(
+		t.Context(),
+		"alice",
+		"alice_cli",
+		"m1",
+		func() {},
+		policy.AdmitOptions{Group: "alpha", Upstream: "up_a"},
+	)
+	require.NotNil(t, l1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = eng.AdmitWait(
+			t.Context(),
+			"bob",
+			"bob_cli",
+			"m1",
+			func() {},
+			policy.AdmitOptions{Group: "alpha", Upstream: "up_a"},
+		)
+	}()
+	require.Eventually(t, func() bool {
+		return len(eng.Snapshot().QueuedRequests) == 1
+	}, time.Second, 2*time.Millisecond)
+
+	portalReq := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/me/status", nil)
+	portalRec := httptest.NewRecorder()
+	srv.ServePortal(
+		portalRec,
+		portalReq,
+		admin.PortalCaller{UserID: "alice", UserName: "Alice", Role: config.RoleMember},
+	)
+	require.Equal(t, http.StatusOK, portalRec.Code)
+	var portalSt map[string]any
+	require.NoError(t, json.Unmarshal(portalRec.Body.Bytes(), &portalSt))
+	require.NotContains(t, portalSt, "queue")
+
+	portalGroups, ok := portalSt["groups"].([]any)
+	require.True(t, ok)
+	require.Len(t, portalGroups, 2)
+	var foundAlpha bool
+	for _, item := range portalGroups {
+		g := item.(map[string]any)
+		if g["id"] == "alpha" {
+			foundAlpha = true
+			require.InDelta(t, 1.0, g["queued_requests"], 0.001)
+		}
+	}
+	require.True(t, foundAlpha)
+
+	_ = eng.AbortRequestsInGroup("alpha")
+	<-done
+	l1.Release()
+}
+
 func FuzzGroupCapacityAPI(f *testing.F) {
 	f.Add([]byte(`{"max_concurrent_requests":2,"max_queued_requests":4,"queue_timeout":"30s"}`))
 	f.Add([]byte(`{"max_concurrent_requests":0,"max_queued_requests":0}`))

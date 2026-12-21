@@ -1130,17 +1130,20 @@ func (e *Engine) validateGroupCapacityOverridesLocked() []string {
 
 		cfgTimeout := normalizeQueueTimeout(cfgGroup.MaxQueuedRequests, cfgGroup.QueueTimeout)
 		effTimeout := normalizeQueueTimeout(ov.MaxQueuedRequests, parsedTimeout)
-		if ov.MaxConcurrentRequests != cfgGroup.MaxConcurrentRequests ||
-			ov.MaxQueuedRequests != cfgGroup.MaxQueuedRequests ||
-			effTimeout != cfgTimeout {
-			warnings = append(warnings, fmt.Sprintf(
-				"state.yaml capacity override is active for group %q (max_concurrent=%d, max_queued=%d, queue_timeout=%s)",
-				gid,
-				ov.MaxConcurrentRequests,
-				ov.MaxQueuedRequests,
-				effTimeout,
-			))
+		if ov.MaxConcurrentRequests == cfgGroup.MaxConcurrentRequests &&
+			ov.MaxQueuedRequests == cfgGroup.MaxQueuedRequests &&
+			effTimeout == cfgTimeout {
+			delete(e.state.GroupCapacityOverrides, gid)
+
+			continue
 		}
+		warnings = append(warnings, fmt.Sprintf(
+			"state.yaml capacity override is active for group %q (max_concurrent=%d, max_queued=%d, queue_timeout=%s)",
+			gid,
+			ov.MaxConcurrentRequests,
+			ov.MaxQueuedRequests,
+			effTimeout,
+		))
 	}
 
 	return warnings
@@ -1765,23 +1768,11 @@ func (e *Engine) AbortRequestsInGroup(groupID string) int {
 
 	// Remove and resolve eligible queued waiters before canceling active requests so
 	// lease releases cannot promote waiters that are being aborted.
-	waiterCount := 0
-	abortedDec := requestAbortedDecision()
-	for wg, list := range e.waiters {
-		if gid != "" && wg != gid {
-			continue
-		}
-		exclude := excludedForGroup(wg)
-		for _, w := range slices.Clone(list) {
-			if exclude != "" && w.userID == exclude {
-				continue
-			}
-			if e.removeWaiterLocked(wg, w) {
-				w.ch <- admitResult{dec: abortedDec}
-				waiterCount++
-			}
-		}
-	}
+	waiterCount := e.evictWaitersLocked(gid, requestAbortedDecision(), func(group string, w *queueWaiter) bool {
+		exclude := excludedForGroup(group)
+
+		return exclude != "" && w.userID == exclude
+	})
 
 	cancels := make([]context.CancelFunc, 0, len(e.active))
 	for _, req := range e.active {
@@ -1918,6 +1909,30 @@ func (e *Engine) RecordNamedUpstreamHealth(
 	}
 }
 
+func (e *Engine) evictWaitersLocked(
+	groupFilter string,
+	dec Decision,
+	skip func(groupID string, w *queueWaiter) bool,
+) int {
+	evicted := 0
+	for gid, list := range e.waiters {
+		if groupFilter != "" && gid != groupFilter {
+			continue
+		}
+		for _, w := range slices.Clone(list) {
+			if skip != nil && skip(gid, w) {
+				continue
+			}
+			if e.removeWaiterLocked(gid, w) {
+				w.ch <- admitResult{dec: dec}
+				evicted++
+			}
+		}
+	}
+
+	return evicted
+}
+
 func (e *Engine) maintenanceDeniedDecisionLocked() Decision {
 	return Decision{
 		HTTPStatus:  http.StatusServiceUnavailable,
@@ -1953,14 +1968,7 @@ func (e *Engine) SetMaintenance(enabled bool, reason string) error {
 	}
 
 	if enabled {
-		dec := e.maintenanceDeniedDecisionLocked()
-		for gid, list := range e.waiters {
-			for _, w := range slices.Clone(list) {
-				if e.removeWaiterLocked(gid, w) {
-					w.ch <- admitResult{dec: dec}
-				}
-			}
-		}
+		e.evictWaitersLocked("", e.maintenanceDeniedDecisionLocked(), nil)
 	}
 
 	return nil
@@ -1979,6 +1987,9 @@ func (e *Engine) SetGroupCapacity(groupID string, maxConc, maxQueued int, queueT
 		return fmt.Errorf("%w %q", ErrGroupNotFound, gid)
 	}
 
+	if queueTimeout < 0 {
+		return fmt.Errorf("%w: queue_timeout must be >= 0", ErrInvalidCapacity)
+	}
 	normTimeout := normalizeQueueTimeout(maxQueued, queueTimeout)
 	if err := validateGroupCapacity(maxConc, maxQueued, normTimeout); err != nil {
 		return err

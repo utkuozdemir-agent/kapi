@@ -20,6 +20,8 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
   const anchorRef = useRef<HTMLDivElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
   const prevFocusRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
 
   const updatePosition = useCallback(() => {
@@ -48,24 +50,13 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
     updatePosition()
   }, [open, updatePosition])
 
+  // Manage focus strictly on open/close transitions so 1s parent re-renders never steal input focus.
   useEffect(() => {
     if (!open) {
       return
     }
 
     prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-
-    let rafId = 0
-    const scheduleReposition = () => {
-      if (rafId) {
-        return
-      }
-      rafId = window.requestAnimationFrame(() => {
-        rafId = 0
-        updatePosition()
-      })
-    }
-
     const focusRaf = window.requestAnimationFrame(() => {
       const popupEl = popupRef.current
       if (!popupEl) {
@@ -79,6 +70,35 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
       }
     })
 
+    return () => {
+      window.cancelAnimationFrame(focusRaf)
+      const prev = prevFocusRef.current
+      prevFocusRef.current = null
+      const active = document.activeElement
+      const insideOrLost =
+        !active || active === document.body || Boolean(popupRef.current?.contains(active))
+      if (insideOrLost && prev && prev.isConnected) {
+        prev.focus({ preventScroll: true })
+      }
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+
+    let rafId = 0
+    const scheduleReposition = () => {
+      if (rafId) {
+        return
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        updatePosition()
+      })
+    }
+
     let ro: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined' && popupRef.current) {
       ro = new ResizeObserver(scheduleReposition)
@@ -87,7 +107,7 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose()
+        onCloseRef.current()
       }
     }
 
@@ -96,7 +116,7 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
       if (anchorRef.current?.contains(target) || popupRef.current?.contains(target)) {
         return
       }
-      onClose()
+      onCloseRef.current()
     }
 
     window.addEventListener('resize', scheduleReposition)
@@ -107,19 +127,13 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
       if (rafId) {
         window.cancelAnimationFrame(rafId)
       }
-      window.cancelAnimationFrame(focusRaf)
       ro?.disconnect()
       window.removeEventListener('resize', scheduleReposition)
       window.removeEventListener('scroll', scheduleReposition, true)
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('mousedown', onPointerDown)
-      const prev = prevFocusRef.current
-      prevFocusRef.current = null
-      if (prev && prev.isConnected) {
-        prev.focus({ preventScroll: true })
-      }
     }
-  }, [open, onClose, updatePosition])
+  }, [open, updatePosition])
 
   return (
     <div class="popover-anchor" ref={anchorRef}>

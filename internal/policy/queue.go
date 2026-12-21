@@ -35,7 +35,6 @@ type queueWaiter struct {
 	userName  string
 	clientID  string
 	model     string
-	groupID   string
 	queuedAt  time.Time
 	timeoutAt time.Time
 	cancel    context.CancelFunc
@@ -130,7 +129,6 @@ func (e *Engine) AdmitWait(
 		userName:  e.cfg.Users[userID].Name,
 		clientID:  clientID,
 		model:     model,
-		groupID:   groupID,
 		queuedAt:  now,
 		timeoutAt: now.Add(timeout),
 		cancel:    cancel,

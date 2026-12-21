@@ -72,8 +72,8 @@ export function CapacityPopover({
 
   const applyLimits = async (e: Event) => {
     e.preventDefault()
-    const nextMax = unlimited ? 0 : Math.max(1, Math.min(256, Math.round(maxConc) || 1))
-    const nextQueue = !unlimited && queueEnabled ? Math.max(1, Math.min(100, Math.round(maxQueued) || 1)) : 0
+    const nextMax = unlimited ? 0 : Math.max(1, Math.round(maxConc) || 1)
+    const nextQueue = !unlimited && queueEnabled ? Math.max(1, Math.round(maxQueued) || 1) : 0
     const payload: {
       max_concurrent_requests: number
       max_queued_requests: number
@@ -184,7 +184,6 @@ export function CapacityPopover({
                 class="input num capacity-num-input"
                 type="number"
                 min={1}
-                max={256}
                 value={maxConc}
                 onInput={(e) => setMaxConc(Number((e.currentTarget as HTMLInputElement).value))}
               />
@@ -192,7 +191,7 @@ export function CapacityPopover({
                 type="button"
                 class="btn sm"
                 aria-label="Increase parallel requests"
-                onClick={() => setMaxConc((v) => Math.min(256, v + 1))}
+                onClick={() => setMaxConc((v) => v + 1)}
               >
                 +
               </button>
@@ -223,7 +222,6 @@ export function CapacityPopover({
                   class="input num"
                   type="number"
                   min={1}
-                  max={100}
                   value={maxQueued}
                   onInput={(e) => setMaxQueued(Number((e.currentTarget as HTMLInputElement).value))}
                 />

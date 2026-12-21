@@ -261,6 +261,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	// Invalid overrides are rejected.
 	require.ErrorIs(t, eng.SetGroupCapacity("default", -1, 0, 0), ErrInvalidCapacity)
 	require.ErrorIs(t, eng.SetGroupCapacity("default", 0, 2, 10*time.Second), ErrInvalidCapacity)
+	require.ErrorIs(t, eng.SetGroupCapacity("default", 2, 2, -time.Second), ErrInvalidCapacity)
 	require.ErrorIs(t, eng.SetGroupCapacity("unknown", 2, 0, 0), ErrGroupNotFound)
 
 	// Park two waiters behind Alice's active request.
@@ -397,6 +398,19 @@ func TestReloadDropsInvalidCapacityOverrides(t *testing.T) {
 	require.Equal(t, 2, snap.Groups[0].MaxConcurrentRequests)
 	require.False(t, snap.Groups[0].CapacityOverridden)
 	require.Len(t, eng.StartupWarnings(), 2)
+
+	// An override matching configured defaults is removed cleanly on startup with no warning.
+	matchStatePath := filepath.Join(t.TempDir(), "state-match.yaml")
+	matchRaw := `group_capacity_overrides:
+  default:
+    max_concurrent_requests: 2
+    max_queued_requests: 0
+`
+	require.NoError(t, os.WriteFile(matchStatePath, []byte(matchRaw), 0o600))
+	matchEng, err := New(cfg, matchStatePath, time.Now)
+	require.NoError(t, err)
+	require.False(t, matchEng.Snapshot().Groups[0].CapacityOverridden)
+	require.Empty(t, matchEng.StartupWarnings())
 }
 
 func TestGroupCapacityPersistFailureRollsBack(t *testing.T) {
