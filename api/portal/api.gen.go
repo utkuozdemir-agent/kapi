@@ -38,7 +38,6 @@ func (e ActivityEventListener) Valid() bool {
 const (
 	MemberCallerAccessAllowed            MemberCallerAccess = "allowed"
 	MemberCallerAccessHoldingAutoReserve MemberCallerAccess = "holding_auto_reserve"
-	MemberCallerAccessHoldingReservation MemberCallerAccess = "holding_reservation"
 	MemberCallerAccessPaused             MemberCallerAccess = "paused"
 	MemberCallerAccessWaiting            MemberCallerAccess = "waiting"
 )
@@ -49,8 +48,6 @@ func (e MemberCallerAccess) Valid() bool {
 	case MemberCallerAccessAllowed:
 		return true
 	case MemberCallerAccessHoldingAutoReserve:
-		return true
-	case MemberCallerAccessHoldingReservation:
 		return true
 	case MemberCallerAccessPaused:
 		return true
@@ -83,7 +80,6 @@ func (e MemberCallerRole) Valid() bool {
 const (
 	MemberGroupStatusAccessAllowed            MemberGroupStatusAccess = "allowed"
 	MemberGroupStatusAccessHoldingAutoReserve MemberGroupStatusAccess = "holding_auto_reserve"
-	MemberGroupStatusAccessHoldingReservation MemberGroupStatusAccess = "holding_reservation"
 	MemberGroupStatusAccessPaused             MemberGroupStatusAccess = "paused"
 	MemberGroupStatusAccessWaiting            MemberGroupStatusAccess = "waiting"
 )
@@ -95,29 +91,9 @@ func (e MemberGroupStatusAccess) Valid() bool {
 		return true
 	case MemberGroupStatusAccessHoldingAutoReserve:
 		return true
-	case MemberGroupStatusAccessHoldingReservation:
-		return true
 	case MemberGroupStatusAccessPaused:
 		return true
 	case MemberGroupStatusAccessWaiting:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for MemberReservationKind.
-const (
-	Auto   MemberReservationKind = "auto"
-	Manual MemberReservationKind = "manual"
-)
-
-// Valid indicates whether the value is a known member of the MemberReservationKind enum.
-func (e MemberReservationKind) Valid() bool {
-	switch e {
-	case Auto:
-		return true
-	case Manual:
 		return true
 	default:
 		return false
@@ -333,7 +309,7 @@ type ActivityEvent struct {
 	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
 	Reason          *string                `json:"reason,omitempty"`
 
-	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking reservation.
+	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking Auto-Reserve.
 	ReasonDetail *string         `json:"reason_detail,omitempty"`
 	RuntimeState *ModelLoadState `json:"runtime_state,omitempty"`
 	Status       int             `json:"status"`
@@ -369,7 +345,7 @@ type BudgetRelease struct {
 
 // Client defines model for Client.
 type Client struct {
-	// AutoReserve Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
+	// AutoReserve Whether requests of this client claim the server for its user.
 	AutoReserve bool            `json:"auto_reserve"`
 	Id          string          `json:"id"`
 	Key         *APIKeyMetadata `json:"key,omitempty"`
@@ -467,21 +443,42 @@ type Maintenance struct {
 	Reason  *string `json:"reason,omitempty"`
 }
 
+// MemberAutoReserveHold defines model for MemberAutoReserveHold.
+type MemberAutoReserveHold struct {
+	// Cooldown How long the hold lasts after the holder's last triggering request ends.
+	Cooldown *Duration `json:"cooldown,omitempty"`
+
+	// InUse True while a triggering request of the holder is running.
+	InUse  bool `json:"in_use"`
+	IsMine bool `json:"is_mine"`
+
+	// MaxUntil Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+	MaxUntil *time.Time `json:"max_until,omitempty"`
+
+	// Until When the hold ends. Absent while `in_use` is true.
+	Until *time.Time `json:"until,omitempty"`
+
+	// UserName Holder display name. Omitted for non-admin callers when another user is the holder.
+	UserName *string `json:"user_name,omitempty"`
+}
+
 // MemberCaller defines model for MemberCaller.
 type MemberCaller struct {
-	Access          MemberCallerAccess `json:"access"`
-	AutoReserve     UserAutoReserve    `json:"auto_reserve"`
-	AvailableAt     *time.Time         `json:"available_at,omitempty"`
-	Budgets         *[]UserBudget      `json:"budgets,omitempty"`
-	Client          string             `json:"client"`
-	Clients         []Client           `json:"clients"`
-	Id              ID                 `json:"id"`
-	Indefinite      *bool              `json:"indefinite,omitempty"`
-	Name            string             `json:"name"`
-	Pause           *Pause             `json:"pause,omitempty"`
-	Role            MemberCallerRole   `json:"role"`
-	SessionRequests int64              `json:"session_requests"`
-	SessionTokens   int64              `json:"session_tokens"`
+	Access MemberCallerAccess `json:"access"`
+
+	// AutoReserveCooldown Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`.
+	AutoReserveCooldown *Duration        `json:"auto_reserve_cooldown,omitempty"`
+	AvailableAt         *time.Time       `json:"available_at,omitempty"`
+	Budgets             *[]UserBudget    `json:"budgets,omitempty"`
+	Client              string           `json:"client"`
+	Clients             []Client         `json:"clients"`
+	Id                  ID               `json:"id"`
+	Indefinite          *bool            `json:"indefinite,omitempty"`
+	Name                string           `json:"name"`
+	Pause               *Pause           `json:"pause,omitempty"`
+	Role                MemberCallerRole `json:"role"`
+	SessionRequests     int64            `json:"session_requests"`
+	SessionTokens       int64            `json:"session_tokens"`
 }
 
 // MemberCallerAccess defines model for MemberCaller.Access.
@@ -492,20 +489,20 @@ type MemberCallerRole string
 
 // MemberGroupStatus defines model for MemberGroupStatus.
 type MemberGroupStatus struct {
-	Access      MemberGroupStatusAccess `json:"access"`
-	Available   bool                    `json:"available"`
-	AvailableAt *time.Time              `json:"available_at,omitempty"`
-	Concurrency Concurrency             `json:"concurrency"`
-	Holder      *string                 `json:"holder,omitempty"`
-	Id          ID                      `json:"id"`
-	Indefinite  *bool                   `json:"indefinite,omitempty"`
-	Name        string                  `json:"name"`
+	Access          MemberGroupStatusAccess `json:"access"`
+	AutoReserveHold *MemberAutoReserveHold  `json:"auto_reserve_hold,omitempty"`
+	Available       bool                    `json:"available"`
+	AvailableAt     *time.Time              `json:"available_at,omitempty"`
+	Concurrency     Concurrency             `json:"concurrency"`
+	Holder          *string                 `json:"holder,omitempty"`
+	Id              ID                      `json:"id"`
+	Indefinite      *bool                   `json:"indefinite,omitempty"`
+	Name            string                  `json:"name"`
 
 	// QueuedRequests Number of inference requests currently waiting in this group's fair queue.
-	QueuedRequests *int               `json:"queued_requests,omitempty"`
-	Reason         *string            `json:"reason,omitempty"`
-	Reservation    *MemberReservation `json:"reservation,omitempty"`
-	Status         *string            `json:"status,omitempty"`
+	QueuedRequests *int    `json:"queued_requests,omitempty"`
+	Reason         *string `json:"reason,omitempty"`
+	Status         *string `json:"status,omitempty"`
 }
 
 // MemberGroupStatusAccess defines model for MemberGroupStatus.Access.
@@ -540,37 +537,14 @@ type MemberModelRuntime struct {
 	State ModelLoadState `json:"state"`
 }
 
-// MemberReservation defines model for MemberReservation.
-type MemberReservation struct {
-	// Cooldown Auto-Reserve only. How long it is held after the holder's last triggering request ends.
-	Cooldown *Duration `json:"cooldown,omitempty"`
-
-	// InUse Auto-Reserve only. True while a triggering request of the holder is running.
-	InUse  *bool                 `json:"in_use,omitempty"`
-	IsMine bool                  `json:"is_mine"`
-	Kind   MemberReservationKind `json:"kind"`
-
-	// MaxUntil Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
-	MaxUntil     *time.Time `json:"max_until,omitempty"`
-	Reason       *string    `json:"reason,omitempty"`
-	SelfReserved bool       `json:"self_reserved"`
-	StartAt      *time.Time `json:"start_at,omitempty"`
-	Until        *time.Time `json:"until,omitempty"`
-
-	// UserName Holder display name. Omitted for non-admin callers when another user holds the reservation.
-	UserName *string `json:"user_name,omitempty"`
-}
-
-// MemberReservationKind defines model for MemberReservation.Kind.
-type MemberReservationKind string
-
 // MemberStatus defines model for MemberStatus.
 type MemberStatus struct {
-	ActiveUsers         []string    `json:"active_users"`
-	AutoReserveCooldown *Duration   `json:"auto_reserve_cooldown,omitempty"`
-	Concurrency         Concurrency `json:"concurrency"`
+	ActiveUsers         []string               `json:"active_users"`
+	AutoReserveCooldown *Duration              `json:"auto_reserve_cooldown,omitempty"`
+	AutoReserveHold     *MemberAutoReserveHold `json:"auto_reserve_hold,omitempty"`
+	Concurrency         Concurrency            `json:"concurrency"`
 
-	// Groups Per-group availability and reservation status when multiple groups are configured.
+	// Groups Per-group availability and Auto-Reserve status when multiple groups are configured.
 	Groups      *[]MemberGroupStatus `json:"groups,omitempty"`
 	Maintenance Maintenance          `json:"maintenance"`
 
@@ -581,13 +555,11 @@ type MemberStatus struct {
 	Now        time.Time     `json:"now"`
 
 	// ProxyUrl Public API-key inference proxy URL (from ui.proxy_url) when configured.
-	ProxyUrl        *string               `json:"proxy_url,omitempty"`
-	Requests        []ActiveRequest       `json:"requests"`
-	Reservation     *MemberReservation    `json:"reservation,omitempty"`
-	SelfReservation SelfReservationConfig `json:"self_reservation"`
-	Upstream        MemberUpstream        `json:"upstream"`
-	Upstreams       *[]MemberUpstream     `json:"upstreams,omitempty"`
-	Version         string                `json:"version"`
+	ProxyUrl  *string           `json:"proxy_url,omitempty"`
+	Requests  []ActiveRequest   `json:"requests"`
+	Upstream  MemberUpstream    `json:"upstream"`
+	Upstreams *[]MemberUpstream `json:"upstreams,omitempty"`
+	Version   string            `json:"version"`
 }
 
 // MemberUpstream defines model for MemberUpstream.
@@ -659,22 +631,6 @@ type Pause struct {
 
 // PortalUsageGroupBy defines model for PortalUsageGroupBy.
 type PortalUsageGroupBy string
-
-// SelfReservationConfig defines model for SelfReservationConfig.
-type SelfReservationConfig struct {
-	BlockedReason      *string `json:"blocked_reason,omitempty"`
-	CanReserve         bool    `json:"can_reserve"`
-	Enabled            bool    `json:"enabled"`
-	MaxDuration        *string `json:"max_duration,omitempty"`
-	MaxDurationSeconds *int    `json:"max_duration_seconds,omitempty"`
-}
-
-// SelfReservationRequest defines model for SelfReservationRequest.
-type SelfReservationRequest struct {
-	Duration Duration `json:"duration"`
-	Group    *ID      `json:"group,omitempty"`
-	Reason   *string  `json:"reason,omitempty"`
-}
 
 // SharedModelUsage defines model for SharedModelUsage.
 type SharedModelUsage struct {
@@ -891,13 +847,6 @@ type UsageTimeseries struct {
 	Timestamps            []time.Time   `json:"timestamps"`
 }
 
-// UserAutoReserve defines model for UserAutoReserve.
-type UserAutoReserve struct {
-	// Cooldown Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`.
-	Cooldown *Duration `json:"cooldown,omitempty"`
-	Enabled  bool      `json:"enabled"`
-}
-
 // UserBudget defines model for UserBudget.
 type UserBudget struct {
 	AvailableAt *time.Time `json:"available_at,omitempty"`
@@ -969,12 +918,6 @@ type ListMyActivityParamsResult string
 // ListMyActivityParamsSort defines parameters for ListMyActivity.
 type ListMyActivityParamsSort string
 
-// CancelMyReservationParams defines parameters for CancelMyReservation.
-type CancelMyReservationParams struct {
-	// Group Optional contention group ID. When omitted, cancels the caller's sole active self-reservation.
-	Group *ID `form:"group,omitempty" json:"group,omitempty"`
-}
-
 // GetMyUsageParams defines parameters for GetMyUsage.
 type GetMyUsageParams struct {
 	Range           *UsageRange         `form:"range,omitempty" json:"range,omitempty"`
@@ -996,9 +939,6 @@ type GetPortalSharedUsageParams struct {
 // CreateMyAPIKeyJSONRequestBody defines body for CreateMyAPIKey for application/json ContentType.
 type CreateMyAPIKeyJSONRequestBody = CreateAPIKeyRequest
 
-// SetMyReservationJSONRequestBody defines body for SetMyReservation for application/json ContentType.
-type SetMyReservationJSONRequestBody = SelfReservationRequest
-
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// ListMyActivity Retained inference requests belonging to the authenticated caller.
@@ -1016,12 +956,6 @@ type ServerInterface interface {
 	// CancelMyRequest Cancel one in-flight inference request owned by the authenticated caller.
 	// (DELETE /me/requests/{id})
 	CancelMyRequest(w http.ResponseWriter, r *http.Request, id int64)
-	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
-	// (DELETE /me/reservation)
-	CancelMyReservation(w http.ResponseWriter, r *http.Request, params CancelMyReservationParams)
-	// SetMyReservation Create a bounded immediate self-reservation for the authenticated caller.
-	// (PUT /me/reservation)
-	SetMyReservation(w http.ResponseWriter, r *http.Request)
 	// GetMyStatus Current operational state and personal summary for the authenticated caller.
 	// (GET /me/status)
 	GetMyStatus(w http.ResponseWriter, r *http.Request)
@@ -1301,53 +1235,6 @@ func (siw *ServerInterfaceWrapper) CancelMyRequest(w http.ResponseWriter, r *htt
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CancelMyRequest(w, r, id)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// CancelMyReservation operation middleware
-func (siw *ServerInterfaceWrapper) CancelMyReservation(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// Parameter object where we will unmarshal all parameters from the context
-	var params CancelMyReservationParams
-
-	// ------------- Optional query parameter "group" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", r.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
-		}
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.CancelMyReservation(w, r, params)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// SetMyReservation operation middleware
-func (siw *ServerInterfaceWrapper) SetMyReservation(w http.ResponseWriter, r *http.Request) {
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SetMyReservation(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1665,8 +1552,6 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/me/activity", wrapper.ListMyActivity)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/me/activity/{id}", wrapper.GetMyActivity)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/me/usage", wrapper.GetMyUsage)
-	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/me/reservation", wrapper.CancelMyReservation)
-	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/me/reservation", wrapper.SetMyReservation)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/me/keys", wrapper.CreateMyAPIKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/me/keys/{id}", wrapper.RevokeMyAPIKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/me/requests/{id}", wrapper.CancelMyRequest)
@@ -1993,178 +1878,6 @@ func (response CancelMyRequest404JSONResponse) VisitCancelMyRequestResponse(w ht
 	return err
 }
 
-type CancelMyReservationRequestObject struct {
-	Params CancelMyReservationParams
-}
-
-type CancelMyReservationResponseObject interface {
-	VisitCancelMyReservationResponse(w http.ResponseWriter) error
-}
-
-type CancelMyReservation204Response struct {
-}
-
-func (response CancelMyReservation204Response) VisitCancelMyReservationResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type CancelMyReservation400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response CancelMyReservation400JSONResponse) VisitCancelMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type CancelMyReservation401JSONResponse struct{ UnauthorizedJSONResponse }
-
-func (response CancelMyReservation401JSONResponse) VisitCancelMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(401)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type CancelMyReservation403JSONResponse struct{ ForbiddenJSONResponse }
-
-func (response CancelMyReservation403JSONResponse) VisitCancelMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(403)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type CancelMyReservation404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response CancelMyReservation404JSONResponse) VisitCancelMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetMyReservationRequestObject struct {
-	Body *SetMyReservationJSONRequestBody
-}
-
-type SetMyReservationResponseObject interface {
-	VisitSetMyReservationResponse(w http.ResponseWriter) error
-}
-
-type SetMyReservation204Response struct {
-}
-
-func (response SetMyReservation204Response) VisitSetMyReservationResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type SetMyReservation400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response SetMyReservation400JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetMyReservation401JSONResponse struct{ UnauthorizedJSONResponse }
-
-func (response SetMyReservation401JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(401)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetMyReservation403JSONResponse struct{ ForbiddenJSONResponse }
-
-func (response SetMyReservation403JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(403)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetMyReservation404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response SetMyReservation404JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetMyReservation409JSONResponse struct{ ConflictJSONResponse }
-
-func (response SetMyReservation409JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(409)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetMyReservation429JSONResponse Error
-
-func (response SetMyReservation429JSONResponse) VisitSetMyReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(429)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
 type GetMyStatusRequestObject struct {
 }
 
@@ -2331,12 +2044,6 @@ type StrictServerInterface interface {
 	// CancelMyRequest Cancel one in-flight inference request owned by the authenticated caller.
 	// (DELETE /me/requests/{id})
 	CancelMyRequest(ctx context.Context, request CancelMyRequestRequestObject) (CancelMyRequestResponseObject, error)
-	// CancelMyReservation Cancel an active self-reservation held by the authenticated caller.
-	// (DELETE /me/reservation)
-	CancelMyReservation(ctx context.Context, request CancelMyReservationRequestObject) (CancelMyReservationResponseObject, error)
-	// SetMyReservation Create a bounded immediate self-reservation for the authenticated caller.
-	// (PUT /me/reservation)
-	SetMyReservation(ctx context.Context, request SetMyReservationRequestObject) (SetMyReservationResponseObject, error)
 	// GetMyStatus Current operational state and personal summary for the authenticated caller.
 	// (GET /me/status)
 	GetMyStatus(ctx context.Context, request GetMyStatusRequestObject) (GetMyStatusResponseObject, error)
@@ -2518,63 +2225,6 @@ func (sh *strictHandler) CancelMyRequest(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CancelMyRequestResponseObject); ok {
 		if err := validResponse.VisitCancelMyRequestResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// CancelMyReservation operation middleware
-func (sh *strictHandler) CancelMyReservation(w http.ResponseWriter, r *http.Request, params CancelMyReservationParams) {
-	var request CancelMyReservationRequestObject
-
-	request.Params = params
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.CancelMyReservation(ctx, request.(CancelMyReservationRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "CancelMyReservation")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(CancelMyReservationResponseObject); ok {
-		if err := validResponse.VisitCancelMyReservationResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// SetMyReservation operation middleware
-func (sh *strictHandler) SetMyReservation(w http.ResponseWriter, r *http.Request) {
-	var request SetMyReservationRequestObject
-
-	var body SetMyReservationJSONRequestBody
-	if err := runtime.BindJSONBody(r, &body); err != nil {
-		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
-		return
-	}
-	request.Body = &body
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.SetMyReservation(ctx, request.(SetMyReservationRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "SetMyReservation")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(SetMyReservationResponseObject); ok {
-		if err := validResponse.VisitSetMyReservationResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -150,7 +150,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/reservation": {
+    "/auto-reserve": {
         parameters: {
             query?: never;
             header?: never;
@@ -158,41 +158,14 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /**
-         * Reserve the upstream exclusively for one user.
-         * @description Replaces any active manual reservation or Auto-Reserve.
-         */
-        put: operations["setReservation"];
+        put?: never;
         post?: never;
-        /** Cancel the active manual reservation or Auto-Reserve. */
-        delete: operations["cancelReservation"];
-        options?: never;
-        head?: never;
         /**
-         * Extend the active manual reservation or change its note.
-         * @description Exactly one of `extend_by` or `reason` must be set.
+         * Release the active Auto-Reserve hold.
+         * @description Opens the group to other users right away. The holder's running requests continue, and their next
+         *     triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
          */
-        patch: operations["updateReservation"];
-        trace?: never;
-    };
-    "/policy/self-reservation": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Set or disable the global maximum duration for portal self-reservations.
-         * @description The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-         *     changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-         *     every user without canceling an already-active reservation.
-         */
-        put: operations["setSelfReservationPolicy"];
-        post?: never;
-        /** Clear the runtime override so policy.member_reservation_max_duration applies. */
-        delete: operations["resetSelfReservationPolicy"];
+        delete: operations["releaseAutoReserve"];
         options?: never;
         head?: never;
         patch?: never;
@@ -247,7 +220,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/users/{user}/auto-reserve": {
+    "/users/{user}/auto-reserve-cooldown": {
         parameters: {
             query?: never;
             header?: never;
@@ -258,15 +231,13 @@ export interface paths {
         };
         get?: never;
         /**
-         * Turn a user's Auto-Reserve on or off, or set its cooldown.
-         * @description Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-         *     the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-         *     `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-         *     cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+         * Set how long the server is held after a user's last triggering request.
+         * @description The change applies when the next triggering request ends, without extending a hold that is already running out.
          */
-        put: operations["setUserAutoReserve"];
+        put: operations["setUserAutoReserveCooldown"];
         post?: never;
-        delete?: never;
+        /** Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`. */
+        delete: operations["resetUserAutoReserveCooldown"];
         options?: never;
         head?: never;
         patch?: never;
@@ -295,31 +266,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/users/{user}/self-reserve": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user: components["parameters"]["UserID"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Allow or disallow portal self-reservations for one user.
-         * @description The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-         *     are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-         *     self-reservations without canceling an already-active reservation.
-         */
-        put: operations["setUserSelfReserve"];
-        post?: never;
-        /** Clear the runtime self-reserve override so users.<id>.self_reserve applies. */
-        delete: operations["resetUserSelfReserve"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/users/{user}/portal-preview": {
         parameters: {
             query?: never;
@@ -332,7 +278,7 @@ export interface paths {
         /**
          * Return the server-computed member portal status projection for one user.
          * @description Used by the admin UI "View as user" preview so it shares the exact same server-side
-         *     access, group, reservation, and budget evaluation as /api/v1/me/status.
+         *     access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
          */
         get: operations["getUserPortalPreview"];
         put?: never;
@@ -355,6 +301,28 @@ export interface paths {
         post?: never;
         /** Revoke a runtime-created API key client belonging to any user. */
         delete: operations["revokeClientKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clients/{id}/auto-reserve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set whether requests of a client claim the server for its user.
+         * @description Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+         *     stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+         *     is released when none of their clients claims the server anymore.
+         */
+        put: operations["setClientAutoReserve"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -430,7 +398,7 @@ export interface paths {
         post?: never;
         /**
          * Cancel in-flight and queued requests.
-         * @description During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+         * @description During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
          *     holder, if any, keep running or waiting.
          */
         delete: operations["abortRequests"];
@@ -500,43 +468,14 @@ export interface components {
         MaintenanceRequest: {
             reason?: components["schemas"]["Reason"];
         };
-        ReservationRequest: {
-            group?: components["schemas"]["ID"];
-            user: components["schemas"]["ID"];
-            duration?: components["schemas"]["Duration"];
-            reason?: components["schemas"]["Reason"];
-        };
-        ReservationUpdate: {
-            group?: components["schemas"]["ID"];
-            /** @description Extend a timed reservation by this much, at most 24h. */
-            extend_by?: components["schemas"]["Duration"];
-            /** @description The new note. An empty string clears it. */
-            reason?: components["schemas"]["Reason"];
-            /**
-             * Format: date-time
-             * @description The `start_at` of the reservation this change is meant for. When it does not match the active
-             *     reservation, the change is rejected with 409 so it never applies to a newer reservation.
-             */
-            start_at?: string;
-        };
         PauseRequest: {
             duration?: components["schemas"]["Duration"];
             reason?: components["schemas"]["Reason"];
         };
-        AutoReserveRequest: {
-            enabled: boolean;
-            /** @description How long the reservation is held after the user's last triggering request. Defaults to the configured cooldown. */
-            cooldown?: components["schemas"]["Duration"];
+        AutoReserveCooldownRequest: {
+            cooldown: components["schemas"]["Duration"];
         };
-        SelfReservationPolicyRequest: {
-            /**
-             * @description Maximum duration for a portal self-reservation (at least 1s, such as "30m" or "2h"),
-             *     or "0s" / "off" to disable self-reservations for every user. Does not cancel an
-             *     already-active reservation.
-             */
-            max_duration: string;
-        };
-        UserSelfReserveRequest: {
+        ClientAutoReserveRequest: {
             enabled: boolean;
         };
         RenameUserRequest: {
@@ -571,9 +510,7 @@ export interface components {
         GroupCapacityRequest: {
             /** @description Maximum parallel counted inference requests for the group. Use 0 for unlimited. */
             max_concurrent_requests: number;
-            /** @description Maximum requests waiting in the group fair queue. Requires max_concurrent_requests > 0 when > 0. */
-            max_queued_requests: number;
-            /** @description Maximum wait time in the queue. Defaults to 30s when max_queued_requests > 0 and omitted. */
+            /** @description Maximum wait time in the queue. Omit to turn the queue off. Requires max_concurrent_requests > 0. */
             queue_timeout?: components["schemas"]["Duration"];
         };
         QueuedRequest: {
@@ -598,18 +535,16 @@ export interface components {
             /** Format: date-time */
             now: string;
             auto_reserve_cooldown?: components["schemas"]["Duration"];
-            member_reservation_max_duration?: components["schemas"]["Duration"];
-            member_reservation_max_duration_seconds?: number;
             ui?: components["schemas"]["StatusUI"];
             maintenance: components["schemas"]["Maintenance"];
             upstream: components["schemas"]["Upstream"];
             /** @description Per-upstream health entries when one or more upstreams are configured. */
             upstreams?: components["schemas"]["Upstream"][];
-            /** @description Per-group contention, capacity, and reservation status for all configured groups. */
+            /** @description Per-group contention, capacity, and Auto-Reserve status for all configured groups. */
             groups?: components["schemas"]["GroupStatus"][];
             concurrency: components["schemas"]["Concurrency"];
-            /** @description The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone. */
-            reservation: components["schemas"]["Reservation"] | null;
+            /** @description The active Auto-Reserve hold, or null when the upstream is open to everyone. */
+            auto_reserve_hold: components["schemas"]["AutoReserveHold"] | null;
             users: components["schemas"]["User"][];
             models: components["schemas"]["Model"][];
             /** @description Explicit per-user per-model allow/deny overrides. */
@@ -649,15 +584,13 @@ export interface components {
             name: string;
             auto_reserve: boolean;
             concurrency: components["schemas"]["Concurrency"];
-            /** @description Effective maximum queued requests for this group (0 when fair queueing is disabled). */
-            max_queued_requests?: number;
-            /** @description Effective maximum wait time for requests parked in this group's fair queue. */
+            /** @description Effective maximum wait time in this group's queue. Omitted when the queue is off. */
             queue_timeout?: components["schemas"]["Duration"];
             /** @description True when runtime capacity or fair-queue overrides from state.yaml are active for this group. */
             capacity_overridden?: boolean;
             /** @description Number of inference requests currently waiting in this group's fair queue. */
             queued_requests?: number;
-            reservation?: components["schemas"]["Reservation"] | null;
+            auto_reserve_hold?: components["schemas"]["AutoReserveHold"] | null;
         };
         /** @description Optional read-only runtime telemetry reported by a backend-specific adapter. */
         UpstreamRuntime: {
@@ -689,32 +622,21 @@ export interface components {
              */
             streamed_tokens?: number;
         };
-        Reservation: {
-            /** @enum {string} */
-            kind: "manual" | "auto";
+        AutoReserveHold: {
             user: components["schemas"]["ID"];
             user_name: string;
-            /**
-             * Format: date-time
-             * @description When the reservation ends. Absent for an indefinite manual reservation, and for an Auto-Reserve while
-             *     one of its requests is still running (see `in_use`).
-             */
-            until?: string;
-            reason?: string;
-            /**
-             * Format: date-time
-             * @description Manual reservations only. Send it back as `start_at` when updating the reservation.
-             */
-            start_at?: string;
-            /** @description Manual reservations only. True when placed by the holder from the member portal. */
-            self_reserved?: boolean;
-            /** @description Auto-Reserve only. True while a triggering request of the holder is running. */
-            in_use?: boolean;
-            /** @description Auto-Reserve only. How long it is held after the holder's last triggering request ends. */
+            /** @description True while a triggering request of the holder is running. */
+            in_use: boolean;
+            /** @description How long the hold lasts after the holder's last triggering request ends. */
             cooldown?: components["schemas"]["Duration"];
             /**
              * Format: date-time
-             * @description Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+             * @description When the hold ends. Absent while `in_use` is true.
+             */
+            until?: string;
+            /**
+             * Format: date-time
+             * @description Hard upper-bound timestamp when a member-held Auto-Reserve must end.
              */
             max_until?: string;
         };
@@ -724,22 +646,21 @@ export interface components {
             /** @enum {string} */
             role: "admin" | "member";
             /**
-             * @description The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
+             * @description The user's Auto-Reserve and pause state. Maintenance is reported separately in `maintenance` and
              *     rejects every request while enabled.
              * @enum {string}
              */
-            access: "allowed" | "holding_reservation" | "holding_auto_reserve" | "waiting" | "paused";
+            access: "allowed" | "holding_auto_reserve" | "waiting" | "paused";
             /**
              * Format: date-time
              * @description Earliest estimated time when the user can run inference. Absent when available now or indefinite.
              */
             available_at?: string;
-            /** @description True when the user is unavailable indefinitely (manual reservation, pause, or maintenance). */
+            /** @description True when the user is unavailable indefinitely (pause or maintenance). */
             indefinite?: boolean;
             pause?: components["schemas"]["Pause"];
-            auto_reserve: components["schemas"]["UserAutoReserve"];
-            /** @description Whether this user is allowed to place bounded self-reservations when globally enabled. */
-            self_reserve: boolean;
+            /** @description Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`. */
+            auto_reserve_cooldown?: components["schemas"]["Duration"];
             /** @description True when this user was auto-provisioned from trusted_header and persisted in state.yaml. */
             provisioned?: boolean;
             clients: components["schemas"]["Client"][];
@@ -801,11 +722,6 @@ export interface components {
             until?: string;
             reason?: string;
         };
-        UserAutoReserve: {
-            enabled: boolean;
-            /** @description Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`. */
-            cooldown?: components["schemas"]["Duration"];
-        };
         APIKeyMetadata: {
             name: string;
             prefix: string;
@@ -814,8 +730,10 @@ export interface components {
         };
         Client: {
             id: string;
-            /** @description Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled. */
+            /** @description Whether requests of this client claim the server for its user. */
             auto_reserve: boolean;
+            /** @description True when the value was changed at runtime and differs from the config file. */
+            auto_reserve_overridden?: boolean;
             /** @description Present on runtime-created API key clients. Omitted on static clients from config. */
             key?: components["schemas"]["APIKeyMetadata"];
         };
@@ -908,7 +826,7 @@ export interface components {
             status: number;
             denied: boolean;
             reason?: string;
-            /** @description Optional human-readable denial detail, such as which user held a blocking reservation. */
+            /** @description Optional human-readable denial detail, such as which user held a blocking Auto-Reserve. */
             reason_detail?: string;
             runtime_state?: components["schemas"]["ModelLoadState"];
             /** Format: int64 */
@@ -1355,7 +1273,6 @@ export interface components {
             name: string;
             auto_reserve: boolean;
             max_concurrent_requests: number;
-            max_queued_requests?: number;
             queue_timeout?: components["schemas"]["Duration"];
             upstreams: string[];
         };
@@ -1382,7 +1299,6 @@ export interface components {
             drain_retry_timeout: string;
             member_auto_reserve_max_duration: string;
             member_auto_reserve_reacquire_cooldown: string;
-            member_reservation_max_duration: string;
             max_user_api_keys?: number;
             activity_buffer_size: number;
             budgets?: {
@@ -1399,7 +1315,6 @@ export interface components {
             name: string;
             /** @enum {string} */
             role: "admin" | "member";
-            self_reserve: boolean;
         };
         ConfigClient: {
             id: string;
@@ -1679,34 +1594,10 @@ export interface operations {
             };
         };
     };
-    setReservation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReservationRequest"];
-            };
-        };
-        responses: {
-            /** @description The reservation is active. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    cancelReservation: {
+    releaseAutoReserve: {
         parameters: {
             query?: {
-                /** @description Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled. */
+                /** @description Release only if this user is the holder. Without it, any holder's Auto-Reserve is released. */
                 user?: components["schemas"]["ID"];
                 /** @description Target contention group ID (required when multiple groups are configured). */
                 group?: components["schemas"]["ID"];
@@ -1717,7 +1608,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description No reservation is held by the given user, or by anyone when `user` is absent. */
+            /** @description The group is not held by the given user, or by anyone when `user` is absent. */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -1726,72 +1617,6 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
-        };
-    };
-    updateReservation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReservationUpdate"];
-            };
-        };
-        responses: {
-            /** @description The reservation is updated. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-        };
-    };
-    setSelfReservationPolicy: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SelfReservationPolicyRequest"];
-            };
-        };
-        responses: {
-            /** @description The setting is stored. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-        };
-    };
-    resetSelfReservationPolicy: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The runtime override is cleared. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
         };
     };
     deleteUser: {
@@ -1894,7 +1719,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
-    setUserAutoReserve: {
+    setUserAutoReserveCooldown: {
         parameters: {
             query?: never;
             header?: never;
@@ -1905,11 +1730,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AutoReserveRequest"];
+                "application/json": components["schemas"]["AutoReserveCooldownRequest"];
             };
         };
         responses: {
-            /** @description The setting is stored. */
+            /** @description The cooldown is stored. */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -1918,7 +1743,27 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+        };
+    };
+    resetUserAutoReserveCooldown: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user follows the configured cooldown. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
         };
     };
     resetUserBudgets: {
@@ -1933,53 +1778,6 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description The user's budgets are reset. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: components["responses"]["NotFound"];
-        };
-    };
-    setUserSelfReserve: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user: components["parameters"]["UserID"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UserSelfReserveRequest"];
-            };
-        };
-        responses: {
-            /** @description The setting is stored. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    resetUserSelfReserve: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user: components["parameters"]["UserID"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The runtime override is cleared. */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -2026,6 +1824,32 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description The API key client is revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setClientAutoReserve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientAutoReserveRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting is stored. */
             204: {
                 headers: {
                     [name: string]: unknown;

@@ -35,7 +35,9 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	col := metrics.New(eng, reg)
 
-	require.NoError(t, eng.SetReservation("alice", 2*time.Hour))
+	dec, lease := eng.Admit("alice", "alice_cli", "m1", func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
 	col.Record(activity.Record{
 		UserID:          "alice",
 		UserName:        "Alice",

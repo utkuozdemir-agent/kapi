@@ -587,11 +587,6 @@ table.data tbody tr.row-focused td {
   background: linear-gradient(90deg, var(--info-bg), var(--card) 38%);
 }
 
-.status-strip.state-manual {
-  border-left-color: var(--purple);
-  background: linear-gradient(90deg, var(--purple-bg), var(--card) 38%);
-}
-
 .status-strip.state-maint {
   border-left-color: var(--fail);
   background: linear-gradient(90deg, var(--fail-bg), var(--card) 38%);
@@ -1165,6 +1160,22 @@ table.users-table tbody td {
   margin-top: 1px;
 }
 
+.cell-link {
+  display: block;
+  margin-top: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--info);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.cell-link:hover {
+  text-decoration: underline;
+}
+
 .row-actions {
   display: inline-flex;
   align-items: center;
@@ -1225,6 +1236,34 @@ table.users-table tbody td {
 
 .switch-btn[aria-checked="true"] .switch-thumb {
   transform: translateX(14px);
+}
+
+.switch-state {
+  min-width: 2.2em;
+  text-align: left;
+}
+
+.auto-reserve-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.client-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.client-switches .switch-btn {
+  max-width: 100%;
+}
+
+.auto-reserve-cell .select {
+  flex: none;
+  width: 116px;
 }
 
 /* Holds & alerts strip */
@@ -2680,7 +2719,7 @@ table.data tbody tr.upstream-detail-row:hover td {
 }
 
 .capacity-popover {
-  width: min(304px, calc(100vw - 48px));
+  width: min(314px, calc(100vw - 50px));
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2692,9 +2731,21 @@ table.data tbody tr.upstream-detail-row:hover td {
   gap: 2px;
 }
 
-.capacity-provenance {
+.capacity-now {
   font-size: 11.5px;
   color: var(--muted);
+}
+
+.capacity-label-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.capacity-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .capacity-segmented {
@@ -2719,9 +2770,9 @@ table.data tbody tr.upstream-detail-row:hover td {
 }
 
 .capacity-seg-btn.selected {
-  background: var(--card);
-  color: var(--text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  background: var(--info-bg);
+  color: var(--info);
+  font-weight: 600;
 }
 
 .capacity-stepper {
@@ -2743,19 +2794,9 @@ table.data tbody tr.upstream-detail-row:hover td {
   gap: 8px;
 }
 
-.capacity-switch {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--info);
-  cursor: pointer;
-}
-
-.capacity-switch:disabled {
-  cursor: not-allowed;
-}
-
 .capacity-hint {
   font-size: 11.5px;
+  line-height: 1.4;
   color: var(--muted);
   margin-top: 2px;
 }

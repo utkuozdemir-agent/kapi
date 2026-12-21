@@ -26,3 +26,7 @@ Optional rolling active-time **Budgets** ([ADR 0011](0011-rolling-active-time-bu
 ## Addendum (2026-12-21, ADR 0013)
 
 Manual Reservations, Auto-Reserve holds, and `max_concurrent_requests` are now scoped to each upstream's contention Group (defaulting to `"default"`). Maintenance remains global, a manual Reservation's Pause exemption applies only to the reserved group, and a member may hold at most one active self-reservation across all groups.
+
+## Addendum (2026-12-21, ADR 0014)
+
+[ADR 0014](0014-auto-reserve-is-the-only-exclusive-hold.md) removes manual Reservations and bounded self-reservations. **Pause**, per-user model overrides, and **Budgets** stay as described here, without any Reservation holder exemption. The current admission order is listed in ADR 0014.

@@ -319,13 +319,12 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 		t.Fatalf("admin 507 retry status = %d, want 200", code)
 	}
 
-	doAdminAPI(t, http.MethodPut, stack.adminTS.URL+"/api/v1/reservation", `{"user":"admin","duration":"2h"}`)
-	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/reservation?user=bob", "")
+	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/auto-reserve?user=bob", "")
 	snap := stack.engine.Snapshot()
-	if snap.ReservationState != policy.ReservationManual || snap.ReservationHolderID != "admin" {
-		t.Fatalf("non-holder Reserve Off cleared admin reservation: %+v", snap)
+	if snap.AutoReserveHold == nil || snap.AutoReserveHold.UserID != "admin" {
+		t.Fatalf("release for a non-holder cleared the admin Auto-Reserve: %+v", snap)
 	}
-	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/reservation", "")
+	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/auto-reserve", "")
 
 	cancelDone := make(chan struct {
 		code    int
@@ -504,6 +503,8 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 		t.Fatalf("SetModelMemberEnabled: %v", err)
 	}
 
+	proxyTS := httptest.NewServer(proxySrv.Handler())
+	t.Cleanup(proxyTS.Close)
 	trustedTS := httptest.NewServer(proxySrv.TrustedHeaderHandler())
 	t.Cleanup(trustedTS.Close)
 	adminTS := httptest.NewServer(adminSrv.Handler())
@@ -530,11 +531,13 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 		t.Fatalf("carol trusted status = %d, want 200", resp.StatusCode)
 	}
 
-	// Admin reserves via the Control API with a reason, extends +30m, and Carol checks /v1/kapi/status.
-	doAdminAPI(t, http.MethodPut, adminTS.URL+"/api/v1/reservation",
-		`{"user":"admin","duration":"2h","reason":"coding sprint"}`)
-	doAdminAPI(t, http.MethodPatch, adminTS.URL+"/api/v1/reservation", `{"extend_by":"30m"}`)
-	doAdminAPI(t, http.MethodPut, adminTS.URL+"/api/v1/users/admin/auto-reserve", `{"enabled":true,"cooldown":"30m"}`)
+	// An admin request takes an Auto-Reserve hold, and Carol checks /v1/kapi/status.
+	doAdminAPI(t, http.MethodPut, adminTS.URL+"/api/v1/users/admin/auto-reserve-cooldown", `{"cooldown":"30m"}`)
+	holdResp := doProxyPost(t, proxyTS.URL+"/v1/chat/completions", "k-admin", `{"model":"m-alpha"}`)
+	_ = holdResp.Body.Close()
+	if holdResp.StatusCode != http.StatusOK {
+		t.Fatalf("admin post status = %d, want 200", holdResp.StatusCode)
+	}
 
 	statusReq, err := http.NewRequestWithContext(
 		context.Background(),
@@ -555,8 +558,7 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	if statusResp.StatusCode != http.StatusOK {
 		t.Fatalf("carol /v1/kapi/status = %d, want 200", statusResp.StatusCode)
 	}
-	if !strings.Contains(string(statusBody), `"status":"reserved"`) ||
-		!strings.Contains(string(statusBody), `"reason":"coding sprint"`) ||
+	if !strings.Contains(string(statusBody), `"status":"auto_reserved"`) ||
 		!strings.Contains(string(statusBody), `"m-alpha"`) {
 		t.Fatalf("unexpected /v1/kapi/status body: %s", string(statusBody))
 	}
@@ -578,7 +580,7 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	}
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("carol during reservation status = %d, want 503", resp2.StatusCode)
+		t.Fatalf("carol during Auto-Reserve status = %d, want 503", resp2.StatusCode)
 	}
 
 	metricsText := doGetText(t, adminTS.URL+"/metrics")

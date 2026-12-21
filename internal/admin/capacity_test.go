@@ -25,7 +25,6 @@ func newCapacityTestServer(t *testing.T) (*httptest.Server, *admin.Server, *poli
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
 	cfg.Upstream.MaxConcurrentRequests = 1
-	cfg.Upstream.MaxQueuedRequests = 2
 	cfg.Upstream.QueueTimeout = 10 * time.Second
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
 	cfg.Users = map[string]config.UserConfig{
@@ -103,24 +102,24 @@ func TestGroupCapacityAPIAndStatusQueue(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, doJSON(
 		http.MethodPut,
 		"/api/v1/groups/default/capacity",
-		`{"max_concurrent_requests":2,"max_queued_requests":5,"queue_timeout":"45s"}`,
+		`{"max_concurrent_requests":2,"queue_timeout":"45s"}`,
 	))
 	require.Equal(t, http.StatusBadRequest, doJSON(
 		http.MethodPut,
 		"/api/v1/groups/default/capacity",
-		`{"max_concurrent_requests":0,"max_queued_requests":2}`,
+		`{"max_concurrent_requests":0,"queue_timeout":"30s"}`,
 	))
 	require.Equal(t, http.StatusNotFound, doJSON(
 		http.MethodPut,
 		"/api/v1/groups/missing/capacity",
-		`{"max_concurrent_requests":2,"max_queued_requests":0}`,
+		`{"max_concurrent_requests":2}`,
 	))
 
 	// Park one waiter and confirm admin status exposes queue rows.
 	require.Equal(t, http.StatusNoContent, doJSON(
 		http.MethodPut,
 		"/api/v1/groups/default/capacity",
-		`{"max_concurrent_requests":1,"max_queued_requests":2,"queue_timeout":"30s"}`,
+		`{"max_concurrent_requests":1,"queue_timeout":"30s"}`,
 	))
 	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, policy.AdmitOptions{})
 	require.NotNil(t, l1)
@@ -178,19 +177,16 @@ func TestGroupCapacityAPIAndStatusQueue(t *testing.T) {
 func TestPortalMultiGroupQueuedRequestsNoAdminQueue(t *testing.T) {
 	cfg := config.Default()
 	maxConc := 1
-	maxQueued := 2
 	qTimeout := 10 * time.Second
 	cfg.Groups = map[string]config.GroupConfig{
 		"alpha": {
 			Name:                  "Alpha",
 			MaxConcurrentRequests: &maxConc,
-			MaxQueuedRequests:     &maxQueued,
 			QueueTimeout:          &qTimeout,
 		},
 		"beta": {
 			Name:                  "Beta",
 			MaxConcurrentRequests: &maxConc,
-			MaxQueuedRequests:     &maxQueued,
 			QueueTimeout:          &qTimeout,
 		},
 	}
@@ -280,9 +276,9 @@ func TestPortalMultiGroupQueuedRequestsNoAdminQueue(t *testing.T) {
 }
 
 func FuzzGroupCapacityAPI(f *testing.F) {
-	f.Add([]byte(`{"max_concurrent_requests":2,"max_queued_requests":4,"queue_timeout":"30s"}`))
-	f.Add([]byte(`{"max_concurrent_requests":0,"max_queued_requests":0}`))
-	f.Add([]byte(`{"max_concurrent_requests":-1,"max_queued_requests":1}`))
+	f.Add([]byte(`{"max_concurrent_requests":2,"queue_timeout":"30s"}`))
+	f.Add([]byte(`{"max_concurrent_requests":0}`))
+	f.Add([]byte(`{"max_concurrent_requests":-1}`))
 	f.Add([]byte(`{`))
 
 	f.Fuzz(func(t *testing.T, payload []byte) {

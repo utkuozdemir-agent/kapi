@@ -31,7 +31,7 @@
       "id": 1,
       "type": "stat",
       "title": "Access Status",
-      "description": "Whether the server is open to all allowed users, auto-reserved by an active client, or manually reserved.",
+      "description": "Whether the server is open to all allowed users or auto-reserved by an active client.",
       "gridPos": {
         "x": 0,
         "y": 1,
@@ -50,10 +50,6 @@
                 },
                 "1": {
                   "text": "Auto-Reserved",
-                  "color": "blue"
-                },
-                "2": {
-                  "text": "Reserved",
                   "color": "blue"
                 }
               }

@@ -17,7 +17,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
-	"github.com/utkuozdemir/kapi/api"
 	portalapi "github.com/utkuozdemir/kapi/api/portal"
 	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/admin"
@@ -56,7 +55,7 @@ type portalFixture struct {
 	bobEvID   uint64
 }
 
-func newPortalFixture(t *testing.T, maxSelfRes time.Duration) *portalFixture {
+func newPortalFixture(t *testing.T) *portalFixture {
 	t.Helper()
 
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
@@ -67,16 +66,16 @@ func newPortalFixture(t *testing.T, maxSelfRes time.Duration) *portalFixture {
 	cfg.Upstream.APIKey = portalUpstreamKeyCanary
 	cfg.TrustedHeader = portalTrustedHeaderName
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessDeny
-	cfg.Policy.MemberReservationMaxDuration = maxSelfRes
 	cfg.UI.DashboardURL = "https://grafana.internal.example/d/kapi"
 	cfg.UI.ProxyURL = "https://kapi.example/v1"
 	cfg.Users = map[string]config.UserConfig{
-		"alice": {Name: "Alice", Role: config.RoleAdmin, SelfReserve: true},
-		"bob":   {Name: "Bob", Role: config.RoleMember, SelfReserve: true},
-		"carol": {Name: "Carol", Role: config.RoleMember, SelfReserve: true},
+		"alice": {Name: "Alice", Role: config.RoleAdmin},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+		"carol": {Name: "Carol", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
 		portalAliceClientCanary: {User: "alice", Key: "sk-alice", Identity: portalAliceIdentity},
+		"alice_auto":            {User: "alice", Key: "sk-alice-auto", AutoReserve: true},
 		"bob_cli":               {User: "bob", Key: "sk-bob", Identity: portalBobIdentity},
 		"carol_cli":             {User: "carol", Key: "sk-carol", Identity: portalCarolIdentity},
 	}
@@ -136,7 +135,7 @@ func newPortalFixture(t *testing.T, maxSelfRes time.Duration) *portalFixture {
 		Kind:     activity.KindChat,
 		Status:   http.StatusServiceUnavailable,
 		Denied:   true,
-		Reason:   "reservation",
+		Reason:   "auto_reserve",
 	})
 	act.Flush()
 
@@ -217,7 +216,7 @@ func doReq(
 func TestPortalStructuralIsolation(t *testing.T) {
 	t.Parallel()
 
-	f := newPortalFixture(t, 2*time.Hour)
+	f := newPortalFixture(t)
 
 	// Admin routes and /metrics must return 404 on trusted listener even for an admin caller.
 	adminOnlyPaths := []string{
@@ -225,7 +224,7 @@ func TestPortalStructuralIsolation(t *testing.T) {
 		"/api/v1/config",
 		"/api/v1/users",
 		"/api/v1/models",
-		"/api/v1/reservation",
+		"/api/v1/auto-reserve",
 		"/api/v1/maintenance",
 		"/api/v1/requests",
 		"/api/v1/activity",
@@ -241,7 +240,7 @@ func TestPortalStructuralIsolation(t *testing.T) {
 	}
 
 	// Portal API routes must return 404 on the admin listener.
-	for _, p := range []string{"/api/v1/me/status", "/api/v1/me/activity", "/api/v1/me/usage", "/api/v1/me/reservation"} {
+	for _, p := range []string{"/api/v1/me/status", "/api/v1/me/activity", "/api/v1/me/usage", "/api/v1/me/keys"} {
 		rec := doReq(f.adminH, http.MethodGet, p, portalBobIdentity, "", nil)
 		require.Equal(t, http.StatusNotFound, rec.Code, "path %s must not be exposed on admin listener", p)
 	}
@@ -298,7 +297,7 @@ func TestPortalStructuralIsolation(t *testing.T) {
 func TestPortalAuthAndCSRF(t *testing.T) {
 	t.Parallel()
 
-	f := newPortalFixture(t, 2*time.Hour)
+	f := newPortalFixture(t)
 
 	// Missing identity header.
 	rec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", "", "", nil)
@@ -322,18 +321,19 @@ func TestPortalAuthAndCSRF(t *testing.T) {
 
 	// Cross-origin state-changing portal requests rejected with 403 JSON.
 	csrfHeaders := map[string]string{"Sec-Fetch-Site": "cross-site"}
-	putRec := doReq(
+	postRec := doReq(
 		f.trustedH,
-		http.MethodPut,
-		"/api/v1/me/reservation",
+		http.MethodPost,
+		"/api/v1/me/keys",
 		portalBobIdentity,
-		`{"duration":"30m"}`,
+		`{"name":"laptop"}`,
 		csrfHeaders,
 	)
-	require.Equal(t, http.StatusForbidden, putRec.Code)
-	require.Equal(t, "application/json", putRec.Header().Get("Content-Type"))
+	require.Equal(t, http.StatusForbidden, postRec.Code)
+	require.Equal(t, "application/json", postRec.Header().Get("Content-Type"))
+	require.Contains(t, postRec.Body.String(), "cross-origin")
 
-	delRec := doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "", csrfHeaders)
+	delRec := doReq(f.trustedH, http.MethodDelete, "/api/v1/me/requests/1", portalBobIdentity, "", csrfHeaders)
 	require.Equal(t, http.StatusForbidden, delRec.Code)
 
 	// Auth rejection metrics incremented.
@@ -353,7 +353,7 @@ func TestPortalAuthAndCSRF(t *testing.T) {
 func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	t.Parallel()
 
-	f := newPortalFixture(t, 2*time.Hour)
+	f := newPortalFixture(t)
 	// Attach runtime telemetry including an admin-only loaded model and aggregate memory.
 	// Neither aggregate memory nor the hidden model should leak in Bob's /me/status response.
 	portalUsed := int64(81 << 30)
@@ -416,10 +416,6 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	require.NotContains(t, body, "memory_bytes")
 	require.NotNil(t, st.Upstream.ModelCount)
 	require.Equal(t, 1, *st.Upstream.ModelCount)
-	require.NotNil(t, st.SelfReservation.MaxDurationSeconds)
-	require.Equal(t, 7200, *st.SelfReservation.MaxDurationSeconds)
-	require.NotNil(t, st.SelfReservation.MaxDuration)
-	require.Equal(t, "2h", *st.SelfReservation.MaxDuration)
 
 	// Admin caller sees both models enabled, with admin_only set only on the model turned off for members.
 	adminStRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalAliceIdentity, "", nil)
@@ -504,133 +500,12 @@ func TestPortalIsolationAndZeroLeaks(t *testing.T) {
 	require.Equal(t, "bob", shared.Leaderboard[0].User)
 }
 
-func TestPortalSelfReservationHTTP(t *testing.T) {
+func TestAdminSharedUsagePreviewHidesAdminOnlyModels(t *testing.T) {
 	t.Parallel()
 
-	// Disabled when cap is 0.
-	disabled := newPortalFixture(t, 0)
-	rec := doReq(
-		disabled.trustedH,
-		http.MethodPut,
-		"/api/v1/me/reservation",
-		portalBobIdentity,
-		`{"duration":"30m"}`,
-		nil,
-	)
-	require.Equal(t, http.StatusForbidden, rec.Code)
+	f := newPortalFixture(t)
 
-	f := newPortalFixture(t, 2*time.Hour)
-
-	// Over cap -> 400.
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"3h"}`, nil)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-
-	// Maintenance -> 409.
-	require.NoError(t, f.eng.SetMaintenance(true, "maint"))
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"30m"}`, nil)
-	require.Equal(t, http.StatusConflict, rec.Code)
-	require.NoError(t, f.eng.SetMaintenance(false, ""))
-
-	// Paused caller -> 403.
-	require.NoError(t, f.eng.SetUserPause("bob", time.Hour, "1h"))
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"30m"}`, nil)
-	require.Equal(t, http.StatusForbidden, rec.Code)
-	require.NoError(t, f.eng.SetUserPause("bob", 0, "off"))
-
-	// Valid self-reservation -> 204.
-	rec = doReq(
-		f.trustedH,
-		http.MethodPut,
-		"/api/v1/me/reservation",
-		portalBobIdentity,
-		`{"duration":"1h","reason":"eval"}`,
-		nil,
-	)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
-	snap := f.eng.Snapshot()
-	require.Equal(t, policy.ReservationManual, snap.ReservationState)
-	require.Equal(t, "bob", snap.ReservationHolderID)
-	require.True(t, snap.ReservationSelfReserved)
-
-	// Carol cannot reserve or cancel while Bob holds it.
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"30m"}`, nil)
-	require.Equal(t, http.StatusConflict, rec.Code)
-	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalCarolIdentity, "", nil)
-	require.Equal(t, http.StatusNotFound, rec.Code)
-
-	// Bob can cancel his own self-reservation -> 204.
-	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "", nil)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-
-	// Bob cannot cancel an admin-placed manual reservation assigned to him.
-	require.NoError(t, f.eng.SetReservation("bob", time.Hour))
-	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "", nil)
-	require.Equal(t, http.StatusNotFound, rec.Code)
-	require.NoError(t, f.eng.CancelReservation())
-
-	// Admin pause cancels an active self-reservation.
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"1h"}`, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-	require.NoError(t, f.eng.SetUserPause("bob", time.Hour, "1h"))
-	require.Equal(t, policy.ReservationOpen, f.eng.Snapshot().ReservationState)
-	require.NoError(t, f.eng.SetUserPause("bob", 0, "off"))
-
-	// Per-user self-reserve toggle denies Bob even while global cap is enabled.
-	rec = doReq(f.adminH, http.MethodPut, "/api/v1/users/nobody/self-reserve", "", `{"enabled":false}`, nil)
-	require.Equal(t, http.StatusNotFound, rec.Code)
-	rec = doReq(f.adminH, http.MethodPut, "/api/v1/users/bob/self-reserve", "", `{"enabled":false}`, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"30m"}`, nil)
-	require.Equal(t, http.StatusForbidden, rec.Code)
-	rec = doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
-	require.Equal(t, http.StatusOK, rec.Code)
-	var bobStatus portalapi.MemberStatus
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bobStatus))
-	require.False(t, bobStatus.SelfReservation.Enabled)
-	require.False(t, bobStatus.SelfReservation.CanReserve)
-
-	// Admin global policy endpoint rejects sub-second caps and disables all users when set to 0s/off.
-	rec = doReq(f.adminH, http.MethodPut, "/api/v1/policy/self-reservation", "", `{"max_duration":"500ms"}`, nil)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	rec = doReq(f.adminH, http.MethodPut, "/api/v1/policy/self-reservation", "", `{"max_duration":"0s"}`, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"30m"}`, nil)
-	require.Equal(t, http.StatusForbidden, rec.Code)
-
-	// Re-enabling globally with a custom cap allows Carol again and exposes fields in admin status.
-	rec = doReq(f.adminH, http.MethodPut, "/api/v1/policy/self-reservation", "", `{"max_duration":"45m"}`, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"1h"}`, nil)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	rec = doReq(f.trustedH, http.MethodPut, "/api/v1/me/reservation", portalCarolIdentity, `{"duration":"30m"}`, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-
-	rec = doReq(f.adminH, http.MethodGet, "/api/v1/status", "", "", nil)
-	require.Equal(t, http.StatusOK, rec.Code)
-	var adminSt api.Status
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &adminSt))
-	require.NotNil(t, adminSt.MemberReservationMaxDuration)
-	require.Equal(t, "45m", *adminSt.MemberReservationMaxDuration)
-	require.NotNil(t, adminSt.Reservation)
-	require.NotNil(t, adminSt.Reservation.SelfReserved)
-	require.True(t, *adminSt.Reservation.SelfReserved)
-	for _, u := range adminSt.Users {
-		if u.Id == "bob" {
-			require.False(t, u.SelfReserve)
-		}
-		if u.Id == "carol" {
-			require.True(t, u.SelfReserve)
-		}
-	}
-
-	rec = doReq(f.adminH, http.MethodPut, "/api/v1/policy/self-reservation", "", `{"max_duration":"off"}`, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-	rec = doReq(f.trustedH, http.MethodDelete, "/api/v1/me/reservation", portalCarolIdentity, "", nil)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-
-	// Admin shared usage preview for Bob filters out admin-only models.
-	rec = doReq(f.adminH, http.MethodGet, "/api/v1/shared/usage?range=24h&user=bob", "", "", nil)
+	rec := doReq(f.adminH, http.MethodGet, "/api/v1/shared/usage?range=24h&user=bob", "", "", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.NotContains(t, rec.Body.String(), portalAdminOnlyModelID)
 }
@@ -638,7 +513,7 @@ func TestPortalSelfReservationHTTP(t *testing.T) {
 func TestPortalCancelMyRequestAndLiveStreamProgress(t *testing.T) {
 	t.Parallel()
 
-	f := newPortalFixture(t, 2*time.Hour)
+	f := newPortalFixture(t)
 
 	aliceCanceled := false
 	bobCanceled := false
@@ -706,7 +581,7 @@ func TestPortalCancelMyRequestAndLiveStreamProgress(t *testing.T) {
 func TestPortalUsageFiltersAndSharedSelfEnrichment(t *testing.T) {
 	t.Parallel()
 
-	f := newPortalFixture(t, 2*time.Hour)
+	f := newPortalFixture(t)
 
 	f.act.Record(activity.Record{
 		At:              f.now.Add(-2 * time.Hour),
@@ -794,8 +669,8 @@ func FuzzPortalEndpoints(f *testing.F) {
 	f.Add(http.MethodGet, "/api/v1/me/activity/1", portalBobIdentity, "")
 	f.Add(http.MethodGet, "/api/v1/me/usage?range=7d&group_by=model", portalBobIdentity, "")
 	f.Add(http.MethodGet, "/api/v1/shared/usage?range=24h", portalBobIdentity, "")
-	f.Add(http.MethodPut, "/api/v1/me/reservation", portalBobIdentity, `{"duration":"30m"}`)
-	f.Add(http.MethodDelete, "/api/v1/me/reservation", portalBobIdentity, "")
+	f.Add(http.MethodPost, "/api/v1/me/keys", portalBobIdentity, `{"name":"laptop"}`)
+	f.Add(http.MethodDelete, "/api/v1/me/requests/1", portalBobIdentity, "")
 	f.Add(http.MethodGet, "/api/v1/config", portalAliceIdentity, "")
 	f.Add(http.MethodGet, "/metrics", portalAliceIdentity, "")
 
@@ -804,10 +679,9 @@ func FuzzPortalEndpoints(f *testing.F) {
 	cfg.Upstream.URL = portalInternalURLCanary
 	cfg.Upstream.APIKey = portalUpstreamKeyCanary
 	cfg.TrustedHeader = portalTrustedHeaderName
-	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
 	cfg.Users = map[string]config.UserConfig{
 		"alice": {Name: "Alice", Role: config.RoleAdmin},
-		"bob":   {Name: "Bob", Role: config.RoleMember, SelfReserve: true},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
 		portalAliceClientCanary: {User: "alice", Key: "sk-a", Identity: portalAliceIdentity},
@@ -904,7 +778,7 @@ func FuzzPortalEndpoints(f *testing.F) {
 func TestPortalModelMetadataAndPrivacy(t *testing.T) {
 	t.Parallel()
 
-	f := newPortalFixture(t, 2*time.Hour)
+	f := newPortalFixture(t)
 
 	// Disabled model must not leak live residency via runtime-derived context_window.
 	f.eng.RecordUpstreamRuntime("default", policy.UpstreamRuntime{
@@ -984,11 +858,13 @@ func TestPortalModelMetadataAndPrivacy(t *testing.T) {
 	}
 }
 
-func TestPortalRedactsReservationHolderFromMembers(t *testing.T) {
+func TestPortalRedactsAutoReserveHolderFromMembers(t *testing.T) {
 	t.Parallel()
 
-	f := newPortalFixture(t, 2*time.Hour)
-	require.NoError(t, f.eng.SetReservation("alice", time.Hour))
+	f := newPortalFixture(t)
+	dec, lease := f.eng.Admit("alice", "alice_auto", portalMemberModelID, func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
 
 	// Simulate a pre-existing SQLite denial row containing Alice's name.
 	f.act.Record(activity.Record{
@@ -1003,8 +879,8 @@ func TestPortalRedactsReservationHolderFromMembers(t *testing.T) {
 		Kind:         activity.KindChat,
 		Status:       http.StatusServiceUnavailable,
 		Denied:       true,
-		Reason:       "reservation",
-		ReasonDetail: "Server is reserved for Alice indefinitely",
+		Reason:       "auto_reserve",
+		ReasonDetail: "Server is auto-reserved for Alice",
 	})
 	f.act.Flush()
 
@@ -1015,10 +891,8 @@ func TestPortalRedactsReservationHolderFromMembers(t *testing.T) {
 
 	var bobSt portalapi.MemberStatus
 	require.NoError(t, json.Unmarshal(statusRec.Body.Bytes(), &bobSt))
-	require.NotNil(t, bobSt.Reservation)
-	require.Nil(t, bobSt.Reservation.UserName)
-	require.NotNil(t, bobSt.SelfReservation.BlockedReason)
-	require.NotContains(t, *bobSt.SelfReservation.BlockedReason, "Alice")
+	require.NotNil(t, bobSt.AutoReserveHold)
+	require.Nil(t, bobSt.AutoReserveHold.UserName)
 
 	actRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/activity", portalBobIdentity, "", nil)
 	require.Equal(t, http.StatusOK, actRec.Code)
@@ -1029,27 +903,15 @@ func TestPortalRedactsReservationHolderFromMembers(t *testing.T) {
 	require.Equal(t, http.StatusOK, adminRec.Code)
 	var aliceSt portalapi.MemberStatus
 	require.NoError(t, json.Unmarshal(adminRec.Body.Bytes(), &aliceSt))
-	require.NotNil(t, aliceSt.Reservation)
-	require.NotNil(t, aliceSt.Reservation.UserName)
-	require.Equal(t, "Alice", *aliceSt.Reservation.UserName)
-
-	// Another member's self-reservation personal reason is hidden from Bob, visible to admin Alice.
-	require.NoError(t, f.eng.CancelReservation())
-	require.NoError(t, f.eng.SetSelfReservation("carol", 30*time.Minute, "private_carol_note"))
-	bobSelfResRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
-	require.Equal(t, http.StatusOK, bobSelfResRec.Code)
-	require.NotContains(t, bobSelfResRec.Body.String(), "Carol")
-	require.NotContains(t, bobSelfResRec.Body.String(), "private_carol_note")
-	adminSelfResRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalAliceIdentity, "", nil)
-	require.Equal(t, http.StatusOK, adminSelfResRec.Code)
-	require.Contains(t, adminSelfResRec.Body.String(), "Carol")
-	require.Contains(t, adminSelfResRec.Body.String(), "private_carol_note")
+	require.NotNil(t, aliceSt.AutoReserveHold)
+	require.NotNil(t, aliceSt.AutoReserveHold.UserName)
+	require.Equal(t, "Alice", *aliceSt.AutoReserveHold.UserName)
 }
 
 func TestPortalSharedUsageAnonymizesPeers(t *testing.T) {
 	t.Parallel()
 
-	f := newPortalFixture(t, 2*time.Hour)
+	f := newPortalFixture(t)
 	now := f.now
 	f.act.Record(activity.Record{
 		At:              now.Add(-10 * time.Minute),

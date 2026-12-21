@@ -24,7 +24,6 @@ import (
 
 const (
 	apiPrefix         = "/api/v1"
-	maxReservationExt = 24 * time.Hour
 	maxAdminBodyBytes = 64 << 10 // 64 KiB
 )
 
@@ -166,8 +165,8 @@ func (s *Server) apiHandler() (http.Handler, error) {
 }
 
 // rejectUnknownQuery fails a request with a query parameter its operation does not declare. The validator
-// ignores those, and a typo such as DELETE /reservation?user_id=alice would otherwise drop the filter and
-// cancel whoever holds the reservation.
+// ignores those, and a typo such as DELETE /auto-reserve?user_id=alice would otherwise drop the filter and
+// release whoever holds the server.
 func rejectUnknownQuery(doc *openapi3.T) api.StrictMiddlewareFunc {
 	declared := declaredQueryParams(doc)
 
@@ -212,13 +211,10 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, policy.ErrUnknownUser),
 		errors.Is(err, policy.ErrGroupNotFound),
 		errors.Is(err, policy.ErrUnknownModel),
+		errors.Is(err, policy.ErrUnknownClient),
 		errors.Is(err, policy.ErrUnknownAPIKey):
 		writeAPIError(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, policy.ErrNoReservation),
-		errors.Is(err, policy.ErrIndefiniteReservation),
-		errors.Is(err, policy.ErrStaleReservation),
-		errors.Is(err, policy.ErrModelInUse),
-		errors.Is(err, policy.ErrNoAutoReserveClient),
+	case errors.Is(err, policy.ErrModelInUse),
 		errors.Is(err, policy.ErrStaticUser),
 		errors.Is(err, policy.ErrDisplayNameTaken):
 		writeAPIError(w, http.StatusConflict, "conflict", err.Error())
@@ -489,80 +485,14 @@ func (c controlAPI) DisableMaintenance(
 	return api.DisableMaintenance204Response{}, nil
 }
 
-func (c controlAPI) SetReservation(
-	_ context.Context, req api.SetReservationRequestObject,
-) (api.SetReservationResponseObject, error) {
-	dur, err := parseDuration("duration", req.Body.Duration)
-	if err != nil {
+func (c controlAPI) ReleaseAutoReserve(
+	_ context.Context, req api.ReleaseAutoReserveRequestObject,
+) (api.ReleaseAutoReserveResponseObject, error) {
+	if err := c.s.engine.ReleaseAutoReserve(deref(req.Params.Group), deref(req.Params.User)); err != nil {
 		return nil, err
 	}
 
-	if err = c.s.engine.SetReservationForGroup(
-		deref(req.Body.Group),
-		req.Body.User,
-		dur,
-		deref(req.Body.Reason),
-	); err != nil {
-		return nil, err
-	}
-
-	return api.SetReservation204Response{}, nil
-}
-
-func (c controlAPI) UpdateReservation(
-	_ context.Context, req api.UpdateReservationRequestObject,
-) (api.UpdateReservationResponseObject, error) {
-	body := req.Body
-	if (body.ExtendBy == nil) == (body.Reason == nil) {
-		return nil, badRequest("exactly one of extend_by or reason must be set")
-	}
-
-	var start time.Time
-	if body.StartAt != nil {
-		start = *body.StartAt
-	}
-
-	groupID := deref(body.Group)
-	if body.Reason != nil {
-		if err := c.s.engine.SetReservationReasonForGroupAt(groupID, *body.Reason, start); err != nil {
-			return nil, err
-		}
-
-		return api.UpdateReservation204Response{}, nil
-	}
-
-	delta, err := parseDuration("extend_by", body.ExtendBy)
-	if err != nil {
-		return nil, err
-	}
-
-	if delta > maxReservationExt {
-		return nil, badRequest("extend_by must be at most 24h")
-	}
-
-	if err = c.s.engine.ExtendReservationForGroupAt(groupID, delta, start); err != nil {
-		return nil, err
-	}
-
-	return api.UpdateReservation204Response{}, nil
-}
-
-func (c controlAPI) CancelReservation(
-	_ context.Context, req api.CancelReservationRequestObject,
-) (api.CancelReservationResponseObject, error) {
-	groupID := deref(req.Params.Group)
-	var err error
-	if req.Params.User != nil {
-		err = c.s.engine.CancelReservationForGroupUser(groupID, *req.Params.User)
-	} else {
-		err = c.s.engine.CancelReservationForGroup(groupID)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	return api.CancelReservation204Response{}, nil
+	return api.ReleaseAutoReserve204Response{}, nil
 }
 
 func (c controlAPI) PauseUser(_ context.Context, req api.PauseUserRequestObject) (api.PauseUserResponseObject, error) {
@@ -598,68 +528,39 @@ func (c controlAPI) ResumeUser(
 	return api.ResumeUser204Response{}, nil
 }
 
-func (c controlAPI) SetUserAutoReserve(
-	_ context.Context, req api.SetUserAutoReserveRequestObject,
-) (api.SetUserAutoReserveResponseObject, error) {
-	body := req.Body
-
-	var err error
-
-	switch {
-	case !body.Enabled && body.Cooldown != nil:
-		return nil, badRequest("cooldown can only be set when enabled is true")
-	case !body.Enabled:
-		err = c.s.engine.SetUserAutoReserve(req.User, false)
-	case body.Cooldown == nil:
-		err = c.s.engine.SetUserAutoReserve(req.User, true)
-	default:
-		var cooldown time.Duration
-		if cooldown, err = parseDuration("cooldown", body.Cooldown); err != nil {
-			return nil, err
-		}
-
-		err = c.s.engine.SetUserAutoReserveCooldown(req.User, cooldown)
-	}
-
+func (c controlAPI) SetUserAutoReserveCooldown(
+	_ context.Context, req api.SetUserAutoReserveCooldownRequestObject,
+) (api.SetUserAutoReserveCooldownResponseObject, error) {
+	cooldown, err := parseDuration("cooldown", &req.Body.Cooldown)
 	if err != nil {
 		return nil, err
 	}
 
-	return api.SetUserAutoReserve204Response{}, nil
-}
-
-func (c controlAPI) SetSelfReservationPolicy(
-	_ context.Context, req api.SetSelfReservationPolicyRequestObject,
-) (api.SetSelfReservationPolicyResponseObject, error) {
-	if req.Body == nil {
-		return nil, badRequest("request body is required")
-	}
-
-	raw := strings.TrimSpace(req.Body.MaxDuration)
-	var dur time.Duration
-	if !strings.EqualFold(raw, "off") && raw != "0" && raw != "0s" {
-		var err error
-		dur, err = time.ParseDuration(raw)
-		if err != nil || dur < time.Second {
-			return nil, badRequest("max_duration must be 0s (disabled) or at least 1s")
-		}
-	}
-
-	if err := c.s.engine.SetMemberReservationMaxDuration(dur); err != nil {
+	if err := c.s.engine.SetUserAutoReserveCooldown(req.User, cooldown); err != nil {
 		return nil, err
 	}
 
-	return api.SetSelfReservationPolicy204Response{}, nil
+	return api.SetUserAutoReserveCooldown204Response{}, nil
 }
 
-func (c controlAPI) ResetSelfReservationPolicy(
-	_ context.Context, _ api.ResetSelfReservationPolicyRequestObject,
-) (api.ResetSelfReservationPolicyResponseObject, error) {
-	if err := c.s.engine.ResetMemberReservationMaxDuration(); err != nil {
+func (c controlAPI) ResetUserAutoReserveCooldown(
+	_ context.Context, req api.ResetUserAutoReserveCooldownRequestObject,
+) (api.ResetUserAutoReserveCooldownResponseObject, error) {
+	if err := c.s.engine.SetUserAutoReserveCooldown(req.User, 0); err != nil {
 		return nil, err
 	}
 
-	return api.ResetSelfReservationPolicy204Response{}, nil
+	return api.ResetUserAutoReserveCooldown204Response{}, nil
+}
+
+func (c controlAPI) SetClientAutoReserve(
+	_ context.Context, req api.SetClientAutoReserveRequestObject,
+) (api.SetClientAutoReserveResponseObject, error) {
+	if err := c.s.engine.SetClientAutoReserve(req.Id, req.Body.Enabled); err != nil {
+		return nil, err
+	}
+
+	return api.SetClientAutoReserve204Response{}, nil
 }
 
 func (c controlAPI) ResetUserBudgets(
@@ -705,30 +606,6 @@ func (c controlAPI) RevokeClientKey(
 	}
 
 	return api.RevokeClientKey204Response{}, nil
-}
-
-func (c controlAPI) SetUserSelfReserve(
-	_ context.Context, req api.SetUserSelfReserveRequestObject,
-) (api.SetUserSelfReserveResponseObject, error) {
-	if req.Body == nil {
-		return nil, badRequest("request body is required")
-	}
-
-	if err := c.s.engine.SetUserSelfReserve(req.User, req.Body.Enabled); err != nil {
-		return nil, err
-	}
-
-	return api.SetUserSelfReserve204Response{}, nil
-}
-
-func (c controlAPI) ResetUserSelfReserve(
-	_ context.Context, req api.ResetUserSelfReserveRequestObject,
-) (api.ResetUserSelfReserveResponseObject, error) {
-	if err := c.s.engine.ResetUserSelfReserve(req.User); err != nil {
-		return nil, err
-	}
-
-	return api.ResetUserSelfReserve204Response{}, nil
 }
 
 func (c controlAPI) GetUserPortalPreview(
@@ -869,7 +746,6 @@ func (c controlAPI) SetGroupCapacity(
 	if err := c.s.engine.SetGroupCapacity(
 		req.Group,
 		req.Body.MaxConcurrentRequests,
-		req.Body.MaxQueuedRequests,
 		timeout,
 	); err != nil {
 		return nil, err
@@ -928,22 +804,11 @@ func (s *Server) buildStatus() api.Status {
 		ver = "dev"
 	}
 
-	selfResSecs := int(snap.MemberReservationMaxDuration / time.Second)
-	var selfResDur *string
-	if snap.MemberReservationMaxDuration > 0 {
-		if selfResSecs == 0 {
-			selfResSecs = 1
-		}
-		selfResDur = optional(formatDurationLabel(snap.MemberReservationMaxDuration))
-	}
-
 	topID := defaultUpstreamID(s.meta.UpstreamURL, snap.Upstreams)
 	st := api.Status{
-		Version:                             ver,
-		Now:                                 snap.Now,
-		AutoReserveCooldown:                 optional(formatCooldown(snap.AutoReserveCooldown)),
-		MemberReservationMaxDuration:        selfResDur,
-		MemberReservationMaxDurationSeconds: &selfResSecs,
+		Version:             ver,
+		Now:                 snap.Now,
+		AutoReserveCooldown: optional(formatCooldown(snap.AutoReserveCooldown)),
 		Maintenance: api.Maintenance{
 			Enabled: snap.Maintenance,
 			Reason:  optional(snap.MaintenanceReason),
@@ -964,7 +829,7 @@ func (s *Server) buildStatus() api.Status {
 			Counted:  snap.CountedActiveInFlight,
 			Max:      snap.MaxConcurrentRequests,
 		},
-		Reservation:     apiReservation(snap),
+		AutoReserveHold: apiAutoReserveHold(snap.AutoReserveHold, snap.AutoReserveCooldown),
 		Users:           make([]api.User, 0, len(snap.Users)),
 		Models:          make([]api.Model, 0, len(snap.DiscoveredModels)),
 		UserModelAccess: make([]api.UserModelAccessRule, 0, len(snap.UserModelAccess)),
@@ -1171,21 +1036,6 @@ func applyAdminModelMeta(
 	}
 }
 
-func apiReservation(snap policy.Snapshot) *api.Reservation {
-	return apiGroupReservation(policy.GroupSnapshot{
-		ReservationState:          snap.ReservationState,
-		ReservationHolderID:       snap.ReservationHolderID,
-		ReservationHolder:         snap.ReservationHolder,
-		ReservationReason:         snap.ReservationReason,
-		ReservationStartAt:        snap.ReservationStartAt,
-		ReservationSelfReserved:   snap.ReservationSelfReserved,
-		ReservationUntil:          snap.ReservationUntil,
-		AutoReserveActive:         snap.AutoReserveActive,
-		AutoReserveHolderCooldown: snap.AutoReserveHolderCooldown,
-		AutoReserveMaxUntil:       snap.AutoReserveMaxUntil,
-	}, snap.AutoReserveCooldown)
-}
-
 func apiUpstreamRuntime(m map[string]policy.UpstreamRuntime, upstreamID string) *api.UpstreamRuntime {
 	rt, ok := m[upstreamID]
 	if !ok {
@@ -1203,7 +1053,6 @@ func apiUpstreamRuntime(m map[string]policy.UpstreamRuntime, upstreamID string) 
 }
 
 func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.GroupStatus {
-	maxQueued := g.MaxQueuedRequests
 	gs := api.GroupStatus{
 		Id:          g.ID,
 		Name:        g.Name,
@@ -1213,9 +1062,8 @@ func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.G
 			Counted:  g.CountedActiveInFlight,
 			Max:      g.MaxConcurrentRequests,
 		},
-		MaxQueuedRequests: &maxQueued,
 	}
-	if g.MaxQueuedRequests > 0 && g.QueueTimeout > 0 {
+	if g.QueueTimeout > 0 {
 		gs.QueueTimeout = optional(formatCooldown(g.QueueTimeout))
 	}
 	if g.CapacityOverridden {
@@ -1227,48 +1075,34 @@ func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.G
 		gs.QueuedRequests = &q
 	}
 
-	gs.Reservation = apiGroupReservation(g, defaultCooldown)
+	gs.AutoReserveHold = apiAutoReserveHold(g.AutoReserveHold, defaultCooldown)
 
 	return gs
 }
 
-func apiGroupReservation(g policy.GroupSnapshot, defaultCooldown time.Duration) *api.Reservation {
-	if g.ReservationState == policy.ReservationOpen {
+func apiAutoReserveHold(h *policy.AutoReserveHold, defaultCooldown time.Duration) *api.AutoReserveHold {
+	if h == nil {
 		return nil
 	}
 
-	r := &api.Reservation{
-		Kind:     api.Manual,
-		User:     g.ReservationHolderID,
-		UserName: g.ReservationHolder,
-		Reason:   optional(g.ReservationReason),
-		StartAt:  optional(g.ReservationStartAt),
-	}
-	if g.ReservationSelfReserved {
-		v := true
-		r.SelfReserved = &v
-	}
-	if g.ReservationState == policy.ReservationAutoReserve {
-		r.Kind = api.Auto
-		r.InUse = &g.AutoReserveActive
-		cooldown := g.AutoReserveHolderCooldown
-		if cooldown <= 0 {
-			cooldown = defaultCooldown
-		}
-		if cooldown > 0 {
-			r.Cooldown = optional(formatCooldown(cooldown))
-		}
-		if !g.AutoReserveActive && g.ReservationUntil > 0 {
-			t := time.Unix(g.ReservationUntil, 0).UTC()
-			r.Until = &t
-		}
-		r.MaxUntil = g.AutoReserveMaxUntil
-	} else if g.ReservationUntil > 0 {
-		t := time.Unix(g.ReservationUntil, 0).UTC()
-		r.Until = &t
+	cooldown := h.Cooldown
+	if cooldown <= 0 {
+		cooldown = defaultCooldown
 	}
 
-	return r
+	out := &api.AutoReserveHold{
+		User:     h.UserID,
+		UserName: h.UserName,
+		InUse:    h.InUse,
+		Cooldown: optional(formatCooldown(cooldown)),
+		MaxUntil: h.MaxUntil,
+	}
+	if !h.InUse {
+		until := h.Until.UTC()
+		out.Until = &until
+	}
+
+	return out
 }
 
 func apiModelRuntime(m map[string]policy.ModelRuntime, modelID string) *api.ModelRuntime {
@@ -1298,8 +1132,6 @@ func apiUser(u policy.UserSnapshot) api.User {
 		Name:            u.Name,
 		Role:            api.UserRole(u.Role),
 		Access:          apiAccess(u.AccessState),
-		AutoReserve:     api.UserAutoReserve{Enabled: u.AutoReserveEnabled},
-		SelfReserve:     u.SelfReserveEnabled,
 		Clients:         make([]api.Client, 0, len(u.Clients)),
 		LastActive:      optional(u.LastActive),
 		SessionRequests: u.SessionRequests,
@@ -1319,8 +1151,8 @@ func apiUser(u policy.UserSnapshot) api.User {
 		out.AvailableAt = &at
 	}
 
-	if u.AutoReserveEnabled && u.AutoReserveCustomCooldown > 0 {
-		out.AutoReserve.Cooldown = optional(formatCooldown(u.AutoReserveCustomCooldown))
+	if u.AutoReserveCustomCooldown > 0 {
+		out.AutoReserveCooldown = optional(formatCooldown(u.AutoReserveCustomCooldown))
 	}
 
 	if u.PausePreset != "" {
@@ -1332,7 +1164,11 @@ func apiUser(u policy.UserSnapshot) api.User {
 	}
 
 	for _, cl := range u.Clients {
-		entry := api.Client{Id: cl.ID, AutoReserve: cl.AutoReserve}
+		entry := api.Client{
+			Id:                    cl.ID,
+			AutoReserve:           cl.AutoReserve,
+			AutoReserveOverridden: optional(cl.AutoReserveOverridden),
+		}
 		if cl.Key != nil {
 			entry.Key = &api.APIKeyMetadata{
 				Name:      cl.Key.Name,
@@ -1404,11 +1240,9 @@ func mapUserBudgets[T any](
 
 func apiAccess(state policy.AccessState) api.UserAccess {
 	switch state {
-	case policy.AccessHoldingReservation:
-		return api.UserAccessHoldingReservation
 	case policy.AccessHoldingAutoReserve:
 		return api.UserAccessHoldingAutoReserve
-	case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
+	case policy.AccessDeniedAutoReserve:
 		return api.UserAccessWaiting
 	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
 		return api.UserAccessPaused
@@ -1530,10 +1364,9 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 	users := make([]api.ConfigUser, 0, len(cfg.Users))
 	for id, u := range cfg.Users {
 		users = append(users, api.ConfigUser{
-			Id:          id,
-			Name:        u.Name,
-			Role:        api.ConfigUserRole(u.Role),
-			SelfReserve: u.SelfReserve,
+			Id:   id,
+			Name: u.Name,
+			Role: api.ConfigUserRole(u.Role),
 		})
 	}
 	slices.SortFunc(users, func(a, b api.ConfigUser) int {
@@ -1574,16 +1407,14 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 		gs := make([]api.ConfigGroup, 0, len(resolvedGroups))
 		for _, g := range resolvedGroups {
 			groupCaps[g.ID] = g.MaxConcurrentRequests
-			maxQueued := g.MaxQueuedRequests
 			cg := api.ConfigGroup{
 				Id:                    g.ID,
 				Name:                  g.Name,
 				AutoReserve:           g.AutoReserve,
 				MaxConcurrentRequests: g.MaxConcurrentRequests,
-				MaxQueuedRequests:     &maxQueued,
 				Upstreams:             slices.Clone(g.Upstreams),
 			}
-			if g.MaxQueuedRequests > 0 && g.QueueTimeout > 0 {
+			if g.QueueTimeout > 0 {
 				cg.QueueTimeout = optional(formatCooldown(g.QueueTimeout))
 			}
 			gs = append(gs, cg)
@@ -1697,7 +1528,6 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 			DrainRetryTimeout:                  cfg.Policy.DrainRetryTimeout.String(),
 			MemberAutoReserveMaxDuration:       cfg.Policy.MemberAutoReserveMaxDuration.String(),
 			MemberAutoReserveReacquireCooldown: cfg.Policy.MemberAutoReserveReacquireCooldown.String(),
-			MemberReservationMaxDuration:       cfg.Policy.MemberReservationMaxDuration.String(),
 			MaxUserApiKeys:                     &maxKeys,
 			ActivityBufferSize:                 cfg.Policy.ActivityBufferSize,
 			Budgets:                            budgets,

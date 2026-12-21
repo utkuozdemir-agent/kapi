@@ -67,7 +67,6 @@ const ENDPOINT_OPTIONS = [
 ]
 
 const REASON_OPTIONS = [
-  'reservation',
   'auto_reserve',
   'paused',
   'maintenance',

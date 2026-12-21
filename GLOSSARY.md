@@ -17,20 +17,16 @@ An OpenAI-compatible AI inference server sitting behind `kapi`. Each **Upstream*
 _Avoid_: backend, provider, host
 
 **Group**:
-A contention boundary grouping one or more **Upstreams** that share the same physical hardware. Manual **Reservations**, **Auto-Reserve** holds, `max_concurrent_requests`, optional fair queueing (`max_queued_requests`, `queue_timeout`), and runtime capacity overrides are scoped per **Group**.
+A contention boundary grouping one or more **Upstreams** that share the same physical hardware. **Auto-Reserve** holds, `max_concurrent_requests`, the optional queue (`queue_timeout`), and runtime capacity overrides are scoped per **Group**.
 _Avoid_: pool, cluster, partition
 
 **Model**:
 A named AI model advertised by the **Upstream** and individually toggleable for `member` **Users**.
 _Avoid_: deployment, engine
 
-**Reservation**:
-An exclusive claim on a contention **Group** held by one **User** for a bounded time window (`start_at` to `end_at`) or indefinitely, during which all other **Users** are denied inference on that **Group**.
-_Avoid_: me time, lock, hold
-
 **Auto-Reserve**:
-An automatic, ephemeral **Reservation** claimed on a contention **Group** (when `groups.<id>.auto_reserve` is enabled) on behalf of a **User** whenever one of their **Clients** with `auto_reserve: true` sends a foreground non-utility inference request, held for a cooldown after that **User**'s last triggering request ends.
-_Avoid_: auto me time, preemption lock
+An exclusive, ephemeral hold on a contention **Group**, during which all other **Users** are denied inference on that **Group** (except that an `admin` takes over a hold owned by a `member`). It is claimed (when `groups.<id>.auto_reserve` is enabled) on behalf of a **User** whenever one of their **Clients** that is switched on for it (`clients.<id>.auto_reserve`, or its runtime override) sends a foreground non-utility inference request, held for a cooldown after that **User**'s last triggering request ends.
+_Avoid_: reservation, me time, auto me time, lock, preemption lock
 
 **Pause**:
 A stop on one **User**'s inference, either until a set end time or indefinitely, after which the **User** is allowed again.
@@ -41,4 +37,4 @@ An optional rolling active-time allowance configured under `policy.budgets.<id>`
 _Avoid_: quota, credit, token cap
 
 **Member Portal**:
-The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, may cancel their own in-flight request (`DELETE /api/v1/me/requests/{id}`), may create or cancel a bounded self-reservation when `policy.member_reservation_max_duration` is greater than `0` and `users.<id>.self_reserve` is enabled, may create personal API keys for `--proxy-listen` when `policy.max_user_api_keys` is greater than `0` and the **User** is not paused, and may revoke existing ones at any time.
+The self-service UI and API served on `--trusted-proxy-listen` where an authenticated **User** sees only their own active requests, activity, usage, permitted **Models**, and redacted team totals, may cancel their own in-flight request (`DELETE /api/v1/me/requests/{id}`), may create personal API keys for `--proxy-listen` when `policy.max_user_api_keys` is greater than `0` and the **User** is not paused, and may revoke existing ones at any time.

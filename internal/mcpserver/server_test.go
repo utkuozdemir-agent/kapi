@@ -150,7 +150,7 @@ func TestMCPReadOnlyAndReadWrite(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, status)
 	rwTools := out["result"].(map[string]any)["tools"].([]any)
-	require.Len(t, rwTools, 28)
+	require.Len(t, rwTools, 25)
 
 	toolNames := make(map[string]bool, len(rwTools))
 	for _, item := range rwTools {

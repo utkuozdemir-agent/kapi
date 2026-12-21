@@ -630,8 +630,9 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli": {User: "alice", Key: "sk-alice"},
-		"bob_cli":   {User: "bob", Key: "sk-bob"},
+		"alice_cli":  {User: "alice", Key: "sk-alice"},
+		"alice_auto": {User: "alice", Key: "sk-alice-auto", AutoReserve: true},
+		"bob_cli":    {User: "bob", Key: "sk-bob"},
 	}
 
 	eng, err := policy.New(cfg, "", time.Now)
@@ -706,8 +707,10 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 	require.Equal(t, `"inference";q=1;qu="concurrent-requests"`, rec1.Header().Get("Ratelimit-Policy"))
 	require.Equal(t, `"inference";a=0`, rec1.Header().Get("Ratelimit"))
 
-	// Policy 503 (manual reservation) must still send X-Should-Retry: false and NO Retry-After.
-	require.NoError(t, eng.SetReservation("alice", time.Hour))
+	// Policy 503 (Auto-Reserve) must still send X-Should-Retry: false and NO Retry-After.
+	dec, lease := eng.Admit("alice", "alice_auto", "m1", func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
 	reqPol := httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodPost,
@@ -721,7 +724,7 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 	require.Equal(t, "false", recPol.Header().Get("X-Should-Retry"))
 	require.Empty(t, recPol.Header().Get("Retry-After"))
 	require.Contains(t, recPol.Body.String(), `"type":"access_denied"`)
-	require.NoError(t, eng.CancelReservation())
+	require.NoError(t, eng.ReleaseAutoReserve("", ""))
 
 	// Mid-stream SSE error event is recorded as 502 upstream_stream_error in activity.
 	sseErrorMode.Store(true)
@@ -1141,8 +1144,9 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli": {User: "alice", Key: "sk-alice"},
-		"bob_cli":   {User: "bob", Key: "sk-bob"},
+		"alice_cli":  {User: "alice", Key: "sk-alice"},
+		"alice_auto": {User: "alice", Key: "sk-alice-auto", AutoReserve: true},
+		"bob_cli":    {User: "bob", Key: "sk-bob"},
 	}
 
 	eng, err := policy.New(cfg, "", time.Now)
@@ -1184,10 +1188,11 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	require.Equal(t, http.StatusOK, imgRec.Code, imgRec.Body.String())
 	require.Equal(t, "Bearer sk-img-up", imgAuth.Load())
 
-	// Shared reservation for Bob blocks Alice's image generation? No, reservation is exclusive:
-	// reserve for Alice blocks Bob's image generation even if img-1 is enabled for members.
+	// An Auto-Reserve held by Alice blocks Bob's image generation even if img-1 is enabled for members.
 	require.NoError(t, eng.SetModelMemberEnabled("img-1", true))
-	require.NoError(t, eng.SetReservation("alice", time.Hour))
+	dec, lease := eng.Admit("alice", "alice_auto", "img-1", func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
 	bobImgReq := httptest.NewRequestWithContext(
 		t.Context(), http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"img-1","prompt":"moon"}`),
 	)
@@ -1195,7 +1200,7 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	bobImgRec := httptest.NewRecorder()
 	h.ServeHTTP(bobImgRec, bobImgReq)
 	require.Equal(t, http.StatusServiceUnavailable, bobImgRec.Code)
-	require.NoError(t, eng.CancelReservation())
+	require.NoError(t, eng.ReleaseAutoReserve("", ""))
 
 	// Partial outage: when image upstream is down, refresh updates health while /v1/models still
 	// returns 200 with chat-1, and img-1 routes are preserved so image requests never misroute to chat.
@@ -1721,7 +1726,6 @@ func TestFairQueueProxyTTFTExcludesWaitAndCancelNotBilled(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.URL = up.URL
 	cfg.Upstream.MaxConcurrentRequests = 1
-	cfg.Upstream.MaxQueuedRequests = 2
 	cfg.Upstream.QueueTimeout = 5 * time.Second
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
 	cfg.Users = map[string]config.UserConfig{

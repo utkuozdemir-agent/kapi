@@ -1,6 +1,6 @@
 # Configuration reference
 
-`kapi` reads its declarative configuration once at startup. Runtime switches made in the control UI or the Control API (reservations, pauses, model toggles, Auto-Reserve overrides) are not configuration: they live in the state file, see [State file](#state-file).
+`kapi` reads its declarative configuration once at startup. Runtime switches made in the control UI or the Control API (pauses, model toggles, Auto-Reserve overrides) are not configuration: they live in the state file, see [State file](#state-file).
 
 Ready-to-use configs for common setups are in [examples/](../examples/):
 
@@ -90,8 +90,7 @@ The OpenAI-compatible server `kapi` proxies to.
 | `default_model_kind` | empty | Fallback workload kind (`chat`, `embedding`, `image`, `audio`, `rerank`, `decision`) for models discovered from this upstream when neither `/v1/models` nor a backend adapter reports a kind. |
 | `group` | `default` | Contention group ID for the primary upstream. Non-default groups must be declared under `groups`. |
 | `max_concurrent_requests` | `0` | Default per-group cap on concurrent inference requests, `0` for no limit. Overridden by `groups.<id>.max_concurrent_requests`. `/v1/embeddings` is exempt. |
-| `max_queued_requests` | `0` | Default per-group bounded fair-queue depth when `max_concurrent_requests` is saturated (`0` disables queueing). Overridden by `groups.<id>.max_queued_requests`. Requires a positive `max_concurrent_requests`. |
-| `queue_timeout` | `30s` | Default maximum time a request waits in a group queue before returning `503 server_busy`. Overridden by `groups.<id>.queue_timeout`. |
+| `queue_timeout` | `0s` | Turns on the queue and sets how long a request may wait in it when `max_concurrent_requests` is reached, before returning `503 server_busy`. `0s` keeps the queue off, so such requests get the `503` right away. Requires a positive `max_concurrent_requests`. Overridden by `groups.<id>.queue_timeout`. |
 | `inject_stream_usage` | `true` | Adds `"stream_options": {"include_usage": true}` to streaming `/v1/chat/completions` and `/v1/completions` requests that do not set `stream_options`, so token usage can be counted. The rest of the request body is forwarded untouched. |
 | `strip_model_prefixes` | `[]` | Prefixes removed from the requested `model` before forwarding, for clients that insist on a provider prefix such as `openai/`. The first matching prefix is removed and metrics use the stripped name. |
 | `retry_on_status` | `[507]` | Upstream statuses (400 to 599) that mean memory pressure. When a request holding Auto-Reserve gets one while other users in the same group still have requests running, `kapi` waits for those to finish and retries once, within `policy.drain_retry_timeout`. |
@@ -105,14 +104,13 @@ Optional map of additional upstreams sharing global `max_body_bytes` and global 
 
 ## `groups`
 
-Optional map of contention groups that isolate manual **Reservations**, **Auto-Reserve** holds, and `max_concurrent_requests` per shared physical host. Every non-default `upstreams.<id>.group` must be declared here, and unused entries fail config validation.
+Optional map of contention groups that isolate **Auto-Reserve** holds and `max_concurrent_requests` per shared physical host. Every non-default `upstreams.<id>.group` must be declared here, and unused entries fail config validation.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | group ID | Display name shown in the UI and denial messages. |
 | `max_concurrent_requests` | `upstream.max_concurrent_requests` | Maximum concurrent counted inference requests in this group (`0` for unlimited). `/v1/embeddings` is exempt. |
-| `max_queued_requests` | `upstream.max_queued_requests` | Maximum queued requests waiting for a slot in this group (`0` disables queueing). Dispatches fewest-active-user-first with FIFO within each user, guarded by a `64 MiB` process-wide queued body limit. |
-| `queue_timeout` | `upstream.queue_timeout` | Maximum wait duration in this group's queue before returning `503 server_busy`. |
+| `queue_timeout` | `upstream.queue_timeout` | How long a request may wait in the queue of this group before returning `503 server_busy` (`0s` keeps the queue off). The next free slot goes to the user with the fewest running requests, and users take turns on a tie. Up to `32` requests can wait per group, and all queued request bodies together are limited to `64 MiB`. |
 | `auto_reserve` | `true` | Whether eligible clients may acquire or extend **Auto-Reserve** on this group. |
 
 ## `policy`
@@ -124,7 +122,6 @@ Optional map of contention groups that isolate manual **Reservations**, **Auto-R
 | `drain_retry_timeout` | `60s` | Longest wait for other users' requests to finish before the retry described under `upstream.retry_on_status`. |
 | `member_auto_reserve_max_duration` | `1h` | Longest a `member` can hold the server through Auto-Reserve in one stretch, `0` for no limit. Admins are exempt. |
 | `member_auto_reserve_reacquire_cooldown` | `15m` | After a `member`'s Auto-Reserve hits `member_auto_reserve_max_duration`, how long before that member can start a new one, `0` for no wait. |
-| `member_reservation_max_duration` | `0` | Longest immediate self-reservation a portal caller can create on `--trusted-proxy-listen`. `0` disables self-reservations. The control UI and Control API can override it at runtime. |
 | `max_user_api_keys` | `0` | Maximum number of self-service API keys each user may create from the member portal. `0` disables creating new keys (existing keys remain usable and revocable). Paused users cannot create new keys. Keys authenticate only on `--proxy-listen`, so offboarding a user from your trusted auth proxy also requires revoking their keys or removing the user from config. |
 | `activity_buffer_size` | `1000` | Maximum recent requests kept when `storage.path` is empty (in-memory mode), up to `10000`. `0` means the default. Disk-backed deployments use `storage.retention` instead. |
 | `budgets` | `{}` | Optional map of rolling active-time budgets applied to every `member` user across all models (`admin` users are exempt). Each entry takes `window` (whole minutes, at least `1m`, supports `d` such as `7d`) and `max_active_time` (positive duration). Active time sums elapsed request duration per request, approximately matching the Usage tab's `Active Compute` metric. When `storage.path` is on disk and `storage.retention` is positive, retention must be at least the longest budget window. With `:memory:` storage, budgets reset on restart. |
@@ -145,7 +142,6 @@ A map from user ID to user. IDs are lowercase letters and digits, with single un
 |---|---|---|
 | `name` | required | Display name, unique across users. |
 | `role` | required | `admin` or `member`. Admins can use every model and are exempt from the member Auto-Reserve limits. Members see only the models enabled for them. |
-| `self_reserve` | `false` | Allows this user to place bounded immediate self-reservations from the member portal when `policy.member_reservation_max_duration` is greater than `0`. The control UI and Control API can switch it at runtime. |
 
 ## `clients`
 
@@ -156,7 +152,7 @@ A map from client ID to client. A client is one way a user calls `kapi`, for exa
 | `user` | required | The ID of the user this client belongs to. |
 | `key` | empty | API key for `proxy_listen`. Unique across clients. Keep it out of the main file, see the [examples](../examples/). |
 | `identity` | empty | Value of `trusted_header` that identifies this client on `trusted_proxy_listen`, compared case-insensitively. Unique across clients. |
-| `auto_reserve` | `false` | When `true`, foreground inference requests from this client claim Auto-Reserve for its user (and hold the server for the cooldown after the user's last triggering request finishes), unless the user is switched off at runtime in the control UI or Control API. |
+| `auto_reserve` | `false` | When `true`, foreground inference requests from this client claim Auto-Reserve for its user, and hold the server for the cooldown after the user's last such request finishes. This is the default. The control UI and Control API can switch it per client, including for auto-provisioned clients and portal API keys, which start off. |
 | `model_kinds` | empty (all) | Optional list of workload kinds (`chat`, `embedding`, `image`, `audio`, `rerank`, `decision`) to include in `GET /v1/models` and `/openai/v1/models` for this client. Inference requests are unaffected. Applies to `admin` static clients too, after the member disabled-model filter. Empty or omitted returns all kinds. Aliases are normalized (for example `llm` or `vlm` to `chat`, `tts` or `stt` to `audio`) and unknown values fail validation. Models whose kind is not yet resolved default to `chat` so they remain visible to `[chat]` clients. Because Ollama and LM Studio detect kind through background polling, pin non-chat models with `models.<id>.kind` if poll outages must not temporarily classify them as `chat`. Portal-created API keys and auto-provisioned trusted-header clients are unfiltered. |
 
 A client needs a `key`, an `identity`, or both. A client with only an `identity` requires `trusted_proxy_listen`.
@@ -209,4 +205,4 @@ models:
 
 ## State file
 
-The state file holds what changes at runtime: active manual Reservations (`reservations` in multi-group configs, singular `reservation` in single-group configs), maintenance mode, user Pauses, per-model member toggles (`model_member_enabled`, `model_member_changed_at`), per-user per-model access overrides (`user_model_access`), Auto-Reserve overrides, self-reservation cap (`member_reservation_max_duration`) and per-user self-reserve overrides (`user_self_reserve_enabled`), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.
+The state file holds what changes at runtime: maintenance mode, user Pauses, per-model member toggles (`model_member_enabled`, `model_member_changed_at`), per-user per-model access overrides (`user_model_access`), Auto-Reserve overrides (`client_auto_reserve` on/off per client, `user_auto_reserve_cooldown` per user), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. An Auto-Reserve hold itself is kept in memory only.

@@ -38,8 +38,6 @@ function formatMs(ms?: number): string {
 
 function actionHintForReason(reason: string): string {
   switch (reason) {
-    case 'reservation':
-      return 'Wait for the active reservation to finish or check the status strip for its end time.'
     case 'auto_reserve':
       return 'Another member is actively streaming. Wait for their Auto-Reserve cooldown to expire.'
     case 'budget_exceeded':

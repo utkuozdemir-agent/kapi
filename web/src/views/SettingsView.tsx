@@ -119,12 +119,8 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
   const defaultConfiguredCap = defaultGroup?.max_concurrent_requests ?? upstreams[0].max_concurrent_requests
   const defaultGroupCap = defaultLiveGroup ? defaultLiveGroup.concurrency.max : defaultConfiguredCap
   const defaultGroupOverridden = Boolean(defaultLiveGroup?.capacity_overridden)
-  const defaultMaxQueued = defaultLiveGroup ? (defaultLiveGroup.max_queued_requests ?? 0) : (defaultGroup?.max_queued_requests ?? 0)
   const defaultQueueTimeout = defaultLiveGroup ? defaultLiveGroup.queue_timeout : defaultGroup?.queue_timeout
-  const formatQueueSummary = (maxQueued?: number, timeout?: string) =>
-    maxQueued && maxQueued > 0
-      ? `Up to ${maxQueued} waiting, ${timeout || '30s'} max`
-      : 'off'
+  const formatQueueSummary = (timeout?: string) => (timeout ? `on, waits up to ${timeout}` : 'off')
   const liveUpstreamsById = Object.fromEntries(
     (status.upstreams && status.upstreams.length > 0 ? status.upstreams : [status.upstream]).map((lu, idx) => [
       lu.id || (idx === 0 ? 'default' : `upstream-${idx}`),
@@ -254,12 +250,6 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
           <dd class="mono">{cfg.policy.member_auto_reserve_max_duration}</dd>
           <dt>Member reacquire</dt>
           <dd class="mono">{cfg.policy.member_auto_reserve_reacquire_cooldown}</dd>
-          <dt>Member self-reserve max</dt>
-          <dd class="mono">
-            {cfg.policy.member_reservation_max_duration === '0s'
-              ? 'disabled'
-              : cfg.policy.member_reservation_max_duration}
-          </dd>
           {isMultiUpstream && !isMultiGroup && (
             <>
               <dt>Max concurrency</dt>
@@ -274,9 +264,9 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                   </>
                 )}
               </dd>
-              <dt>Fair queue</dt>
+              <dt>Queue</dt>
               <dd class="mono">
-                {formatQueueSummary(defaultMaxQueued, defaultQueueTimeout)}
+                {formatQueueSummary(defaultQueueTimeout)}
               </dd>
             </>
           )}
@@ -403,9 +393,9 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                       </>
                     )}
                   </dd>
-                  <dt>Fair queue</dt>
+                  <dt>Queue</dt>
                   <dd class="mono">
-                    {formatQueueSummary(defaultMaxQueued, defaultQueueTimeout)}
+                    {formatQueueSummary(defaultQueueTimeout)}
                   </dd>
                   <dt>Header timeout</dt>
                   <dd class="mono">{single.header_timeout}</dd>
@@ -443,7 +433,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                   Contention Groups
                   <span class="tab-count num">{groups.length}</span>
                   <InfoTip
-                    text="Upstreams in the same contention group share reservations, Auto-Reserve, and concurrency limits."
+                    text="Upstreams in the same contention group share Auto-Reserve and concurrency limits."
                     label="About contention groups"
                   />
                 </h2>
@@ -455,7 +445,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                       <th>Group</th>
                       <th>Auto-Reserve</th>
                       <th>Max Concurrency</th>
-                      <th>Fair Queue</th>
+                      <th>Queue</th>
                       <th>Upstreams</th>
                     </tr>
                   </thead>
@@ -463,7 +453,6 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                     {groups.map((g) => {
                       const liveG = statusGroupsById[g.id]
                       const effCap = liveG ? liveG.concurrency.max : g.max_concurrent_requests
-                      const effQueued = liveG ? (liveG.max_queued_requests ?? 0) : (g.max_queued_requests ?? 0)
                       const effTimeout = liveG ? liveG.queue_timeout : g.queue_timeout
                       const isOv = Boolean(liveG?.capacity_overridden)
                       return (
@@ -488,8 +477,8 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                           )}
                         </td>
                         <td>
-                          <span class={effQueued > 0 ? 'mono num' : 'muted'}>
-                            {formatQueueSummary(effQueued, effTimeout)}
+                          <span class={effTimeout ? 'mono num' : 'muted'}>
+                            {formatQueueSummary(effTimeout)}
                           </span>
                         </td>
                         <td>
@@ -752,7 +741,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                 <th>API Key</th>
                 <th>Identity</th>
                 <th>Model Kinds</th>
-                <th>Triggers Auto-Reserve</th>
+                <th>Claims the server by default</th>
               </tr>
             </thead>
             <tbody>

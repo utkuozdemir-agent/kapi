@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -126,7 +125,7 @@ func registerReadTools(srv *mcp.Server, client *api.ClientWithResponses) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_status",
-		Description: "Get current kapi status including maintenance, reservation, groups, capacity, upstreams, users, models, active requests, and queued requests.",
+		Description: "Get current kapi status including maintenance, Auto-Reserve holds, groups, capacity, upstreams, users, models, active requests, and queued requests.",
 		Annotations: readAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.GetStatusWithResponse(ctx)
@@ -255,30 +254,15 @@ func normalizeOptionalString(in *string) *string {
 	return &trimmed
 }
 
-type setReservationInput struct {
-	Group    *string `json:"group,omitempty"  jsonschema:"Optional contention group ID (required when multiple groups exist)"`
-	User     string  `json:"user"             jsonschema:"User ID to reserve for"`
-	Duration string  `json:"duration"         jsonschema:"Positive Go duration (e.g. 30m, 2h) or 'indefinite'"`
-	Reason   *string `json:"reason,omitempty" jsonschema:"Optional reservation reason"`
-}
-
-type updateReservationInput struct {
-	Group    *string `json:"group,omitempty"     jsonschema:"Optional contention group ID (required when multiple groups exist)"`
-	ExtendBy *string `json:"extend_by,omitempty" jsonschema:"Positive Go duration to extend (e.g. 30m, 1h)"`
-	Reason   *string `json:"reason,omitempty"    jsonschema:"New reservation note (empty string clears)"`
-	StartAt  *string `json:"start_at,omitempty"  jsonschema:"Optional RFC3339 start_at precondition"`
-}
-
-type cancelReservationInput struct {
+type releaseAutoReserveInput struct {
 	Group *string `json:"group,omitempty" jsonschema:"Optional contention group ID (required when multiple groups exist)"`
-	User  *string `json:"user,omitempty"  jsonschema:"Only cancel if held by this user ID"`
+	User  *string `json:"user,omitempty"  jsonschema:"Only release if held by this user ID"`
 }
 
 type setGroupCapacityInput struct {
 	Group                 string  `json:"group"                   jsonschema:"Contention group ID"`
 	MaxConcurrentRequests int     `json:"max_concurrent_requests" jsonschema:"Max parallel counted inference requests (0 for unlimited)"`
-	MaxQueuedRequests     int     `json:"max_queued_requests"     jsonschema:"Max requests waiting in fair queue (0 to disable queueing)"`
-	QueueTimeout          *string `json:"queue_timeout,omitempty" jsonschema:"Optional positive Go duration (defaults to 30s when queueing is enabled)"`
+	QueueTimeout          *string `json:"queue_timeout,omitempty" jsonschema:"How long a request may wait in the queue when the limit is reached, as a positive Go duration. Omit to turn the queue off"`
 }
 
 type groupIDInput struct {
@@ -293,10 +277,6 @@ type maintenanceInput struct {
 	Reason *string `json:"reason,omitempty" jsonschema:"Optional maintenance reason"`
 }
 
-type selfReservationPolicyInput struct {
-	MaxDuration string `json:"max_duration" jsonschema:"Go duration >= 1s, or 0s/off to disable"`
-}
-
 type pauseUserInput struct {
 	User     string  `json:"user"             jsonschema:"User ID"`
 	Duration string  `json:"duration"         jsonschema:"Positive Go duration (e.g. 30m, 2h) or 'indefinite'"`
@@ -307,15 +287,14 @@ type userIDInput struct {
 	User string `json:"user" jsonschema:"User ID"`
 }
 
-type userAutoReserveInput struct {
+type userCooldownInput struct {
 	User     string  `json:"user"               jsonschema:"User ID"`
-	Enabled  bool    `json:"enabled"            jsonschema:"Whether Auto-Reserve is enabled for this user"`
-	Cooldown *string `json:"cooldown,omitempty" jsonschema:"Optional positive Go duration cooldown override"`
+	Cooldown *string `json:"cooldown,omitempty" jsonschema:"Positive Go duration (e.g. 5m). Omit to follow the configured cooldown"`
 }
 
-type userSelfReserveInput struct {
-	User    string `json:"user"    jsonschema:"User ID"`
-	Enabled bool   `json:"enabled" jsonschema:"Whether portal self-reservation is allowed"`
+type clientAutoReserveInput struct {
+	Client  string `json:"client"  jsonschema:"Client ID"`
+	Enabled bool   `json:"enabled" jsonschema:"Whether requests of this client claim the server for its user"`
 }
 
 type clientIDInput struct {
@@ -339,22 +318,6 @@ type modelIDInput struct {
 	Model string `json:"model" jsonschema:"Model ID to prune"`
 }
 
-func parseOptionalTime(raw *string) (*time.Time, error) {
-	if raw == nil {
-		return nil, nil //nolint:nilnil // optional parameter omitted
-	}
-	trimmed := strings.TrimSpace(*raw)
-	if trimmed == "" {
-		return nil, errors.New("start_at must not be empty")
-	}
-	t, err := time.Parse(time.RFC3339, trimmed)
-	if err != nil {
-		return nil, fmt.Errorf("invalid start_at RFC3339 timestamp: %w", err)
-	}
-
-	return &t, nil
-}
-
 func resolveExplicitDuration(raw string) (*string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if strings.EqualFold(trimmed, "indefinite") {
@@ -372,72 +335,22 @@ func registerWriteTools(srv *mcp.Server, client *api.ClientWithResponses) {
 	writeAnn := &mcp.ToolAnnotations{ReadOnlyHint: false}
 	destructiveAnn := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: new(true)}
 
-	registerReservationAndMaintTools(srv, client, writeAnn, destructiveAnn)
+	registerAutoReserveAndMaintTools(srv, client, writeAnn, destructiveAnn)
 	registerGroupCapacityTools(srv, client, writeAnn)
 	registerUserAndModelTools(srv, client, writeAnn, destructiveAnn)
 }
 
-func registerReservationAndMaintTools(
+func registerAutoReserveAndMaintTools(
 	srv *mcp.Server,
 	client *api.ClientWithResponses,
 	writeAnn, destructiveAnn *mcp.ToolAnnotations,
 ) {
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "set_reservation",
-		Description: "Set an exclusive manual reservation for a user.",
+		Name:        "release_auto_reserve",
+		Description: "Release the active Auto-Reserve hold, optionally guarded by holder user ID.",
 		Annotations: destructiveAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setReservationInput) (*mcp.CallToolResult, any, error) {
-		dur, err := resolveExplicitDuration(in.Duration)
-		if err != nil {
-			return &mcp.CallToolResult{ //nolint:nilerr // MCP reports validation errors as tool error results
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
-			}, nil, nil
-		}
-		resp, err := client.SetReservationWithResponse(ctx, api.SetReservationJSONRequestBody{
-			Group:    normalizeOptionalString(in.Group),
-			User:     in.User,
-			Duration: dur,
-			Reason:   in.Reason,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return jsonResult(resp.StatusCode(), resp.Body)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "update_reservation",
-		Description: "Extend the active reservation or update its reason note.",
-		Annotations: writeAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in updateReservationInput) (*mcp.CallToolResult, any, error) {
-		ts, err := parseOptionalTime(in.StartAt)
-		if err != nil {
-			return &mcp.CallToolResult{ //nolint:nilerr // MCP reports validation errors as tool error results
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
-			}, nil, nil
-		}
-		resp, err := client.UpdateReservationWithResponse(ctx, api.UpdateReservationJSONRequestBody{
-			Group:    normalizeOptionalString(in.Group),
-			ExtendBy: in.ExtendBy,
-			Reason:   in.Reason,
-			StartAt:  ts,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return jsonResult(resp.StatusCode(), resp.Body)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "cancel_reservation",
-		Description: "Cancel the active reservation, optionally guarded by holder user ID.",
-		Annotations: destructiveAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cancelReservationInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.CancelReservationWithResponse(ctx, &api.CancelReservationParams{
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in releaseAutoReserveInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.ReleaseAutoReserveWithResponse(ctx, &api.ReleaseAutoReserveParams{
 			Group: normalizeOptionalString(in.Group),
 			User:  in.User,
 		})
@@ -469,22 +382,6 @@ func registerReservationAndMaintTools(
 		Annotations: writeAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.DisableMaintenanceWithResponse(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return jsonResult(resp.StatusCode(), resp.Body)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "set_self_reservation_policy",
-		Description: "Set the global maximum duration for portal self-reservations (0s or off disables).",
-		Annotations: writeAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in selfReservationPolicyInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.SetSelfReservationPolicyWithResponse(
-			ctx,
-			api.SetSelfReservationPolicyJSONRequestBody{MaxDuration: in.MaxDuration},
-		)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -525,6 +422,46 @@ func registerProvisionedUserTools(
 		Annotations: destructiveAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userIDInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.DeleteUserWithResponse(ctx, in.User)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return jsonResult(resp.StatusCode(), resp.Body)
+	})
+}
+
+func registerAutoReserveTools(srv *mcp.Server, client *api.ClientWithResponses, writeAnn *mcp.ToolAnnotations) {
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "set_client_auto_reserve",
+		Description: "Set whether requests of a client claim the server for its user through Auto-Reserve.",
+		Annotations: writeAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in clientAutoReserveInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.SetClientAutoReserveWithResponse(ctx, in.Client, api.SetClientAutoReserveJSONRequestBody{
+			Enabled: in.Enabled,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return jsonResult(resp.StatusCode(), resp.Body)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "set_user_auto_reserve_cooldown",
+		Description: "Set how long Auto-Reserve holds the server after a user's last triggering request.",
+		Annotations: writeAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userCooldownInput) (*mcp.CallToolResult, any, error) {
+		if in.Cooldown == nil {
+			resp, err := client.ResetUserAutoReserveCooldownWithResponse(ctx, in.User)
+			if err != nil {
+				return nil, nil, err
+			}
+
+			return jsonResult(resp.StatusCode(), resp.Body)
+		}
+		resp, err := client.SetUserAutoReserveCooldownWithResponse(
+			ctx, in.User, api.SetUserAutoReserveCooldownJSONRequestBody{Cooldown: *in.Cooldown},
+		)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -574,36 +511,7 @@ func registerUserAndModelTools(
 		return jsonResult(resp.StatusCode(), resp.Body)
 	})
 
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "set_user_auto_reserve",
-		Description: "Enable or disable Auto-Reserve for a user, with an optional cooldown override.",
-		Annotations: writeAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userAutoReserveInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.SetUserAutoReserveWithResponse(ctx, in.User, api.SetUserAutoReserveJSONRequestBody{
-			Enabled:  in.Enabled,
-			Cooldown: in.Cooldown,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return jsonResult(resp.StatusCode(), resp.Body)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "set_user_self_reserve",
-		Description: "Allow or disallow portal self-reservations for one user.",
-		Annotations: writeAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userSelfReserveInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.SetUserSelfReserveWithResponse(ctx, in.User, api.SetUserSelfReserveJSONRequestBody{
-			Enabled: in.Enabled,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return jsonResult(resp.StatusCode(), resp.Body)
-	})
+	registerAutoReserveTools(srv, client, writeAnn)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "reset_user_budgets",
@@ -732,12 +640,11 @@ func registerGroupCapacityTools(
 ) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_group_capacity",
-		Description: "Set runtime concurrency and fair-queue limits for a contention group.",
+		Description: "Set the runtime concurrency limit and queue for a contention group.",
 		Annotations: writeAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setGroupCapacityInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.SetGroupCapacityWithResponse(ctx, in.Group, api.SetGroupCapacityJSONRequestBody{
 			MaxConcurrentRequests: in.MaxConcurrentRequests,
-			MaxQueuedRequests:     in.MaxQueuedRequests,
 			QueueTimeout:          normalizeOptionalString(in.QueueTimeout),
 		})
 		if err != nil {

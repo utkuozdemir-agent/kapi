@@ -69,13 +69,17 @@ func TestMultiGroupCandidateFailoverAndPin(t *testing.T) {
 			},
 		},
 		Upstream: config.UpstreamConfig{MaxBodyBytes: 1 << 20},
-		Policy:   config.PolicyConfig{DefaultMemberAccess: config.MemberAccessAllow, DrainRetryTimeout: time.Second},
+		Policy: config.PolicyConfig{
+			DefaultMemberAccess: config.MemberAccessAllow,
+			DrainRetryTimeout:   time.Second,
+			AutoReserveCooldown: 10 * time.Minute,
+		},
 		Users: map[string]config.UserConfig{
 			"alice": {Name: "Alice", Role: config.RoleAdmin},
 			"bob":   {Name: "Bob", Role: config.RoleMember},
 		},
 		Clients: map[string]config.ClientConfig{
-			"alice_cli": {User: "alice", Key: "key-a"},
+			"alice_cli": {User: "alice", Key: "key-a", AutoReserve: true},
 			"bob_cli":   {User: "bob", Key: "key-b"},
 		},
 	}
@@ -98,10 +102,12 @@ func TestMultiGroupCandidateFailoverAndPin(t *testing.T) {
 		t.Fatalf("expected diverging metadata warning, got logs: %s", logBuf.String())
 	}
 
-	// Reserve host_a for Alice: Bob must get 503 (no contention spillover to host_b).
-	if err = eng.SetReservationForGroup("host_a", "alice", time.Hour, "test"); err != nil {
-		t.Fatalf("SetReservationForGroup: %v", err)
+	// Alice holds host_a through Auto-Reserve: Bob must get 503 (no contention spillover to host_b).
+	dec, lease := eng.Admit("alice", "alice_cli", "dup-llm", func() {})
+	if !dec.Allowed {
+		t.Fatalf("Admit alice: %+v", dec)
 	}
+	lease.Release()
 	req := httptest.NewRequestWithContext(t.Context(),
 		http.MethodPost,
 		"/v1/chat/completions",

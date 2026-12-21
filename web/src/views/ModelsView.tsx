@@ -220,7 +220,7 @@ export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs,
       model: m.id,
       access,
     }))
-    const label = access === 'inherit' ? 'inherit' : access
+    const label = access === 'inherit' ? 'default' : access
     await applyRules(rules, `Set all models to ${label} for ${user.name}`, `col:${user.id}`)
   }
 
@@ -622,12 +622,12 @@ export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs,
             <h2 class="panel-title">
               Per-User Model Access Matrix
               <InfoTip
-                text="Admin users always have access to every model. Inherit follows the global model default. Allow and Deny override it for one user."
+                text="Admin users always have access to every model. Default follows the global setting of the model, on or off for members. Allow and Deny override it for one user."
                 label="About access matrix"
               />
             </h2>
             <span class="cell-sub">
-              Admin users always have access to every model. Click any cell to set Inherit, Allow, or Deny.
+              Admin users always have access to every model. Click any cell to set Default, Allow, or Deny.
             </span>
           </div>
           {memberUsers.length === 0 ? (
@@ -636,15 +636,13 @@ export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs,
             <div class="empty-state">No matching models.</div>
           ) : (
             <div class="table-wrap">
-              <table class="data table-fixed" style={{ minWidth: '740px' }}>
+              <table class="data table-fixed" style={{ minWidth: `${426 + memberUsers.length * 136}px` }}>
                 <colgroup>
                   <col />
-                  <col style={{ width: '96px' }} />
-                  {showUpstreamCol && <col style={{ width: '140px' }} />}
-                  <col style={{ width: '120px' }} />
                   <col style={{ width: '136px' }} />
-                  <col style={{ width: '118px' }} />
-                  <col style={{ width: '96px' }} />
+                  {memberUsers.map((u) => (
+                    <col key={u.id} style={{ width: '136px' }} />
+                  ))}
                   <col style={{ width: '90px' }} />
                 </colgroup>
                 <thead>
@@ -696,8 +694,8 @@ export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs,
                                 disabled={busyKey !== null}
                                 onClick={() => void setUserAllModels(u, 'inherit')}
                               >
-                                <span>Inherit all</span>
-                                <span class="muted">default</span>
+                                <span>Default for all</span>
+                                <span class="muted">no override</span>
                               </button>
                             </div>
                           </Popover>
@@ -722,7 +720,7 @@ export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs,
                         {memberUsers.map((u) => {
                           const cellKey = `${u.id}\0${m.id}`
                           const override = ruleMap.get(cellKey) ?? 'inherit'
-                          const inheritedLabel = m.member_enabled ? 'Allow' : 'Deny'
+                          const defaultState = m.member_enabled ? 'on' : 'off'
                           const btnClass =
                             override === 'allow'
                               ? 'matrix-cell-btn override-allow'
@@ -734,7 +732,7 @@ export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs,
                               ? 'Allow'
                               : override === 'deny'
                                 ? 'Deny'
-                                : `Inherit · ${inheritedLabel}`
+                                : `Default (${defaultState})`
 
                           return (
                             <td key={u.id}>
@@ -764,13 +762,13 @@ export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs,
                                     onClick={() =>
                                       void applyRules(
                                         [{ user: u.id, model: m.id, access: 'inherit' }],
-                                        `${u.name} inherits default for ${m.id}`,
+                                        `${u.name} uses the default for ${m.id}`,
                                         cellKey,
                                       )
                                     }
                                   >
-                                    <span>Inherit</span>
-                                    <span class="muted">{inheritedLabel}</span>
+                                    <span>Default</span>
+                                    <span class="muted">{defaultState}</span>
                                   </button>
                                   <button
                                     type="button"

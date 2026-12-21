@@ -72,24 +72,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/me/reservation": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Create a bounded immediate self-reservation for the authenticated caller. */
-        put: operations["setMyReservation"];
-        post?: never;
-        /** Cancel an active self-reservation held by the authenticated caller. */
-        delete: operations["cancelMyReservation"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/me/keys": {
         parameters: {
             query?: never;
@@ -173,18 +155,6 @@ export interface components {
                 message: string;
             };
         };
-        SelfReservationRequest: {
-            group?: components["schemas"]["ID"];
-            duration: components["schemas"]["Duration"];
-            reason?: string;
-        };
-        SelfReservationConfig: {
-            enabled: boolean;
-            max_duration?: string;
-            max_duration_seconds?: number;
-            can_reserve: boolean;
-            blocked_reason?: string;
-        };
         MemberStatus: {
             version: string;
             /** Format: date-time */
@@ -194,11 +164,10 @@ export interface components {
             maintenance: components["schemas"]["Maintenance"];
             upstream: components["schemas"]["MemberUpstream"];
             upstreams?: components["schemas"]["MemberUpstream"][];
-            /** @description Per-group availability and reservation status when multiple groups are configured. */
+            /** @description Per-group availability and Auto-Reserve status when multiple groups are configured. */
             groups?: components["schemas"]["MemberGroupStatus"][];
             concurrency: components["schemas"]["Concurrency"];
-            reservation?: components["schemas"]["MemberReservation"];
-            self_reservation: components["schemas"]["SelfReservationConfig"];
+            auto_reserve_hold?: components["schemas"]["MemberAutoReserveHold"];
             /** @description Maximum number of self-service API keys a user may hold. Zero disables creating new keys. */
             max_api_keys: number;
             /** @description Public API-key inference proxy URL (from ui.proxy_url) when configured. */
@@ -214,12 +183,13 @@ export interface components {
             role: "admin" | "member";
             client: string;
             /** @enum {string} */
-            access: "allowed" | "holding_reservation" | "holding_auto_reserve" | "waiting" | "paused";
+            access: "allowed" | "holding_auto_reserve" | "waiting" | "paused";
             /** Format: date-time */
             available_at?: string;
             indefinite?: boolean;
             pause?: components["schemas"]["Pause"];
-            auto_reserve: components["schemas"]["UserAutoReserve"];
+            /** @description Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`. */
+            auto_reserve_cooldown?: components["schemas"]["Duration"];
             clients: components["schemas"]["Client"][];
             /** Format: int64 */
             session_requests: number;
@@ -266,7 +236,7 @@ export interface components {
             id: components["schemas"]["ID"];
             name: string;
             /** @enum {string} */
-            access: "allowed" | "holding_reservation" | "holding_auto_reserve" | "waiting" | "paused";
+            access: "allowed" | "holding_auto_reserve" | "waiting" | "paused";
             available: boolean;
             status?: string;
             holder?: string;
@@ -277,7 +247,7 @@ export interface components {
             concurrency: components["schemas"]["Concurrency"];
             /** @description Number of inference requests currently waiting in this group's fair queue. */
             queued_requests?: number;
-            reservation?: components["schemas"]["MemberReservation"];
+            auto_reserve_hold?: components["schemas"]["MemberAutoReserveHold"];
         };
         MemberUpstream: {
             id?: string;
@@ -289,25 +259,22 @@ export interface components {
             checked_at?: string;
             model_count?: number;
         };
-        MemberReservation: {
-            /** @enum {string} */
-            kind: "manual" | "auto";
-            /** @description Holder display name. Omitted for non-admin callers when another user holds the reservation. */
+        MemberAutoReserveHold: {
+            /** @description Holder display name. Omitted for non-admin callers when another user is the holder. */
             user_name?: string;
             is_mine: boolean;
-            self_reserved: boolean;
-            /** Format: date-time */
-            until?: string;
-            reason?: string;
-            /** Format: date-time */
-            start_at?: string;
-            /** @description Auto-Reserve only. True while a triggering request of the holder is running. */
-            in_use?: boolean;
-            /** @description Auto-Reserve only. How long it is held after the holder's last triggering request ends. */
+            /** @description True while a triggering request of the holder is running. */
+            in_use: boolean;
+            /** @description How long the hold lasts after the holder's last triggering request ends. */
             cooldown?: components["schemas"]["Duration"];
             /**
              * Format: date-time
-             * @description Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+             * @description When the hold ends. Absent while `in_use` is true.
+             */
+            until?: string;
+            /**
+             * Format: date-time
+             * @description Hard upper-bound timestamp when a member-held Auto-Reserve must end.
              */
             max_until?: string;
         };
@@ -364,11 +331,6 @@ export interface components {
             until?: string;
             reason?: string;
         };
-        UserAutoReserve: {
-            enabled: boolean;
-            /** @description Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`. */
-            cooldown?: components["schemas"]["Duration"];
-        };
         APIKeyMetadata: {
             name: string;
             prefix: string;
@@ -384,7 +346,7 @@ export interface components {
         };
         Client: {
             id: string;
-            /** @description Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled. */
+            /** @description Whether requests of this client claim the server for its user. */
             auto_reserve: boolean;
             /** @description Present on runtime-created API key clients. Omitted on static clients from config. */
             key?: components["schemas"]["APIKeyMetadata"];
@@ -446,7 +408,7 @@ export interface components {
             status: number;
             denied: boolean;
             reason?: string;
-            /** @description Optional human-readable denial detail, such as which user held a blocking reservation. */
+            /** @description Optional human-readable denial detail, such as which user held a blocking Auto-Reserve. */
             reason_detail?: string;
             runtime_state?: components["schemas"]["ModelLoadState"];
             /** Format: int64 */
@@ -1024,67 +986,6 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-        };
-    };
-    setMyReservation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SelfReservationRequest"];
-            };
-        };
-        responses: {
-            /** @description Self-reservation created. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            /** @description Caller's rolling usage budget is exhausted. */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    cancelMyReservation: {
-        parameters: {
-            query?: {
-                /** @description Optional contention group ID. When omitted, cancels the caller's sole active self-reservation. */
-                group?: components["schemas"]["ID"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Self-reservation canceled. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
         };
     };
     createMyAPIKey: {

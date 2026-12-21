@@ -11,7 +11,7 @@ import (
 
 const (
 	maxQueuedBodyBytes    int64 = 64 << 20 // 64 MiB process-wide queued body RAM guard.
-	defaultQueueTimeout         = 30 * time.Second
+	maxQueuedRequests           = 32       // Per group. The queue timeout keeps the queue short, this only bounds bursts.
 	ewmaAlpha                   = 0.2
 	ewmaMinSamples              = 5
 	ewmaMinSampleSecs           = 2.0
@@ -110,18 +110,14 @@ func (e *Engine) AdmitWait(
 	if !ok ||
 		opts.ExemptConcurrency ||
 		g.MaxConcurrentRequests <= 0 ||
-		g.MaxQueuedRequests <= 0 ||
-		len(e.waiters[groupID]) >= g.MaxQueuedRequests ||
+		g.QueueTimeout <= 0 ||
+		len(e.waiters[groupID]) >= maxQueuedRequests ||
 		e.queuedBodyBytes+bodyBytes > maxQueuedBodyBytes {
 		e.mu.Unlock()
 		return dec, nil
 	}
 
 	timeout := g.QueueTimeout
-	if timeout <= 0 {
-		timeout = defaultQueueTimeout
-	}
-
 	e.nextReqID++
 	w := &queueWaiter{
 		id:        e.nextReqID,
@@ -205,6 +201,9 @@ func (e *Engine) removeWaiterLocked(groupID string, target *queueWaiter) bool {
 	return false
 }
 
+// dispatchLocked fills free slots from the queue. The user with the fewest running requests goes
+// first. On a tie, the user whose last request started longest ago goes first, so users take turns
+// even when the group runs one request at a time.
 func (e *Engine) dispatchLocked(groupID string, now time.Time) {
 	maxConc := e.groupMaxConcurrentLocked(groupID)
 
@@ -220,6 +219,7 @@ func (e *Engine) dispatchLocked(groupID string, now time.Time) {
 		seenUser := make(map[string]bool)
 		bestIdx := -1
 		bestActive := 0
+		var bestStart uint64
 		for i, w := range list {
 			// Only the oldest queued request per user is eligible (FIFO within a user).
 			if seenUser[w.userID] {
@@ -227,9 +227,11 @@ func (e *Engine) dispatchLocked(groupID string, now time.Time) {
 			}
 			seenUser[w.userID] = true
 			count := activeByUser[w.userID]
-			if bestIdx == -1 || count < bestActive {
+			lastStart := e.lastStartSeq[groupUserKey{group: groupID, user: w.userID}]
+			if bestIdx == -1 || count < bestActive || (count == bestActive && lastStart < bestStart) {
 				bestIdx = i
 				bestActive = count
+				bestStart = lastStart
 			}
 		}
 		if bestIdx < 0 {

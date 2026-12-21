@@ -36,3 +36,13 @@ When `groups.<id>.max_queued_requests` (inheriting `upstream.max_queued_requests
 ## Addendum (Runtime capacity controls and admin queue visibility)
 
 `policy.Engine` reads effective group limits through a single `effectiveGroupLocked` helper that layers persisted `group_capacity_overrides` over immutable config defaults. Mutations persist with rollback before calling `dispatchLocked`, and raising `max_concurrent_requests` to `0` (unlimited) immediately drains parked waiters through full admission re-evaluation. Waiters allocate their monotonic request ID once at enqueue time and reuse it across promotion to `e.active`, allowing admin `DELETE /api/v1/requests/{id}` to cancel parked waiters with `503 request_aborted` (`NoRetry: true`) without stale-ID races while keeping portal member cancel active-only. `AbortRequestsInGroup` removes and resolves eligible waiters (respecting reservation and Auto-Reserve holder exemption outside maintenance) before canceling active requests, and enabling maintenance immediately rejects parked waiters with `503 maintenance`. Admin `GET /api/v1/status` always emits `groups` (even for a single group) with effective queue fields and `capacity_overridden`, and exposes parked waiter rows in admin-only `queue` (never on the member portal API).
+
+## Addendum (2026-12-21, ADR 0014)
+
+[ADR 0014](0014-auto-reserve-is-the-only-exclusive-hold.md) removes manual Reservations and self-reservations, so decision 4 and the Pause exemption in decision 6 no longer apply. **Auto-Reserve** holds stay scoped per group. The "steps 0 to 4.25" of the fair queueing addendum are steps 0 to 4 in the current numbering.
+
+## Addendum: One queue setting and turn-taking (2026-12-21)
+
+`max_queued_requests` is removed. A positive `queue_timeout` turns the queue on, and it now defaults to `0s` (off). How long a request may wait is a choice an operator can make, while a good queue length is hard to pick, and a short one let a single user fill every place. Each group now holds up to 32 waiters, next to the unchanged `64 MiB` process-wide body limit. A `max_queued_requests` left in a config file fails startup as an unknown key, and one left in `state.yaml` is ignored.
+
+Dispatch still picks the user with the fewest active requests first. On a tie it now picks the user whose last request in the group started longest ago, instead of the oldest waiter. Before, a group with `max_concurrent_requests: 1` had only ties, so it served requests in arrival order and one user could queue several requests ahead of everyone else.

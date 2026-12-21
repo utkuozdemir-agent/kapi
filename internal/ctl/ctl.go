@@ -165,16 +165,14 @@ func (r runner) dispatch(ctx context.Context, args []string) error {
 		return r.cmdStatus(ctx, args[1:])
 	case "config":
 		return r.cmdConfig(ctx, args[1:])
-	case "reservation":
-		return r.cmdReservation(ctx, args[1:])
+	case "auto-reserve":
+		return r.cmdAutoReserve(ctx, args[1:])
 	case "maintenance":
 		return r.cmdMaintenance(ctx, args[1:])
 	case "user":
 		return r.cmdUser(ctx, args[1:])
 	case "client":
 		return r.cmdClient(ctx, args[1:])
-	case "policy":
-		return r.cmdPolicy(ctx, args[1:])
 	case "model":
 		return r.cmdModel(ctx, args[1:])
 	case "request":
@@ -249,167 +247,22 @@ func (r runner) cmdConfig(ctx context.Context, args []string) error {
 	return writeJSON(r.stdout, resp.Body)
 }
 
-func (r runner) cmdReservation(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return errUsage("reservation requires a subcommand: set, extend, note, cancel")
+func (r runner) cmdAutoReserve(ctx context.Context, args []string) error {
+	const usage = "usage: auto-reserve release [--group <id>] [--user <id>]"
+	if len(args) == 0 || args[0] != "release" {
+		return errUsage(usage)
 	}
-	switch args[0] {
-	case "set":
-		return r.cmdReservationSet(ctx, args[1:])
-	case "extend":
-		return r.cmdReservationExtend(ctx, args[1:])
-	case "note":
-		return r.cmdReservationNote(ctx, args[1:])
-	case "cancel":
-		return r.cmdReservationCancel(ctx, args[1:])
-	default:
-		return errUsage("unknown reservation subcommand %q", args[0])
-	}
-}
-
-func (r runner) cmdReservationSet(ctx context.Context, args []string) error {
-	fs := pflag.NewFlagSet("reservation set", pflag.ContinueOnError)
+	fs := pflag.NewFlagSet("auto-reserve release", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
-	dur := fs.String("duration", "", "Reservation duration (e.g. 30m, 2h)")
-	indef := fs.Bool("indefinite", false, "Reserve indefinitely")
-	reason := fs.String("reason", "", "Optional reservation reason")
-	if err := fs.Parse(args); err != nil {
-		return errUsage("%v", err)
-	}
-	if fs.NArg() != 1 {
-		return errUsage(
-			"usage: reservation set <user> (--duration <dur> | --indefinite) [--group <id>] [--reason <text>]",
-		)
-	}
-	if (*dur == "") == !*indef {
-		return errUsage("specify exactly one of --duration or --indefinite")
-	}
-	body := api.SetReservationJSONRequestBody{User: fs.Arg(0)}
-	if fs.Changed("group") {
-		g := strings.TrimSpace(*group)
-		if g == "" {
-			return errUsage("--group must not be empty")
-		}
-		body.Group = &g
-	}
-	if *dur != "" {
-		norm, err := parseAPIDuration(*dur)
-		if err != nil {
-			return err
-		}
-		body.Duration = &norm
-	}
-	if fs.Changed("reason") {
-		body.Reason = reason
-	}
-	resp, err := r.client.SetReservationWithResponse(ctx, body)
-	if err != nil {
-		return err
-	}
-
-	return r.checkStatus(resp.StatusCode(), resp.Body)
-}
-
-func (r runner) cmdReservationExtend(ctx context.Context, args []string) error {
-	fs := pflag.NewFlagSet("reservation extend", pflag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
-	startAt := fs.String("start-at", "", "Expected reservation start_at (RFC3339)")
-	if err := fs.Parse(args); err != nil {
-		return errUsage("%v", err)
-	}
-	if fs.NArg() != 1 {
-		return errUsage("usage: reservation extend <duration> [--group <id>] [--start-at <rfc3339>]")
-	}
-	norm, err := parseAPIDuration(fs.Arg(0))
-	if err != nil {
-		return err
-	}
-	var ts *time.Time
-	if fs.Changed("start-at") {
-		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*startAt))
-		if err != nil {
-			return errUsage("invalid RFC3339 timestamp %q", *startAt)
-		}
-		ts = &parsed
-	}
-	body := api.UpdateReservationJSONRequestBody{
-		ExtendBy: &norm,
-		StartAt:  ts,
-	}
-	if fs.Changed("group") {
-		g := strings.TrimSpace(*group)
-		if g == "" {
-			return errUsage("--group must not be empty")
-		}
-		body.Group = &g
-	}
-	resp, err := r.client.UpdateReservationWithResponse(ctx, body)
-	if err != nil {
-		return err
-	}
-
-	return r.checkStatus(resp.StatusCode(), resp.Body)
-}
-
-func (r runner) cmdReservationNote(ctx context.Context, args []string) error {
-	fs := pflag.NewFlagSet("reservation note", pflag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
-	clearNote := fs.Bool("clear", false, "Clear the reservation note")
-	startAt := fs.String("start-at", "", "Expected reservation start_at (RFC3339)")
-	if err := fs.Parse(args); err != nil {
-		return errUsage("%v", err)
-	}
-	var reason string
-	switch {
-	case *clearNote && fs.NArg() == 0:
-		reason = ""
-	case !*clearNote && fs.NArg() == 1:
-		reason = fs.Arg(0)
-	default:
-		return errUsage("usage: reservation note (<reason> | --clear) [--group <id>] [--start-at <rfc3339>]")
-	}
-	var ts *time.Time
-	if fs.Changed("start-at") {
-		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*startAt))
-		if err != nil {
-			return errUsage("invalid RFC3339 timestamp %q", *startAt)
-		}
-		ts = &parsed
-	}
-	body := api.UpdateReservationJSONRequestBody{
-		Reason:  &reason,
-		StartAt: ts,
-	}
-	if fs.Changed("group") {
-		g := strings.TrimSpace(*group)
-		if g == "" {
-			return errUsage("--group must not be empty")
-		}
-		body.Group = &g
-	}
-	resp, err := r.client.UpdateReservationWithResponse(ctx, body)
-	if err != nil {
-		return err
-	}
-
-	return r.checkStatus(resp.StatusCode(), resp.Body)
-}
-
-func (r runner) cmdReservationCancel(ctx context.Context, args []string) error {
-	fs := pflag.NewFlagSet("reservation cancel", pflag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
-	user := fs.String("user", "", "Only cancel if held by this user ID")
-	if err := fs.Parse(args); err != nil {
+	user := fs.String("user", "", "Only release if held by this user ID")
+	if err := fs.Parse(args[1:]); err != nil {
 		return errUsage("%v", err)
 	}
 	if fs.NArg() != 0 {
-		return errUsage("usage: reservation cancel [--group <id>] [--user <id>]")
+		return errUsage(usage)
 	}
-	var params api.CancelReservationParams
+	var params api.ReleaseAutoReserveParams
 	if fs.Changed("user") {
 		u := strings.TrimSpace(*user)
 		if u == "" {
@@ -424,7 +277,7 @@ func (r runner) cmdReservationCancel(ctx context.Context, args []string) error {
 		}
 		params.Group = &g
 	}
-	resp, err := r.client.CancelReservationWithResponse(ctx, &params)
+	resp, err := r.client.ReleaseAutoReserveWithResponse(ctx, &params)
 	if err != nil {
 		return err
 	}
@@ -476,7 +329,7 @@ func (r runner) cmdMaintenance(ctx context.Context, args []string) error {
 
 func (r runner) cmdUser(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errUsage("user requires a subcommand: pause, resume, auto-reserve, self-reserve, reset-budgets, delete")
+		return errUsage("user requires a subcommand: pause, resume, cooldown, reset-budgets, delete")
 	}
 	switch args[0] {
 	case "pause":
@@ -491,24 +344,8 @@ func (r runner) cmdUser(ctx context.Context, args []string) error {
 		}
 
 		return r.checkStatus(resp.StatusCode(), resp.Body)
-	case "auto-reserve":
-		return r.cmdUserAutoReserve(ctx, args[1:])
-	case "self-reserve":
-		if len(args) != 3 {
-			return errUsage("usage: user self-reserve <user> on|off")
-		}
-		enabled, err := parseOnOff(args[2])
-		if err != nil {
-			return err
-		}
-		resp, err := r.client.SetUserSelfReserveWithResponse(ctx, args[1], api.SetUserSelfReserveJSONRequestBody{
-			Enabled: enabled,
-		})
-		if err != nil {
-			return err
-		}
-
-		return r.checkStatus(resp.StatusCode(), resp.Body)
+	case "cooldown":
+		return r.cmdUserCooldown(ctx, args[1:])
 	case "reset-budgets":
 		if len(args) != 2 {
 			return errUsage("usage: user reset-budgets <user>")
@@ -596,29 +433,25 @@ func (r runner) cmdUserPause(ctx context.Context, args []string) error {
 	return r.checkStatus(resp.StatusCode(), resp.Body)
 }
 
-func (r runner) cmdUserAutoReserve(ctx context.Context, args []string) error {
-	fs := pflag.NewFlagSet("user auto-reserve", pflag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	cooldown := fs.String("cooldown", "", "Optional cooldown override (e.g. 10m)")
-	if err := fs.Parse(args); err != nil {
-		return errUsage("%v", err)
+func (r runner) cmdUserCooldown(ctx context.Context, args []string) error {
+	if len(args) != 2 {
+		return errUsage("usage: user cooldown <user> <dur>|default")
 	}
-	if fs.NArg() != 2 {
-		return errUsage("usage: user auto-reserve <user> on|off [--cooldown <dur>]")
-	}
-	enabled, err := parseOnOff(fs.Arg(1))
-	if err != nil {
-		return err
-	}
-	body := api.SetUserAutoReserveJSONRequestBody{Enabled: enabled}
-	if fs.Changed("cooldown") {
-		norm, err := parseAPIDuration(*cooldown)
+	if args[1] == "default" {
+		resp, err := r.client.ResetUserAutoReserveCooldownWithResponse(ctx, args[0])
 		if err != nil {
 			return err
 		}
-		body.Cooldown = &norm
+
+		return r.checkStatus(resp.StatusCode(), resp.Body)
 	}
-	resp, err := r.client.SetUserAutoReserveWithResponse(ctx, fs.Arg(0), body)
+	cooldown, err := parseAPIDuration(args[1])
+	if err != nil {
+		return err
+	}
+	resp, err := r.client.SetUserAutoReserveCooldownWithResponse(
+		ctx, args[0], api.SetUserAutoReserveCooldownJSONRequestBody{Cooldown: cooldown},
+	)
 	if err != nil {
 		return err
 	}
@@ -627,43 +460,24 @@ func (r runner) cmdUserAutoReserve(ctx context.Context, args []string) error {
 }
 
 func (r runner) cmdClient(ctx context.Context, args []string) error {
-	if len(args) != 2 || args[0] != "revoke" {
-		return errUsage("usage: client revoke <id>")
-	}
-	resp, err := r.client.RevokeClientKeyWithResponse(ctx, args[1])
-	if err != nil {
-		return err
-	}
-
-	return r.checkStatus(resp.StatusCode(), resp.Body)
-}
-
-func (r runner) cmdPolicy(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] != "self-reservation" {
-		return errUsage("usage: policy self-reservation (--max-duration <dur> | --disable)")
-	}
-	fs := pflag.NewFlagSet("policy self-reservation", pflag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	maxDur := fs.String("max-duration", "", "Maximum self-reservation duration (e.g. 2h)")
-	disable := fs.Bool("disable", false, "Disable portal self-reservations")
-	if err := fs.Parse(args[1:]); err != nil {
-		return errUsage("%v", err)
-	}
-	if fs.NArg() != 0 || ((*maxDur == "") == !*disable) {
-		return errUsage("usage: policy self-reservation (--max-duration <dur> | --disable)")
-	}
-	raw := "0s"
-	if *maxDur != "" {
-		norm, err := parseAPIDuration(*maxDur)
+	if len(args) == 3 && args[0] == "auto-reserve" {
+		enabled, err := parseOnOff(args[2])
 		if err != nil {
 			return err
 		}
-		raw = norm
+		resp, err := r.client.SetClientAutoReserveWithResponse(
+			ctx, args[1], api.SetClientAutoReserveJSONRequestBody{Enabled: enabled},
+		)
+		if err != nil {
+			return err
+		}
+
+		return r.checkStatus(resp.StatusCode(), resp.Body)
 	}
-	resp, err := r.client.SetSelfReservationPolicyWithResponse(
-		ctx,
-		api.SetSelfReservationPolicyJSONRequestBody{MaxDuration: raw},
-	)
+	if len(args) != 2 || args[0] != "revoke" {
+		return errUsage("usage: client auto-reserve <id> on|off, or client revoke <id>")
+	}
+	resp, err := r.client.RevokeClientKeyWithResponse(ctx, args[1])
 	if err != nil {
 		return err
 	}
@@ -986,20 +800,16 @@ Global flags:
 Commands:
   status
   config
-  reservation set <user> (--duration <dur> | --indefinite) [--group <id>] [--reason <text>]
-  reservation extend <duration> [--group <id>] [--start-at <rfc3339>]
-  reservation note (<reason> | --clear) [--group <id>] [--start-at <rfc3339>]
-  reservation cancel [--group <id>] [--user <id>]
+  auto-reserve release [--group <id>] [--user <id>]
   maintenance on [--reason <text>] | off
   user pause <user> (--duration <dur> | --indefinite) [--reason <text>]
   user resume <user>
-  user auto-reserve <user> on|off [--cooldown <dur>]
-  user self-reserve <user> on|off
+  user cooldown <user> <dur>|default
   user reset-budgets <user>
   user rename <user> <name>
   user delete <user>
+  client auto-reserve <id> on|off
   client revoke <id>
-  policy self-reservation (--max-duration <dur> | --disable)
   model allow|deny (<model> | --all) [--clear-overrides]
   model access <user> <model> <allow|deny|inherit>
   model prune <model>

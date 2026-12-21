@@ -171,24 +171,6 @@ func (e ModelLoadState) Valid() bool {
 	}
 }
 
-// Defines values for ReservationKind.
-const (
-	Auto   ReservationKind = "auto"
-	Manual ReservationKind = "manual"
-)
-
-// Valid indicates whether the value is a known member of the ReservationKind enum.
-func (e ReservationKind) Valid() bool {
-	switch e {
-	case Auto:
-		return true
-	case Manual:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for UsageGroupBy.
 const (
 	UsageGroupByClient   UsageGroupBy = "client"
@@ -244,7 +226,6 @@ func (e UsageRange) Valid() bool {
 const (
 	UserAccessAllowed            UserAccess = "allowed"
 	UserAccessHoldingAutoReserve UserAccess = "holding_auto_reserve"
-	UserAccessHoldingReservation UserAccess = "holding_reservation"
 	UserAccessPaused             UserAccess = "paused"
 	UserAccessWaiting            UserAccess = "waiting"
 )
@@ -255,8 +236,6 @@ func (e UserAccess) Valid() bool {
 	case UserAccessAllowed:
 		return true
 	case UserAccessHoldingAutoReserve:
-		return true
-	case UserAccessHoldingReservation:
 		return true
 	case UserAccessPaused:
 		return true
@@ -375,7 +354,7 @@ type ActivityEvent struct {
 	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
 	Reason          *string                `json:"reason,omitempty"`
 
-	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking reservation.
+	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking Auto-Reserve.
 	ReasonDetail *string         `json:"reason_detail,omitempty"`
 	RuntimeState *ModelLoadState `json:"runtime_state,omitempty"`
 	Status       int             `json:"status"`
@@ -407,11 +386,27 @@ type ActivityPage struct {
 	Total int `json:"total"`
 }
 
-// AutoReserveRequest defines model for AutoReserveRequest.
-type AutoReserveRequest struct {
-	// Cooldown How long the reservation is held after the user's last triggering request. Defaults to the configured cooldown.
+// AutoReserveCooldownRequest defines model for AutoReserveCooldownRequest.
+type AutoReserveCooldownRequest struct {
+	// Cooldown A Go duration string such as `30m` or `2h`, greater than zero.
+	Cooldown Duration `json:"cooldown"`
+}
+
+// AutoReserveHold defines model for AutoReserveHold.
+type AutoReserveHold struct {
+	// Cooldown How long the hold lasts after the holder's last triggering request ends.
 	Cooldown *Duration `json:"cooldown,omitempty"`
-	Enabled  bool      `json:"enabled"`
+
+	// InUse True while a triggering request of the holder is running.
+	InUse bool `json:"in_use"`
+
+	// MaxUntil Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+	MaxUntil *time.Time `json:"max_until,omitempty"`
+
+	// Until When the hold ends. Absent while `in_use` is true.
+	Until    *time.Time `json:"until,omitempty"`
+	User     ID         `json:"user"`
+	UserName string     `json:"user_name"`
 }
 
 // BudgetRelease defines model for BudgetRelease.
@@ -425,10 +420,18 @@ type BudgetRelease struct {
 
 // Client defines model for Client.
 type Client struct {
-	// AutoReserve Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
-	AutoReserve bool            `json:"auto_reserve"`
-	Id          string          `json:"id"`
-	Key         *APIKeyMetadata `json:"key,omitempty"`
+	// AutoReserve Whether requests of this client claim the server for its user.
+	AutoReserve bool `json:"auto_reserve"`
+
+	// AutoReserveOverridden True when the value was changed at runtime and differs from the config file.
+	AutoReserveOverridden *bool           `json:"auto_reserve_overridden,omitempty"`
+	Id                    string          `json:"id"`
+	Key                   *APIKeyMetadata `json:"key,omitempty"`
+}
+
+// ClientAutoReserveRequest defines model for ClientAutoReserveRequest.
+type ClientAutoReserveRequest struct {
+	Enabled bool `json:"enabled"`
 }
 
 // ClientUsage defines model for ClientUsage.
@@ -488,7 +491,6 @@ type ConfigGroup struct {
 	AutoReserve           bool   `json:"auto_reserve"`
 	Id                    string `json:"id"`
 	MaxConcurrentRequests int    `json:"max_concurrent_requests"`
-	MaxQueuedRequests     *int   `json:"max_queued_requests,omitempty"`
 	Name                  string `json:"name"`
 
 	// QueueTimeout A Go duration string such as `30m` or `2h`, greater than zero.
@@ -514,7 +516,6 @@ type ConfigPolicy struct {
 	MaxUserApiKeys                     *int                     `json:"max_user_api_keys,omitempty"`
 	MemberAutoReserveMaxDuration       string                   `json:"member_auto_reserve_max_duration"`
 	MemberAutoReserveReacquireCooldown string                   `json:"member_auto_reserve_reacquire_cooldown"`
-	MemberReservationMaxDuration       string                   `json:"member_reservation_max_duration"`
 }
 
 // ConfigStorage defines model for ConfigStorage.
@@ -573,10 +574,9 @@ type ConfigUpstream struct {
 
 // ConfigUser defines model for ConfigUser.
 type ConfigUser struct {
-	Id          string         `json:"id"`
-	Name        string         `json:"name"`
-	Role        ConfigUserRole `json:"role"`
-	SelfReserve bool           `json:"self_reserve"`
+	Id   string         `json:"id"`
+	Name string         `json:"name"`
+	Role ConfigUserRole `json:"role"`
 }
 
 // ConfigUserRole defines model for ConfigUser.Role.
@@ -623,32 +623,26 @@ type GroupCapacityRequest struct {
 	// MaxConcurrentRequests Maximum parallel counted inference requests for the group. Use 0 for unlimited.
 	MaxConcurrentRequests int `json:"max_concurrent_requests"`
 
-	// MaxQueuedRequests Maximum requests waiting in the group fair queue. Requires max_concurrent_requests > 0 when > 0.
-	MaxQueuedRequests int `json:"max_queued_requests"`
-
-	// QueueTimeout Maximum wait time in the queue. Defaults to 30s when max_queued_requests > 0 and omitted.
+	// QueueTimeout Maximum wait time in the queue. Omit to turn the queue off. Requires max_concurrent_requests > 0.
 	QueueTimeout *Duration `json:"queue_timeout,omitempty"`
 }
 
 // GroupStatus defines model for GroupStatus.
 type GroupStatus struct {
-	AutoReserve bool `json:"auto_reserve"`
+	AutoReserve     bool             `json:"auto_reserve"`
+	AutoReserveHold *AutoReserveHold `json:"auto_reserve_hold"`
 
 	// CapacityOverridden True when runtime capacity or fair-queue overrides from state.yaml are active for this group.
 	CapacityOverridden *bool       `json:"capacity_overridden,omitempty"`
 	Concurrency        Concurrency `json:"concurrency"`
 	Id                 ID          `json:"id"`
+	Name               string      `json:"name"`
 
-	// MaxQueuedRequests Effective maximum queued requests for this group (0 when fair queueing is disabled).
-	MaxQueuedRequests *int   `json:"max_queued_requests,omitempty"`
-	Name              string `json:"name"`
-
-	// QueueTimeout Effective maximum wait time for requests parked in this group's fair queue.
+	// QueueTimeout Effective maximum wait time in this group's queue. Omitted when the queue is off.
 	QueueTimeout *Duration `json:"queue_timeout,omitempty"`
 
 	// QueuedRequests Number of inference requests currently waiting in this group's fair queue.
-	QueuedRequests *int         `json:"queued_requests,omitempty"`
-	Reservation    *Reservation `json:"reservation"`
+	QueuedRequests *int `json:"queued_requests,omitempty"`
 }
 
 // ID defines model for ID.
@@ -814,66 +808,6 @@ type RenameUserResponse struct {
 	Name string `json:"name"`
 }
 
-// Reservation defines model for Reservation.
-type Reservation struct {
-	// Cooldown Auto-Reserve only. How long it is held after the holder's last triggering request ends.
-	Cooldown *Duration `json:"cooldown,omitempty"`
-
-	// InUse Auto-Reserve only. True while a triggering request of the holder is running.
-	InUse *bool           `json:"in_use,omitempty"`
-	Kind  ReservationKind `json:"kind"`
-
-	// MaxUntil Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
-	MaxUntil *time.Time `json:"max_until,omitempty"`
-	Reason   *string    `json:"reason,omitempty"`
-
-	// SelfReserved Manual reservations only. True when placed by the holder from the member portal.
-	SelfReserved *bool `json:"self_reserved,omitempty"`
-
-	// StartAt Manual reservations only. Send it back as `start_at` when updating the reservation.
-	StartAt *time.Time `json:"start_at,omitempty"`
-
-	// Until When the reservation ends. Absent for an indefinite manual reservation, and for an Auto-Reserve while
-	// one of its requests is still running (see `in_use`).
-	Until    *time.Time `json:"until,omitempty"`
-	User     ID         `json:"user"`
-	UserName string     `json:"user_name"`
-}
-
-// ReservationKind defines model for Reservation.Kind.
-type ReservationKind string
-
-// ReservationRequest defines model for ReservationRequest.
-type ReservationRequest struct {
-	// Duration A Go duration string such as `30m` or `2h`, greater than zero.
-	Duration *Duration `json:"duration,omitempty"`
-	Group    *ID       `json:"group,omitempty"`
-	Reason   *Reason   `json:"reason,omitempty"`
-	User     ID        `json:"user"`
-}
-
-// ReservationUpdate defines model for ReservationUpdate.
-type ReservationUpdate struct {
-	// ExtendBy Extend a timed reservation by this much, at most 24h.
-	ExtendBy *Duration `json:"extend_by,omitempty"`
-	Group    *ID       `json:"group,omitempty"`
-
-	// Reason The new note. An empty string clears it.
-	Reason *Reason `json:"reason,omitempty"`
-
-	// StartAt The `start_at` of the reservation this change is meant for. When it does not match the active
-	// reservation, the change is rejected with 409 so it never applies to a newer reservation.
-	StartAt *time.Time `json:"start_at,omitempty"`
-}
-
-// SelfReservationPolicyRequest defines model for SelfReservationPolicyRequest.
-type SelfReservationPolicyRequest struct {
-	// MaxDuration Maximum duration for a portal self-reservation (at least 1s, such as "30m" or "2h"),
-	// or "0s" / "off" to disable self-reservations for every user. Does not cancel an
-	// already-active reservation.
-	MaxDuration string `json:"max_duration"`
-}
-
 // SharedModelUsage defines model for SharedModelUsage.
 type SharedModelUsage struct {
 	ActiveSeconds   float64   `json:"active_seconds"`
@@ -988,25 +922,21 @@ type SharedUserEntry struct {
 // Status defines model for Status.
 type Status struct {
 	// AutoReserveCooldown A Go duration string such as `30m` or `2h`, greater than zero.
-	AutoReserveCooldown *Duration   `json:"auto_reserve_cooldown,omitempty"`
-	Concurrency         Concurrency `json:"concurrency"`
+	AutoReserveCooldown *Duration `json:"auto_reserve_cooldown,omitempty"`
 
-	// Groups Per-group contention, capacity, and reservation status for all configured groups.
+	// AutoReserveHold The active Auto-Reserve hold, or null when the upstream is open to everyone.
+	AutoReserveHold *AutoReserveHold `json:"auto_reserve_hold"`
+	Concurrency     Concurrency      `json:"concurrency"`
+
+	// Groups Per-group contention, capacity, and Auto-Reserve status for all configured groups.
 	Groups      *[]GroupStatus `json:"groups,omitempty"`
 	Maintenance Maintenance    `json:"maintenance"`
-
-	// MemberReservationMaxDuration A Go duration string such as `30m` or `2h`, greater than zero.
-	MemberReservationMaxDuration        *Duration `json:"member_reservation_max_duration,omitempty"`
-	MemberReservationMaxDurationSeconds *int      `json:"member_reservation_max_duration_seconds,omitempty"`
-	Models                              []Model   `json:"models"`
-	Now                                 time.Time `json:"now"`
+	Models      []Model        `json:"models"`
+	Now         time.Time      `json:"now"`
 
 	// Queue Requests currently waiting in group fair queues (admin only).
 	Queue    *[]QueuedRequest `json:"queue,omitempty"`
 	Requests []ActiveRequest  `json:"requests"`
-
-	// Reservation The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone.
-	Reservation *Reservation `json:"reservation"`
 
 	// StaleModels Models in the stored state that the upstream no longer returns.
 	StaleModels []string  `json:"stale_models"`
@@ -1160,11 +1090,13 @@ type UsageTimeseries struct {
 
 // User defines model for User.
 type User struct {
-	// Access The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
+	// Access The user's Auto-Reserve and pause state. Maintenance is reported separately in `maintenance` and
 	// rejects every request while enabled.
-	Access       UserAccess      `json:"access"`
-	ActiveModels *[]string       `json:"active_models,omitempty"`
-	AutoReserve  UserAutoReserve `json:"auto_reserve"`
+	Access       UserAccess `json:"access"`
+	ActiveModels *[]string  `json:"active_models,omitempty"`
+
+	// AutoReserveCooldown Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`.
+	AutoReserveCooldown *Duration `json:"auto_reserve_cooldown,omitempty"`
 
 	// AvailableAt Earliest estimated time when the user can run inference. Absent when available now or indefinite.
 	AvailableAt *time.Time    `json:"available_at,omitempty"`
@@ -1172,35 +1104,25 @@ type User struct {
 	Clients     []Client      `json:"clients"`
 	Id          ID            `json:"id"`
 
-	// Indefinite True when the user is unavailable indefinitely (manual reservation, pause, or maintenance).
+	// Indefinite True when the user is unavailable indefinitely (pause or maintenance).
 	Indefinite *bool      `json:"indefinite,omitempty"`
 	LastActive *time.Time `json:"last_active,omitempty"`
 	Name       string     `json:"name"`
 	Pause      *Pause     `json:"pause,omitempty"`
 
 	// Provisioned True when this user was auto-provisioned from trusted_header and persisted in state.yaml.
-	Provisioned *bool    `json:"provisioned,omitempty"`
-	Role        UserRole `json:"role"`
-
-	// SelfReserve Whether this user is allowed to place bounded self-reservations when globally enabled.
-	SelfReserve     bool  `json:"self_reserve"`
-	SessionRequests int64 `json:"session_requests"`
-	SessionTokens   int64 `json:"session_tokens"`
+	Provisioned     *bool    `json:"provisioned,omitempty"`
+	Role            UserRole `json:"role"`
+	SessionRequests int64    `json:"session_requests"`
+	SessionTokens   int64    `json:"session_tokens"`
 }
 
-// UserAccess The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
+// UserAccess The user's Auto-Reserve and pause state. Maintenance is reported separately in `maintenance` and
 // rejects every request while enabled.
 type UserAccess string
 
 // UserRole defines model for User.Role.
 type UserRole string
-
-// UserAutoReserve defines model for UserAutoReserve.
-type UserAutoReserve struct {
-	// Cooldown Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`.
-	Cooldown *Duration `json:"cooldown,omitempty"`
-	Enabled  bool      `json:"enabled"`
-}
 
 // UserBudget defines model for UserBudget.
 type UserBudget struct {
@@ -1234,11 +1156,6 @@ type UserModelAccessRule struct {
 	// Model A model ID as the upstream lists it, such as `org/model`.
 	Model ModelID `json:"model"`
 	User  ID      `json:"user"`
-}
-
-// UserSelfReserveRequest defines model for UserSelfReserveRequest.
-type UserSelfReserveRequest struct {
-	Enabled bool `json:"enabled"`
 }
 
 // UserUsage defines model for UserUsage.
@@ -1305,6 +1222,15 @@ type GetActivityParams struct {
 	PortalView *bool `form:"portal_view,omitempty" json:"portal_view,omitempty"`
 }
 
+// ReleaseAutoReserveParams defines parameters for ReleaseAutoReserve.
+type ReleaseAutoReserveParams struct {
+	// User Release only if this user is the holder. Without it, any holder's Auto-Reserve is released.
+	User *ID `form:"user,omitempty" json:"user,omitempty"`
+
+	// Group Target contention group ID (required when multiple groups are configured).
+	Group *ID `form:"group,omitempty" json:"group,omitempty"`
+}
+
 // PruneModelParams defines parameters for PruneModel.
 type PruneModelParams struct {
 	Model ModelID `form:"model" json:"model"`
@@ -1313,15 +1239,6 @@ type PruneModelParams struct {
 // AbortRequestsParams defines parameters for AbortRequests.
 type AbortRequestsParams struct {
 	// Group Optional contention group ID. When omitted, cancels targeted requests across all groups.
-	Group *ID `form:"group,omitempty" json:"group,omitempty"`
-}
-
-// CancelReservationParams defines parameters for CancelReservation.
-type CancelReservationParams struct {
-	// User Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled.
-	User *ID `form:"user,omitempty" json:"user,omitempty"`
-
-	// Group Target contention group ID (required when multiple groups are configured).
 	Group *ID `form:"group,omitempty" json:"group,omitempty"`
 }
 
@@ -1345,6 +1262,9 @@ type GetUsageParams struct {
 	TzOffsetMinutes *int          `form:"tz_offset_minutes,omitempty" json:"tz_offset_minutes,omitempty"`
 }
 
+// SetClientAutoReserveJSONRequestBody defines body for SetClientAutoReserve for application/json ContentType.
+type SetClientAutoReserveJSONRequestBody = ClientAutoReserveRequest
+
 // SetGroupCapacityJSONRequestBody defines body for SetGroupCapacity for application/json ContentType.
 type SetGroupCapacityJSONRequestBody = GroupCapacityRequest
 
@@ -1357,26 +1277,14 @@ type SetModelAccessJSONRequestBody = ModelAccessRequest
 // SetUserModelAccessJSONRequestBody defines body for SetUserModelAccess for application/json ContentType.
 type SetUserModelAccessJSONRequestBody = UserModelAccessRequest
 
-// SetSelfReservationPolicyJSONRequestBody defines body for SetSelfReservationPolicy for application/json ContentType.
-type SetSelfReservationPolicyJSONRequestBody = SelfReservationPolicyRequest
-
-// UpdateReservationJSONRequestBody defines body for UpdateReservation for application/json ContentType.
-type UpdateReservationJSONRequestBody = ReservationUpdate
-
-// SetReservationJSONRequestBody defines body for SetReservation for application/json ContentType.
-type SetReservationJSONRequestBody = ReservationRequest
-
 // RenameUserJSONRequestBody defines body for RenameUser for application/json ContentType.
 type RenameUserJSONRequestBody = RenameUserRequest
 
-// SetUserAutoReserveJSONRequestBody defines body for SetUserAutoReserve for application/json ContentType.
-type SetUserAutoReserveJSONRequestBody = AutoReserveRequest
+// SetUserAutoReserveCooldownJSONRequestBody defines body for SetUserAutoReserveCooldown for application/json ContentType.
+type SetUserAutoReserveCooldownJSONRequestBody = AutoReserveCooldownRequest
 
 // PauseUserJSONRequestBody defines body for PauseUser for application/json ContentType.
 type PauseUserJSONRequestBody = PauseRequest
-
-// SetUserSelfReserveJSONRequestBody defines body for SetUserSelfReserve for application/json ContentType.
-type SetUserSelfReserveJSONRequestBody = UserSelfReserveRequest
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -1462,10 +1370,40 @@ type ClientInterface interface {
 	// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
 	GetActivity(ctx context.Context, id int64, params *GetActivityParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ReleaseAutoReserve Release the active Auto-Reserve hold.
+	//
+	// Opens the group to other users right away. The holder's running requests continue, and their next
+	// triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
+	//
+	// Corresponds with DELETE /auto-reserve (the `ReleaseAutoReserve` operationId).
+	ReleaseAutoReserve(ctx context.Context, params *ReleaseAutoReserveParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 	//
 	// Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
 	RevokeClientKey(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetClientAutoReserveWithBody Set whether requests of a client claim the server for its user.
+	//
+	// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+	// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+	// is released when none of their clients claims the server anymore.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
+	SetClientAutoReserveWithBody(ctx context.Context, id ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetClientAutoReserve Set whether requests of a client claim the server for its user.
+	//
+	// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+	// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+	// is released when none of their clients claims the server anymore.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
+	SetClientAutoReserve(ctx context.Context, id ID, body SetClientAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetConfig Return the effective configuration with secrets redacted.
 	//
@@ -1573,36 +1511,9 @@ type ClientInterface interface {
 	// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
 	GetOpenAPISpec(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ResetSelfReservationPolicy Clear the runtime override so policy.member_reservation_max_duration applies.
-	//
-	// Corresponds with DELETE /policy/self-reservation (the `ResetSelfReservationPolicy` operationId).
-	ResetSelfReservationPolicy(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetSelfReservationPolicyWithBody Set or disable the global maximum duration for portal self-reservations.
-	//
-	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-	// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-	// every user without canceling an already-active reservation.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
-	SetSelfReservationPolicyWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
-	//
-	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-	// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-	// every user without canceling an already-active reservation.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
-	SetSelfReservationPolicy(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// AbortRequests Cancel in-flight and queued requests.
 	//
-	// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+	// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
 	// holder, if any, keep running or waiting.
 	//
 	// Corresponds with DELETE /requests (the `AbortRequests` operationId).
@@ -1612,47 +1523,6 @@ type ClientInterface interface {
 	//
 	// Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
 	CancelRequest(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CancelReservation Cancel the active manual reservation or Auto-Reserve.
-	//
-	// Corresponds with DELETE /reservation (the `CancelReservation` operationId).
-	CancelReservation(ctx context.Context, params *CancelReservationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UpdateReservationWithBody Extend the active manual reservation or change its note.
-	//
-	// Exactly one of `extend_by` or `reason` must be set.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
-	UpdateReservationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UpdateReservation Extend the active manual reservation or change its note.
-	//
-	// Exactly one of `extend_by` or `reason` must be set.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
-	UpdateReservation(ctx context.Context, body UpdateReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetReservationWithBody Reserve the upstream exclusively for one user.
-	//
-	// Replaces any active manual reservation or Auto-Reserve.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /reservation (the `SetReservation` operationId).
-	SetReservationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetReservation Reserve the upstream exclusively for one user.
-	//
-	// Replaces any active manual reservation or Auto-Reserve.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /reservation (the `SetReservation` operationId).
-	SetReservation(ctx context.Context, body SetReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
 	//
@@ -1699,29 +1569,28 @@ type ClientInterface interface {
 	// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
 	RenameUser(ctx context.Context, user UserID, body RenameUserJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetUserAutoReserveWithBody Turn a user's Auto-Reserve on or off, or set its cooldown.
+	// ResetUserAutoReserveCooldown Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
 	//
-	// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-	// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-	// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-	// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+	// Corresponds with DELETE /users/{user}/auto-reserve-cooldown (the `ResetUserAutoReserveCooldown` operationId).
+	ResetUserAutoReserveCooldown(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetUserAutoReserveCooldownWithBody Set how long the server is held after a user's last triggering request.
+	//
+	// The change applies when the next triggering request ends, without extending a hold that is already running out.
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
-	SetUserAutoReserveWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
+	SetUserAutoReserveCooldownWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
+	// SetUserAutoReserveCooldown Set how long the server is held after a user's last triggering request.
 	//
-	// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-	// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-	// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-	// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+	// The change applies when the next triggering request ends, without extending a hold that is already running out.
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
-	SetUserAutoReserve(ctx context.Context, user UserID, body SetUserAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
+	SetUserAutoReserveCooldown(ctx context.Context, user UserID, body SetUserAutoReserveCooldownJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ResetUserBudgets Reset all rolling usage budgets for one user.
 	//
@@ -1757,37 +1626,10 @@ type ClientInterface interface {
 	// GetUserPortalPreview Return the server-computed member portal status projection for one user.
 	//
 	// Used by the admin UI "View as user" preview so it shares the exact same server-side
-	// access, group, reservation, and budget evaluation as /api/v1/me/status.
+	// access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
 	//
 	// Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
 	GetUserPortalPreview(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ResetUserSelfReserve Clear the runtime self-reserve override so users.<id>.self_reserve applies.
-	//
-	// Corresponds with DELETE /users/{user}/self-reserve (the `ResetUserSelfReserve` operationId).
-	ResetUserSelfReserve(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetUserSelfReserveWithBody Allow or disallow portal self-reservations for one user.
-	//
-	// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-	// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-	// self-reservations without canceling an already-active reservation.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
-	SetUserSelfReserveWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
-	//
-	// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-	// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-	// self-reservations without canceling an already-active reservation.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
-	SetUserSelfReserve(ctx context.Context, user UserID, body SetUserSelfReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
@@ -1820,11 +1662,71 @@ func (c *ControlClient) GetActivity(ctx context.Context, id int64, params *GetAc
 	return c.Client.Do(req)
 }
 
+// ReleaseAutoReserve Release the active Auto-Reserve hold.
+//
+// Opens the group to other users right away. The holder's running requests continue, and their next
+// triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
+//
+// Corresponds with DELETE /auto-reserve (the `ReleaseAutoReserve` operationId).
+func (c *ControlClient) ReleaseAutoReserve(ctx context.Context, params *ReleaseAutoReserveParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseAutoReserveRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 //
 // Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
 func (c *ControlClient) RevokeClientKey(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRevokeClientKeyRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetClientAutoReserveWithBody Set whether requests of a client claim the server for its user.
+//
+// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+// is released when none of their clients claims the server anymore.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
+func (c *ControlClient) SetClientAutoReserveWithBody(ctx context.Context, id ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetClientAutoReserveRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetClientAutoReserve Set whether requests of a client claim the server for its user.
+//
+// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+// is released when none of their clients claims the server anymore.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
+func (c *ControlClient) SetClientAutoReserve(ctx context.Context, id ID, body SetClientAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetClientAutoReserveRequest(c.Server, id, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2081,66 +1983,9 @@ func (c *ControlClient) GetOpenAPISpec(ctx context.Context, reqEditors ...Reques
 	return c.Client.Do(req)
 }
 
-// ResetSelfReservationPolicy Clear the runtime override so policy.member_reservation_max_duration applies.
-//
-// Corresponds with DELETE /policy/self-reservation (the `ResetSelfReservationPolicy` operationId).
-func (c *ControlClient) ResetSelfReservationPolicy(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewResetSelfReservationPolicyRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetSelfReservationPolicyWithBody Set or disable the global maximum duration for portal self-reservations.
-//
-// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-// every user without canceling an already-active reservation.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
-func (c *ControlClient) SetSelfReservationPolicyWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetSelfReservationPolicyRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
-//
-// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-// every user without canceling an already-active reservation.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
-func (c *ControlClient) SetSelfReservationPolicy(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetSelfReservationPolicyRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
 // AbortRequests Cancel in-flight and queued requests.
 //
-// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
 // holder, if any, keep running or waiting.
 //
 // Corresponds with DELETE /requests (the `AbortRequests` operationId).
@@ -2161,97 +2006,6 @@ func (c *ControlClient) AbortRequests(ctx context.Context, params *AbortRequests
 // Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
 func (c *ControlClient) CancelRequest(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCancelRequestRequest(c.Server, id)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CancelReservation Cancel the active manual reservation or Auto-Reserve.
-//
-// Corresponds with DELETE /reservation (the `CancelReservation` operationId).
-func (c *ControlClient) CancelReservation(ctx context.Context, params *CancelReservationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCancelReservationRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// UpdateReservationWithBody Extend the active manual reservation or change its note.
-//
-// Exactly one of `extend_by` or `reason` must be set.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
-func (c *ControlClient) UpdateReservationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUpdateReservationRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// UpdateReservation Extend the active manual reservation or change its note.
-//
-// Exactly one of `extend_by` or `reason` must be set.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
-func (c *ControlClient) UpdateReservation(ctx context.Context, body UpdateReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUpdateReservationRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetReservationWithBody Reserve the upstream exclusively for one user.
-//
-// Replaces any active manual reservation or Auto-Reserve.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /reservation (the `SetReservation` operationId).
-func (c *ControlClient) SetReservationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetReservationRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetReservation Reserve the upstream exclusively for one user.
-//
-// Replaces any active manual reservation or Auto-Reserve.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /reservation (the `SetReservation` operationId).
-func (c *ControlClient) SetReservation(ctx context.Context, body SetReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetReservationRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2367,18 +2121,11 @@ func (c *ControlClient) RenameUser(ctx context.Context, user UserID, body Rename
 	return c.Client.Do(req)
 }
 
-// SetUserAutoReserveWithBody Turn a user's Auto-Reserve on or off, or set its cooldown.
+// ResetUserAutoReserveCooldown Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
 //
-// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
-func (c *ControlClient) SetUserAutoReserveWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetUserAutoReserveRequestWithBody(c.Server, user, contentType, body)
+// Corresponds with DELETE /users/{user}/auto-reserve-cooldown (the `ResetUserAutoReserveCooldown` operationId).
+func (c *ControlClient) ResetUserAutoReserveCooldown(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResetUserAutoReserveCooldownRequest(c.Server, user)
 	if err != nil {
 		return nil, err
 	}
@@ -2389,18 +2136,34 @@ func (c *ControlClient) SetUserAutoReserveWithBody(ctx context.Context, user Use
 	return c.Client.Do(req)
 }
 
-// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
+// SetUserAutoReserveCooldownWithBody Set how long the server is held after a user's last triggering request.
 //
-// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+// The change applies when the next triggering request ends, without extending a hold that is already running out.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
+func (c *ControlClient) SetUserAutoReserveCooldownWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserAutoReserveCooldownRequestWithBody(c.Server, user, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetUserAutoReserveCooldown Set how long the server is held after a user's last triggering request.
+//
+// The change applies when the next triggering request ends, without extending a hold that is already running out.
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
-func (c *ControlClient) SetUserAutoReserve(ctx context.Context, user UserID, body SetUserAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetUserAutoReserveRequest(c.Server, user, body)
+// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
+func (c *ControlClient) SetUserAutoReserveCooldown(ctx context.Context, user UserID, body SetUserAutoReserveCooldownJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetUserAutoReserveCooldownRequest(c.Server, user, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2485,68 +2248,11 @@ func (c *ControlClient) PauseUser(ctx context.Context, user UserID, body PauseUs
 // GetUserPortalPreview Return the server-computed member portal status projection for one user.
 //
 // Used by the admin UI "View as user" preview so it shares the exact same server-side
-// access, group, reservation, and budget evaluation as /api/v1/me/status.
+// access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
 //
 // Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
 func (c *ControlClient) GetUserPortalPreview(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetUserPortalPreviewRequest(c.Server, user)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ResetUserSelfReserve Clear the runtime self-reserve override so users.<id>.self_reserve applies.
-//
-// Corresponds with DELETE /users/{user}/self-reserve (the `ResetUserSelfReserve` operationId).
-func (c *ControlClient) ResetUserSelfReserve(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewResetUserSelfReserveRequest(c.Server, user)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetUserSelfReserveWithBody Allow or disallow portal self-reservations for one user.
-//
-// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-// self-reservations without canceling an already-active reservation.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
-func (c *ControlClient) SetUserSelfReserveWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetUserSelfReserveRequestWithBody(c.Server, user, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
-//
-// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-// self-reservations without canceling an already-active reservation.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
-func (c *ControlClient) SetUserSelfReserve(ctx context.Context, user UserID, body SetUserSelfReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetUserSelfReserveRequest(c.Server, user, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2828,6 +2534,72 @@ func NewGetActivityRequest(server string, id int64, params *GetActivityParams) (
 	return req, nil
 }
 
+// NewReleaseAutoReserveRequest constructs an http.Request for the ReleaseAutoReserve method
+func NewReleaseAutoReserveRequest(server string, params *ReleaseAutoReserveParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/auto-reserve"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.User != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user", *params.User, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Group != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "group", *params.Group, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewRevokeClientKeyRequest constructs an http.Request for the RevokeClientKey method
 func NewRevokeClientKeyRequest(server string, id ID) (*http.Request, error) {
 	var err error
@@ -2858,6 +2630,53 @@ func NewRevokeClientKeyRequest(server string, id ID) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewSetClientAutoReserveRequest calls the generic SetClientAutoReserve builder with application/json body
+func NewSetClientAutoReserveRequest(server string, id ID, body SetClientAutoReserveJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetClientAutoReserveRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewSetClientAutoReserveRequestWithBody constructs an http.Request for the SetClientAutoReserve method, with any body, and a specified content type
+func NewSetClientAutoReserveRequestWithBody(server string, id ID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/clients/" + pathParam0 + "/auto-reserve"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -3221,73 +3040,6 @@ func NewGetOpenAPISpecRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
-// NewResetSelfReservationPolicyRequest constructs an http.Request for the ResetSelfReservationPolicy method
-func NewResetSelfReservationPolicyRequest(server string) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/policy/self-reservation"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewSetSelfReservationPolicyRequest calls the generic SetSelfReservationPolicy builder with application/json body
-func NewSetSelfReservationPolicyRequest(server string, body SetSelfReservationPolicyJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewSetSelfReservationPolicyRequestWithBody(server, "application/json", bodyReader)
-}
-
-// NewSetSelfReservationPolicyRequestWithBody constructs an http.Request for the SetSelfReservationPolicy method, with any body, and a specified content type
-func NewSetSelfReservationPolicyRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/policy/self-reservation"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
 // NewAbortRequestsRequest constructs an http.Request for the AbortRequests method
 func NewAbortRequestsRequest(server string, params *AbortRequestsParams) (*http.Request, error) {
 	var err error
@@ -3372,152 +3124,6 @@ func NewCancelRequestRequest(server string, id int64) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	return req, nil
-}
-
-// NewCancelReservationRequest constructs an http.Request for the CancelReservation method
-func NewCancelReservationRequest(server string, params *CancelReservationParams) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/reservation"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		// queryValues collects non-styled parameters (passthrough, JSON)
-		// that are safe to round-trip through url.Values.Encode().
-		queryValues := queryURL.Query()
-		// rawQueryFragments collects pre-encoded query fragments from
-		// styled parameters, preserving literal commas as delimiters
-		// per the OpenAPI spec (e.g. "color=blue,black,brown").
-		var rawQueryFragments []string
-
-		if params.User != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user", *params.User, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.Group != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "group", *params.Group, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if encoded := queryValues.Encode(); encoded != "" {
-			rawQueryFragments = append(rawQueryFragments, encoded)
-		}
-		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
-	}
-
-	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewUpdateReservationRequest calls the generic UpdateReservation builder with application/json body
-func NewUpdateReservationRequest(server string, body UpdateReservationJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUpdateReservationRequestWithBody(server, "application/json", bodyReader)
-}
-
-// NewUpdateReservationRequestWithBody constructs an http.Request for the UpdateReservation method, with any body, and a specified content type
-func NewUpdateReservationRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/reservation"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
-// NewSetReservationRequest calls the generic SetReservation builder with application/json body
-func NewSetReservationRequest(server string, body SetReservationJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewSetReservationRequestWithBody(server, "application/json", bodyReader)
-}
-
-// NewSetReservationRequestWithBody constructs an http.Request for the SetReservation method, with any body, and a specified content type
-func NewSetReservationRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/reservation"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -3858,19 +3464,8 @@ func NewRenameUserRequestWithBody(server string, user UserID, contentType string
 	return req, nil
 }
 
-// NewSetUserAutoReserveRequest calls the generic SetUserAutoReserve builder with application/json body
-func NewSetUserAutoReserveRequest(server string, user UserID, body SetUserAutoReserveJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewSetUserAutoReserveRequestWithBody(server, user, "application/json", bodyReader)
-}
-
-// NewSetUserAutoReserveRequestWithBody constructs an http.Request for the SetUserAutoReserve method, with any body, and a specified content type
-func NewSetUserAutoReserveRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
+// NewResetUserAutoReserveCooldownRequest constructs an http.Request for the ResetUserAutoReserveCooldown method
+func NewResetUserAutoReserveCooldownRequest(server string, user UserID) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -3885,7 +3480,52 @@ func NewSetUserAutoReserveRequestWithBody(server string, user UserID, contentTyp
 		return nil, err
 	}
 
-	operationPath := "/users/" + pathParam0 + "/auto-reserve"
+	operationPath := "/users/" + pathParam0 + "/auto-reserve-cooldown"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetUserAutoReserveCooldownRequest calls the generic SetUserAutoReserveCooldown builder with application/json body
+func NewSetUserAutoReserveCooldownRequest(server string, user UserID, body SetUserAutoReserveCooldownJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetUserAutoReserveCooldownRequestWithBody(server, user, "application/json", bodyReader)
+}
+
+// NewSetUserAutoReserveCooldownRequestWithBody constructs an http.Request for the SetUserAutoReserveCooldown method, with any body, and a specified content type
+func NewSetUserAutoReserveCooldownRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/auto-reserve-cooldown"
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -4054,87 +3694,6 @@ func NewGetUserPortalPreviewRequest(server string, user UserID) (*http.Request, 
 	return req, nil
 }
 
-// NewResetUserSelfReserveRequest constructs an http.Request for the ResetUserSelfReserve method
-func NewResetUserSelfReserveRequest(server string, user UserID) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/users/" + pathParam0 + "/self-reserve"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewSetUserSelfReserveRequest calls the generic SetUserSelfReserve builder with application/json body
-func NewSetUserSelfReserveRequest(server string, user UserID, body SetUserSelfReserveJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewSetUserSelfReserveRequestWithBody(server, user, "application/json", bodyReader)
-}
-
-// NewSetUserSelfReserveRequestWithBody constructs an http.Request for the SetUserSelfReserve method, with any body, and a specified content type
-func NewSetUserSelfReserveRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/users/" + pathParam0 + "/self-reserve"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
 func (c *ControlClient) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
 	for _, r := range c.RequestEditors {
 		if err := r(ctx, req); err != nil {
@@ -4193,12 +3752,44 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
 	GetActivityWithResponse(ctx context.Context, id int64, params *GetActivityParams, reqEditors ...RequestEditorFn) (*GetActivityHTTPResponse, error)
 
+	// ReleaseAutoReserveWithResponse Release the active Auto-Reserve hold.
+	//
+	// Opens the group to other users right away. The holder's running requests continue, and their next
+	// triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /auto-reserve (the `ReleaseAutoReserve` operationId).
+	ReleaseAutoReserveWithResponse(ctx context.Context, params *ReleaseAutoReserveParams, reqEditors ...RequestEditorFn) (*ReleaseAutoReserveHTTPResponse, error)
+
 	// RevokeClientKeyWithResponse Revoke a runtime-created API key client belonging to any user.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
 	RevokeClientKeyWithResponse(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*RevokeClientKeyHTTPResponse, error)
+
+	// SetClientAutoReserveWithBodyWithResponse Set whether requests of a client claim the server for its user.
+	//
+	// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+	// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+	// is released when none of their clients claims the server anymore.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
+	SetClientAutoReserveWithBodyWithResponse(ctx context.Context, id ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetClientAutoReserveHTTPResponse, error)
+
+	// SetClientAutoReserveWithResponse Set whether requests of a client claim the server for its user.
+	//
+	// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+	// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+	// is released when none of their clients claims the server anymore.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
+	SetClientAutoReserveWithResponse(ctx context.Context, id ID, body SetClientAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetClientAutoReserveHTTPResponse, error)
 
 	// GetConfigWithResponse Return the effective configuration with secrets redacted.
 	//
@@ -4318,38 +3909,9 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
 	GetOpenAPISpecWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOpenAPISpecHTTPResponse, error)
 
-	// ResetSelfReservationPolicyWithResponse Clear the runtime override so policy.member_reservation_max_duration applies.
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with DELETE /policy/self-reservation (the `ResetSelfReservationPolicy` operationId).
-	ResetSelfReservationPolicyWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ResetSelfReservationPolicyHTTPResponse, error)
-
-	// SetSelfReservationPolicyWithBodyWithResponse Set or disable the global maximum duration for portal self-reservations.
-	//
-	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-	// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-	// every user without canceling an already-active reservation.
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
-	SetSelfReservationPolicyWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error)
-
-	// SetSelfReservationPolicyWithResponse Set or disable the global maximum duration for portal self-reservations.
-	//
-	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-	// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-	// every user without canceling an already-active reservation.
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
-	SetSelfReservationPolicyWithResponse(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error)
-
 	// AbortRequestsWithResponse Cancel in-flight and queued requests.
 	//
-	// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+	// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
 	// holder, if any, keep running or waiting.
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -4363,49 +3925,6 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with DELETE /requests/{id} (the `CancelRequest` operationId).
 	CancelRequestWithResponse(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*CancelRequestHTTPResponse, error)
-
-	// CancelReservationWithResponse Cancel the active manual reservation or Auto-Reserve.
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with DELETE /reservation (the `CancelReservation` operationId).
-	CancelReservationWithResponse(ctx context.Context, params *CancelReservationParams, reqEditors ...RequestEditorFn) (*CancelReservationHTTPResponse, error)
-
-	// UpdateReservationWithBodyWithResponse Extend the active manual reservation or change its note.
-	//
-	// Exactly one of `extend_by` or `reason` must be set.
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
-	UpdateReservationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateReservationHTTPResponse, error)
-
-	// UpdateReservationWithResponse Extend the active manual reservation or change its note.
-	//
-	// Exactly one of `extend_by` or `reason` must be set.
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
-	UpdateReservationWithResponse(ctx context.Context, body UpdateReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateReservationHTTPResponse, error)
-
-	// SetReservationWithBodyWithResponse Reserve the upstream exclusively for one user.
-	//
-	// Replaces any active manual reservation or Auto-Reserve.
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /reservation (the `SetReservation` operationId).
-	SetReservationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetReservationHTTPResponse, error)
-
-	// SetReservationWithResponse Reserve the upstream exclusively for one user.
-	//
-	// Replaces any active manual reservation or Auto-Reserve.
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /reservation (the `SetReservation` operationId).
-	SetReservationWithResponse(ctx context.Context, body SetReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*SetReservationHTTPResponse, error)
 
 	// GetSharedUsageWithResponse Return server-redacted usage analytics suitable for peer comparisons.
 	//
@@ -4460,29 +3979,30 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
 	RenameUserWithResponse(ctx context.Context, user UserID, body RenameUserJSONRequestBody, reqEditors ...RequestEditorFn) (*RenameUserHTTPResponse, error)
 
-	// SetUserAutoReserveWithBodyWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
+	// ResetUserAutoReserveCooldownWithResponse Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
 	//
-	// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-	// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-	// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-	// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /users/{user}/auto-reserve-cooldown (the `ResetUserAutoReserveCooldown` operationId).
+	ResetUserAutoReserveCooldownWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserAutoReserveCooldownHTTPResponse, error)
+
+	// SetUserAutoReserveCooldownWithBodyWithResponse Set how long the server is held after a user's last triggering request.
+	//
+	// The change applies when the next triggering request ends, without extending a hold that is already running out.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
-	SetUserAutoReserveWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserAutoReserveHTTPResponse, error)
+	// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
+	SetUserAutoReserveCooldownWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserAutoReserveCooldownHTTPResponse, error)
 
-	// SetUserAutoReserveWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
+	// SetUserAutoReserveCooldownWithResponse Set how long the server is held after a user's last triggering request.
 	//
-	// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-	// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-	// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-	// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+	// The change applies when the next triggering request ends, without extending a hold that is already running out.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
-	SetUserAutoReserveWithResponse(ctx context.Context, user UserID, body SetUserAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserAutoReserveHTTPResponse, error)
+	// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
+	SetUserAutoReserveCooldownWithResponse(ctx context.Context, user UserID, body SetUserAutoReserveCooldownJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserAutoReserveCooldownHTTPResponse, error)
 
 	// ResetUserBudgetsWithResponse Reset all rolling usage budgets for one user.
 	//
@@ -4522,41 +4042,12 @@ type ClientWithResponsesInterface interface {
 	// GetUserPortalPreviewWithResponse Return the server-computed member portal status projection for one user.
 	//
 	// Used by the admin UI "View as user" preview so it shares the exact same server-side
-	// access, group, reservation, and budget evaluation as /api/v1/me/status.
+	// access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
 	GetUserPortalPreviewWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*GetUserPortalPreviewHTTPResponse, error)
-
-	// ResetUserSelfReserveWithResponse Clear the runtime self-reserve override so users.<id>.self_reserve applies.
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with DELETE /users/{user}/self-reserve (the `ResetUserSelfReserve` operationId).
-	ResetUserSelfReserveWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserSelfReserveHTTPResponse, error)
-
-	// SetUserSelfReserveWithBodyWithResponse Allow or disallow portal self-reservations for one user.
-	//
-	// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-	// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-	// self-reservations without canceling an already-active reservation.
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
-	SetUserSelfReserveWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserSelfReserveHTTPResponse, error)
-
-	// SetUserSelfReserveWithResponse Allow or disallow portal self-reservations for one user.
-	//
-	// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-	// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-	// self-reservations without canceling an already-active reservation.
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
-	SetUserSelfReserveWithResponse(ctx context.Context, user UserID, body SetUserSelfReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserSelfReserveHTTPResponse, error)
 }
 
 type ListActivityHTTPResponse struct {
@@ -4662,6 +4153,54 @@ func (r GetActivityHTTPResponse) ContentType() string {
 	return ""
 }
 
+type ReleaseAutoReserveHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ReleaseAutoReserveHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ReleaseAutoReserveHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r ReleaseAutoReserveHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReleaseAutoReserveHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReleaseAutoReserveHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReleaseAutoReserveHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type RevokeClientKeyHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4704,6 +4243,54 @@ func (r RevokeClientKeyHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r RevokeClientKeyHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetClientAutoReserveHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetClientAutoReserveHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetClientAutoReserveHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetClientAutoReserveHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetClientAutoReserveHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetClientAutoReserveHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetClientAutoReserveHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -5162,81 +4749,6 @@ func (r GetOpenAPISpecHTTPResponse) ContentType() string {
 	return ""
 }
 
-type ResetSelfReservationPolicyHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r ResetSelfReservationPolicyHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r ResetSelfReservationPolicyHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r ResetSelfReservationPolicyHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ResetSelfReservationPolicyHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type SetSelfReservationPolicyHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON400 the response for an HTTP 400 `application/json` response
-	JSON400 *BadRequest
-}
-
-// GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r SetSelfReservationPolicyHTTPResponse) GetJSON400() *BadRequest {
-	return r.JSON400
-}
-
-// GetBody returns the raw response body bytes
-func (r SetSelfReservationPolicyHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r SetSelfReservationPolicyHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r SetSelfReservationPolicyHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetSelfReservationPolicyHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
 type AbortRequestsHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5334,157 +4846,6 @@ func (r CancelRequestHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r CancelRequestHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type CancelReservationHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON400 the response for an HTTP 400 `application/json` response
-	JSON400 *BadRequest
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
-}
-
-// GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r CancelReservationHTTPResponse) GetJSON400() *BadRequest {
-	return r.JSON400
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r CancelReservationHTTPResponse) GetJSON404() *NotFound {
-	return r.JSON404
-}
-
-// GetBody returns the raw response body bytes
-func (r CancelReservationHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r CancelReservationHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r CancelReservationHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r CancelReservationHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type UpdateReservationHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON400 the response for an HTTP 400 `application/json` response
-	JSON400 *BadRequest
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
-	// JSON409 the response for an HTTP 409 `application/json` response
-	JSON409 *Conflict
-}
-
-// GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r UpdateReservationHTTPResponse) GetJSON400() *BadRequest {
-	return r.JSON400
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r UpdateReservationHTTPResponse) GetJSON404() *NotFound {
-	return r.JSON404
-}
-
-// GetJSON409 returns the response for an HTTP 409 `application/json` response
-func (r UpdateReservationHTTPResponse) GetJSON409() *Conflict {
-	return r.JSON409
-}
-
-// GetBody returns the raw response body bytes
-func (r UpdateReservationHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r UpdateReservationHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r UpdateReservationHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r UpdateReservationHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type SetReservationHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON400 the response for an HTTP 400 `application/json` response
-	JSON400 *BadRequest
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
-}
-
-// GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r SetReservationHTTPResponse) GetJSON400() *BadRequest {
-	return r.JSON400
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r SetReservationHTTPResponse) GetJSON404() *NotFound {
-	return r.JSON404
-}
-
-// GetBody returns the raw response body bytes
-func (r SetReservationHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r SetReservationHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r SetReservationHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetReservationHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -5752,39 +5113,25 @@ func (r RenameUserHTTPResponse) ContentType() string {
 	return ""
 }
 
-type SetUserAutoReserveHTTPResponse struct {
+type ResetUserAutoReserveCooldownHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	// JSON400 the response for an HTTP 400 `application/json` response
-	JSON400 *BadRequest
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *NotFound
-	// JSON409 the response for an HTTP 409 `application/json` response
-	JSON409 *Conflict
-}
-
-// GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r SetUserAutoReserveHTTPResponse) GetJSON400() *BadRequest {
-	return r.JSON400
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r SetUserAutoReserveHTTPResponse) GetJSON404() *NotFound {
+func (r ResetUserAutoReserveCooldownHTTPResponse) GetJSON404() *NotFound {
 	return r.JSON404
 }
 
-// GetJSON409 returns the response for an HTTP 409 `application/json` response
-func (r SetUserAutoReserveHTTPResponse) GetJSON409() *Conflict {
-	return r.JSON409
-}
-
 // GetBody returns the raw response body bytes
-func (r SetUserAutoReserveHTTPResponse) GetBody() []byte {
+func (r ResetUserAutoReserveCooldownHTTPResponse) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r SetUserAutoReserveHTTPResponse) Status() string {
+func (r ResetUserAutoReserveCooldownHTTPResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -5792,7 +5139,7 @@ func (r SetUserAutoReserveHTTPResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r SetUserAutoReserveHTTPResponse) StatusCode() int {
+func (r ResetUserAutoReserveCooldownHTTPResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -5800,7 +5147,55 @@ func (r SetUserAutoReserveHTTPResponse) StatusCode() int {
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetUserAutoReserveHTTPResponse) ContentType() string {
+func (r ResetUserAutoReserveCooldownHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetUserAutoReserveCooldownHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetUserAutoReserveCooldownHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetUserAutoReserveCooldownHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetUserAutoReserveCooldownHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetUserAutoReserveCooldownHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetUserAutoReserveCooldownHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetUserAutoReserveCooldownHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -5992,95 +5387,6 @@ func (r GetUserPortalPreviewHTTPResponse) ContentType() string {
 	return ""
 }
 
-type ResetUserSelfReserveHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r ResetUserSelfReserveHTTPResponse) GetJSON404() *NotFound {
-	return r.JSON404
-}
-
-// GetBody returns the raw response body bytes
-func (r ResetUserSelfReserveHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r ResetUserSelfReserveHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r ResetUserSelfReserveHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ResetUserSelfReserveHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type SetUserSelfReserveHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON400 the response for an HTTP 400 `application/json` response
-	JSON400 *BadRequest
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
-}
-
-// GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r SetUserSelfReserveHTTPResponse) GetJSON400() *BadRequest {
-	return r.JSON400
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r SetUserSelfReserveHTTPResponse) GetJSON404() *NotFound {
-	return r.JSON404
-}
-
-// GetBody returns the raw response body bytes
-func (r SetUserSelfReserveHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r SetUserSelfReserveHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r SetUserSelfReserveHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetUserSelfReserveHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
 // ListActivityWithResponse Query retained inference request records with filters, sorting, and cursor pagination.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -6107,6 +5413,22 @@ func (c *ClientWithResponses) GetActivityWithResponse(ctx context.Context, id in
 	return ParseGetActivityHTTPResponse(rsp)
 }
 
+// ReleaseAutoReserveWithResponse Release the active Auto-Reserve hold.
+//
+// Opens the group to other users right away. The holder's running requests continue, and their next
+// triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /auto-reserve (the `ReleaseAutoReserve` operationId).
+func (c *ClientWithResponses) ReleaseAutoReserveWithResponse(ctx context.Context, params *ReleaseAutoReserveParams, reqEditors ...RequestEditorFn) (*ReleaseAutoReserveHTTPResponse, error) {
+	rsp, err := c.ReleaseAutoReserve(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReleaseAutoReserveHTTPResponse(rsp)
+}
+
 // RevokeClientKeyWithResponse Revoke a runtime-created API key client belonging to any user.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -6118,6 +5440,40 @@ func (c *ClientWithResponses) RevokeClientKeyWithResponse(ctx context.Context, i
 		return nil, err
 	}
 	return ParseRevokeClientKeyHTTPResponse(rsp)
+}
+
+// SetClientAutoReserveWithBodyWithResponse Set whether requests of a client claim the server for its user.
+//
+// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+// is released when none of their clients claims the server anymore.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
+func (c *ClientWithResponses) SetClientAutoReserveWithBodyWithResponse(ctx context.Context, id ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetClientAutoReserveHTTPResponse, error) {
+	rsp, err := c.SetClientAutoReserveWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetClientAutoReserveHTTPResponse(rsp)
+}
+
+// SetClientAutoReserveWithResponse Set whether requests of a client claim the server for its user.
+//
+// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+// is released when none of their clients claims the server anymore.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
+func (c *ClientWithResponses) SetClientAutoReserveWithResponse(ctx context.Context, id ID, body SetClientAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetClientAutoReserveHTTPResponse, error) {
+	rsp, err := c.SetClientAutoReserve(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetClientAutoReserveHTTPResponse(rsp)
 }
 
 // GetConfigWithResponse Return the effective configuration with secrets redacted.
@@ -6322,56 +5678,9 @@ func (c *ClientWithResponses) GetOpenAPISpecWithResponse(ctx context.Context, re
 	return ParseGetOpenAPISpecHTTPResponse(rsp)
 }
 
-// ResetSelfReservationPolicyWithResponse Clear the runtime override so policy.member_reservation_max_duration applies.
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with DELETE /policy/self-reservation (the `ResetSelfReservationPolicy` operationId).
-func (c *ClientWithResponses) ResetSelfReservationPolicyWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ResetSelfReservationPolicyHTTPResponse, error) {
-	rsp, err := c.ResetSelfReservationPolicy(ctx, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseResetSelfReservationPolicyHTTPResponse(rsp)
-}
-
-// SetSelfReservationPolicyWithBodyWithResponse Set or disable the global maximum duration for portal self-reservations.
-//
-// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-// every user without canceling an already-active reservation.
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
-func (c *ClientWithResponses) SetSelfReservationPolicyWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error) {
-	rsp, err := c.SetSelfReservationPolicyWithBody(ctx, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSetSelfReservationPolicyHTTPResponse(rsp)
-}
-
-// SetSelfReservationPolicyWithResponse Set or disable the global maximum duration for portal self-reservations.
-//
-// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-// changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-// every user without canceling an already-active reservation.
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /policy/self-reservation (the `SetSelfReservationPolicy` operationId).
-func (c *ClientWithResponses) SetSelfReservationPolicyWithResponse(ctx context.Context, body SetSelfReservationPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*SetSelfReservationPolicyHTTPResponse, error) {
-	rsp, err := c.SetSelfReservationPolicy(ctx, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSetSelfReservationPolicyHTTPResponse(rsp)
-}
-
 // AbortRequestsWithResponse Cancel in-flight and queued requests.
 //
-// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
 // holder, if any, keep running or waiting.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -6396,79 +5705,6 @@ func (c *ClientWithResponses) CancelRequestWithResponse(ctx context.Context, id 
 		return nil, err
 	}
 	return ParseCancelRequestHTTPResponse(rsp)
-}
-
-// CancelReservationWithResponse Cancel the active manual reservation or Auto-Reserve.
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with DELETE /reservation (the `CancelReservation` operationId).
-func (c *ClientWithResponses) CancelReservationWithResponse(ctx context.Context, params *CancelReservationParams, reqEditors ...RequestEditorFn) (*CancelReservationHTTPResponse, error) {
-	rsp, err := c.CancelReservation(ctx, params, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseCancelReservationHTTPResponse(rsp)
-}
-
-// UpdateReservationWithBodyWithResponse Extend the active manual reservation or change its note.
-//
-// Exactly one of `extend_by` or `reason` must be set.
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
-func (c *ClientWithResponses) UpdateReservationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateReservationHTTPResponse, error) {
-	rsp, err := c.UpdateReservationWithBody(ctx, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUpdateReservationHTTPResponse(rsp)
-}
-
-// UpdateReservationWithResponse Extend the active manual reservation or change its note.
-//
-// Exactly one of `extend_by` or `reason` must be set.
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PATCH /reservation (the `UpdateReservation` operationId).
-func (c *ClientWithResponses) UpdateReservationWithResponse(ctx context.Context, body UpdateReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateReservationHTTPResponse, error) {
-	rsp, err := c.UpdateReservation(ctx, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUpdateReservationHTTPResponse(rsp)
-}
-
-// SetReservationWithBodyWithResponse Reserve the upstream exclusively for one user.
-//
-// Replaces any active manual reservation or Auto-Reserve.
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /reservation (the `SetReservation` operationId).
-func (c *ClientWithResponses) SetReservationWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetReservationHTTPResponse, error) {
-	rsp, err := c.SetReservationWithBody(ctx, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSetReservationHTTPResponse(rsp)
-}
-
-// SetReservationWithResponse Reserve the upstream exclusively for one user.
-//
-// Replaces any active manual reservation or Auto-Reserve.
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /reservation (the `SetReservation` operationId).
-func (c *ClientWithResponses) SetReservationWithResponse(ctx context.Context, body SetReservationJSONRequestBody, reqEditors ...RequestEditorFn) (*SetReservationHTTPResponse, error) {
-	rsp, err := c.SetReservation(ctx, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSetReservationHTTPResponse(rsp)
 }
 
 // GetSharedUsageWithResponse Return server-redacted usage analytics suitable for peer comparisons.
@@ -6560,40 +5796,47 @@ func (c *ClientWithResponses) RenameUserWithResponse(ctx context.Context, user U
 	return ParseRenameUserHTTPResponse(rsp)
 }
 
-// SetUserAutoReserveWithBodyWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
+// ResetUserAutoReserveCooldownWithResponse Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
 //
-// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /users/{user}/auto-reserve-cooldown (the `ResetUserAutoReserveCooldown` operationId).
+func (c *ClientWithResponses) ResetUserAutoReserveCooldownWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserAutoReserveCooldownHTTPResponse, error) {
+	rsp, err := c.ResetUserAutoReserveCooldown(ctx, user, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseResetUserAutoReserveCooldownHTTPResponse(rsp)
+}
+
+// SetUserAutoReserveCooldownWithBodyWithResponse Set how long the server is held after a user's last triggering request.
+//
+// The change applies when the next triggering request ends, without extending a hold that is already running out.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
-func (c *ClientWithResponses) SetUserAutoReserveWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserAutoReserveHTTPResponse, error) {
-	rsp, err := c.SetUserAutoReserveWithBody(ctx, user, contentType, body, reqEditors...)
+// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
+func (c *ClientWithResponses) SetUserAutoReserveCooldownWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserAutoReserveCooldownHTTPResponse, error) {
+	rsp, err := c.SetUserAutoReserveCooldownWithBody(ctx, user, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetUserAutoReserveHTTPResponse(rsp)
+	return ParseSetUserAutoReserveCooldownHTTPResponse(rsp)
 }
 
-// SetUserAutoReserveWithResponse Turn a user's Auto-Reserve on or off, or set its cooldown.
+// SetUserAutoReserveCooldownWithResponse Set how long the server is held after a user's last triggering request.
 //
-// Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-// the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-// `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-// cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+// The change applies when the next triggering request ends, without extending a hold that is already running out.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with PUT /users/{user}/auto-reserve (the `SetUserAutoReserve` operationId).
-func (c *ClientWithResponses) SetUserAutoReserveWithResponse(ctx context.Context, user UserID, body SetUserAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserAutoReserveHTTPResponse, error) {
-	rsp, err := c.SetUserAutoReserve(ctx, user, body, reqEditors...)
+// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
+func (c *ClientWithResponses) SetUserAutoReserveCooldownWithResponse(ctx context.Context, user UserID, body SetUserAutoReserveCooldownJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserAutoReserveCooldownHTTPResponse, error) {
+	rsp, err := c.SetUserAutoReserveCooldown(ctx, user, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetUserAutoReserveHTTPResponse(rsp)
+	return ParseSetUserAutoReserveCooldownHTTPResponse(rsp)
 }
 
 // ResetUserBudgetsWithResponse Reset all rolling usage budgets for one user.
@@ -6658,7 +5901,7 @@ func (c *ClientWithResponses) PauseUserWithResponse(ctx context.Context, user Us
 // GetUserPortalPreviewWithResponse Return the server-computed member portal status projection for one user.
 //
 // Used by the admin UI "View as user" preview so it shares the exact same server-side
-// access, group, reservation, and budget evaluation as /api/v1/me/status.
+// access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -6669,53 +5912,6 @@ func (c *ClientWithResponses) GetUserPortalPreviewWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseGetUserPortalPreviewHTTPResponse(rsp)
-}
-
-// ResetUserSelfReserveWithResponse Clear the runtime self-reserve override so users.<id>.self_reserve applies.
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with DELETE /users/{user}/self-reserve (the `ResetUserSelfReserve` operationId).
-func (c *ClientWithResponses) ResetUserSelfReserveWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserSelfReserveHTTPResponse, error) {
-	rsp, err := c.ResetUserSelfReserve(ctx, user, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseResetUserSelfReserveHTTPResponse(rsp)
-}
-
-// SetUserSelfReserveWithBodyWithResponse Allow or disallow portal self-reservations for one user.
-//
-// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-// self-reservations without canceling an already-active reservation.
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
-func (c *ClientWithResponses) SetUserSelfReserveWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserSelfReserveHTTPResponse, error) {
-	rsp, err := c.SetUserSelfReserveWithBody(ctx, user, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSetUserSelfReserveHTTPResponse(rsp)
-}
-
-// SetUserSelfReserveWithResponse Allow or disallow portal self-reservations for one user.
-//
-// The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-// are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-// self-reservations without canceling an already-active reservation.
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /users/{user}/self-reserve (the `SetUserSelfReserve` operationId).
-func (c *ClientWithResponses) SetUserSelfReserveWithResponse(ctx context.Context, user UserID, body SetUserSelfReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserSelfReserveHTTPResponse, error) {
-	rsp, err := c.SetUserSelfReserve(ctx, user, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSetUserSelfReserveHTTPResponse(rsp)
 }
 
 // ParseListActivityHTTPResponse parses an HTTP response from a ListActivityWithResponse call
@@ -6791,6 +5987,42 @@ func ParseGetActivityHTTPResponse(rsp *http.Response) (*GetActivityHTTPResponse,
 	return response, nil
 }
 
+// ParseReleaseAutoReserveHTTPResponse parses an HTTP response from a ReleaseAutoReserveWithResponse call
+func ParseReleaseAutoReserveHTTPResponse(rsp *http.Response) (*ReleaseAutoReserveHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReleaseAutoReserveHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseRevokeClientKeyHTTPResponse parses an HTTP response from a RevokeClientKeyWithResponse call
 func ParseRevokeClientKeyHTTPResponse(rsp *http.Response) (*RevokeClientKeyHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -6800,6 +6032,42 @@ func ParseRevokeClientKeyHTTPResponse(rsp *http.Response) (*RevokeClientKeyHTTPR
 	}
 
 	response := &RevokeClientKeyHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetClientAutoReserveHTTPResponse parses an HTTP response from a SetClientAutoReserveWithResponse call
+func ParseSetClientAutoReserveHTTPResponse(rsp *http.Response) (*SetClientAutoReserveHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetClientAutoReserveHTTPResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -7144,51 +6412,6 @@ func ParseGetOpenAPISpecHTTPResponse(rsp *http.Response) (*GetOpenAPISpecHTTPRes
 	return response, nil
 }
 
-// ParseResetSelfReservationPolicyHTTPResponse parses an HTTP response from a ResetSelfReservationPolicyWithResponse call
-func ParseResetSelfReservationPolicyHTTPResponse(rsp *http.Response) (*ResetSelfReservationPolicyHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &ResetSelfReservationPolicyHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
-// ParseSetSelfReservationPolicyHTTPResponse parses an HTTP response from a SetSelfReservationPolicyWithResponse call
-func ParseSetSelfReservationPolicyHTTPResponse(rsp *http.Response) (*SetSelfReservationPolicyHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &SetSelfReservationPolicyHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
-		var dest BadRequest
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON400 = &dest
-
-	}
-
-	return response, nil
-}
-
 // ParseAbortRequestsHTTPResponse parses an HTTP response from a AbortRequestsWithResponse call
 func ParseAbortRequestsHTTPResponse(rsp *http.Response) (*AbortRequestsHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -7238,121 +6461,6 @@ func ParseCancelRequestHTTPResponse(rsp *http.Response) (*CancelRequestHTTPRespo
 	}
 
 	response := &CancelRequestHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
-		var dest BadRequest
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON400 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseCancelReservationHTTPResponse parses an HTTP response from a CancelReservationWithResponse call
-func ParseCancelReservationHTTPResponse(rsp *http.Response) (*CancelReservationHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &CancelReservationHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
-		var dest BadRequest
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON400 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseUpdateReservationHTTPResponse parses an HTTP response from a UpdateReservationWithResponse call
-func ParseUpdateReservationHTTPResponse(rsp *http.Response) (*UpdateReservationHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &UpdateReservationHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
-		var dest BadRequest
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON400 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
-		var dest Conflict
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON409 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseSetReservationHTTPResponse parses an HTTP response from a SetReservationWithResponse call
-func ParseSetReservationHTTPResponse(rsp *http.Response) (*SetReservationHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &SetReservationHTTPResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -7569,15 +6677,44 @@ func ParseRenameUserHTTPResponse(rsp *http.Response) (*RenameUserHTTPResponse, e
 	return response, nil
 }
 
-// ParseSetUserAutoReserveHTTPResponse parses an HTTP response from a SetUserAutoReserveWithResponse call
-func ParseSetUserAutoReserveHTTPResponse(rsp *http.Response) (*SetUserAutoReserveHTTPResponse, error) {
+// ParseResetUserAutoReserveCooldownHTTPResponse parses an HTTP response from a ResetUserAutoReserveCooldownWithResponse call
+func ParseResetUserAutoReserveCooldownHTTPResponse(rsp *http.Response) (*ResetUserAutoReserveCooldownHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &SetUserAutoReserveHTTPResponse{
+	response := &ResetUserAutoReserveCooldownHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetUserAutoReserveCooldownHTTPResponse parses an HTTP response from a SetUserAutoReserveCooldownWithResponse call
+func ParseSetUserAutoReserveCooldownHTTPResponse(rsp *http.Response) (*SetUserAutoReserveCooldownHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetUserAutoReserveCooldownHTTPResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -7599,13 +6736,6 @@ func ParseSetUserAutoReserveHTTPResponse(rsp *http.Response) (*SetUserAutoReserv
 			return nil, err
 		}
 		response.JSON404 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
-		var dest Conflict
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON409 = &dest
 
 	}
 
@@ -7746,71 +6876,6 @@ func ParseGetUserPortalPreviewHTTPResponse(rsp *http.Response) (*GetUserPortalPr
 	return response, nil
 }
 
-// ParseResetUserSelfReserveHTTPResponse parses an HTTP response from a ResetUserSelfReserveWithResponse call
-func ParseResetUserSelfReserveHTTPResponse(rsp *http.Response) (*ResetUserSelfReserveHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &ResetUserSelfReserveHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseSetUserSelfReserveHTTPResponse parses an HTTP response from a SetUserSelfReserveWithResponse call
-func ParseSetUserSelfReserveHTTPResponse(rsp *http.Response) (*SetUserSelfReserveHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &SetUserSelfReserveHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
-		var dest BadRequest
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON400 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	}
-
-	return response, nil
-}
-
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
@@ -7819,9 +6884,15 @@ type ServerInterface interface {
 	// GetActivity Return one retained request record by ID.
 	// (GET /activity/{id})
 	GetActivity(w http.ResponseWriter, r *http.Request, id int64, params GetActivityParams)
+	// ReleaseAutoReserve Release the active Auto-Reserve hold.
+	// (DELETE /auto-reserve)
+	ReleaseAutoReserve(w http.ResponseWriter, r *http.Request, params ReleaseAutoReserveParams)
 	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 	// (DELETE /clients/{id})
 	RevokeClientKey(w http.ResponseWriter, r *http.Request, id ID)
+	// SetClientAutoReserve Set whether requests of a client claim the server for its user.
+	// (PUT /clients/{id}/auto-reserve)
+	SetClientAutoReserve(w http.ResponseWriter, r *http.Request, id ID)
 	// GetConfig Return the effective configuration with secrets redacted.
 	// (GET /config)
 	GetConfig(w http.ResponseWriter, r *http.Request)
@@ -7852,27 +6923,12 @@ type ServerInterface interface {
 	// GetOpenAPISpec This OpenAPI document.
 	// (GET /openapi.yaml)
 	GetOpenAPISpec(w http.ResponseWriter, r *http.Request)
-	// ResetSelfReservationPolicy Clear the runtime override so policy.member_reservation_max_duration applies.
-	// (DELETE /policy/self-reservation)
-	ResetSelfReservationPolicy(w http.ResponseWriter, r *http.Request)
-	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
-	// (PUT /policy/self-reservation)
-	SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request)
 	// AbortRequests Cancel in-flight and queued requests.
 	// (DELETE /requests)
 	AbortRequests(w http.ResponseWriter, r *http.Request, params AbortRequestsParams)
 	// CancelRequest Cancel one in-flight or queued request.
 	// (DELETE /requests/{id})
 	CancelRequest(w http.ResponseWriter, r *http.Request, id int64)
-	// CancelReservation Cancel the active manual reservation or Auto-Reserve.
-	// (DELETE /reservation)
-	CancelReservation(w http.ResponseWriter, r *http.Request, params CancelReservationParams)
-	// UpdateReservation Extend the active manual reservation or change its note.
-	// (PATCH /reservation)
-	UpdateReservation(w http.ResponseWriter, r *http.Request)
-	// SetReservation Reserve the upstream exclusively for one user.
-	// (PUT /reservation)
-	SetReservation(w http.ResponseWriter, r *http.Request)
 	// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
 	// (GET /shared/usage)
 	GetSharedUsage(w http.ResponseWriter, r *http.Request, params GetSharedUsageParams)
@@ -7888,9 +6944,12 @@ type ServerInterface interface {
 	// RenameUser Rename an auto-provisioned user.
 	// (PATCH /users/{user})
 	RenameUser(w http.ResponseWriter, r *http.Request, user UserID)
-	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
-	// (PUT /users/{user}/auto-reserve)
-	SetUserAutoReserve(w http.ResponseWriter, r *http.Request, user UserID)
+	// ResetUserAutoReserveCooldown Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
+	// (DELETE /users/{user}/auto-reserve-cooldown)
+	ResetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request, user UserID)
+	// SetUserAutoReserveCooldown Set how long the server is held after a user's last triggering request.
+	// (PUT /users/{user}/auto-reserve-cooldown)
+	SetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request, user UserID)
 	// ResetUserBudgets Reset all rolling usage budgets for one user.
 	// (POST /users/{user}/budgets/reset)
 	ResetUserBudgets(w http.ResponseWriter, r *http.Request, user UserID)
@@ -7903,12 +6962,6 @@ type ServerInterface interface {
 	// GetUserPortalPreview Return the server-computed member portal status projection for one user.
 	// (GET /users/{user}/portal-preview)
 	GetUserPortalPreview(w http.ResponseWriter, r *http.Request, user UserID)
-	// ResetUserSelfReserve Clear the runtime self-reserve override so users.<id>.self_reserve applies.
-	// (DELETE /users/{user}/self-reserve)
-	ResetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID)
-	// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
-	// (PUT /users/{user}/self-reserve)
-	SetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -8164,6 +7217,52 @@ func (siw *ServerInterfaceWrapper) GetActivity(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ReleaseAutoReserve operation middleware
+func (siw *ServerInterfaceWrapper) ReleaseAutoReserve(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReleaseAutoReserveParams
+
+	// ------------- Optional query parameter "user" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "user", r.URL.Query(), &params.User, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "group" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", r.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReleaseAutoReserve(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // RevokeClientKey operation middleware
 func (siw *ServerInterfaceWrapper) RevokeClientKey(w http.ResponseWriter, r *http.Request) {
 
@@ -8181,6 +7280,32 @@ func (siw *ServerInterfaceWrapper) RevokeClientKey(w http.ResponseWriter, r *htt
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RevokeClientKey(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetClientAutoReserve operation middleware
+func (siw *ServerInterfaceWrapper) SetClientAutoReserve(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetClientAutoReserve(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8373,34 +7498,6 @@ func (siw *ServerInterfaceWrapper) GetOpenAPISpec(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
-// ResetSelfReservationPolicy operation middleware
-func (siw *ServerInterfaceWrapper) ResetSelfReservationPolicy(w http.ResponseWriter, r *http.Request) {
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ResetSelfReservationPolicy(w, r)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// SetSelfReservationPolicy operation middleware
-func (siw *ServerInterfaceWrapper) SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request) {
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SetSelfReservationPolicy(w, r)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
 // AbortRequests operation middleware
 func (siw *ServerInterfaceWrapper) AbortRequests(w http.ResponseWriter, r *http.Request) {
 
@@ -8451,80 +7548,6 @@ func (siw *ServerInterfaceWrapper) CancelRequest(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CancelRequest(w, r, id)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// CancelReservation operation middleware
-func (siw *ServerInterfaceWrapper) CancelReservation(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// Parameter object where we will unmarshal all parameters from the context
-	var params CancelReservationParams
-
-	// ------------- Optional query parameter "user" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "user", r.URL.Query(), &params.User, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
-		}
-		return
-	}
-
-	// ------------- Optional query parameter "group" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", r.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
-		}
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.CancelReservation(w, r, params)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// UpdateReservation operation middleware
-func (siw *ServerInterfaceWrapper) UpdateReservation(w http.ResponseWriter, r *http.Request) {
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.UpdateReservation(w, r)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// SetReservation operation middleware
-func (siw *ServerInterfaceWrapper) SetReservation(w http.ResponseWriter, r *http.Request) {
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SetReservation(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8796,8 +7819,8 @@ func (siw *ServerInterfaceWrapper) RenameUser(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
-// SetUserAutoReserve operation middleware
-func (siw *ServerInterfaceWrapper) SetUserAutoReserve(w http.ResponseWriter, r *http.Request) {
+// ResetUserAutoReserveCooldown operation middleware
+func (siw *ServerInterfaceWrapper) ResetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request) {
 
 	var err error
 	_ = err
@@ -8812,7 +7835,33 @@ func (siw *ServerInterfaceWrapper) SetUserAutoReserve(w http.ResponseWriter, r *
 	}
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SetUserAutoReserve(w, r, user)
+		siw.Handler.ResetUserAutoReserveCooldown(w, r, user)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetUserAutoReserveCooldown operation middleware
+func (siw *ServerInterfaceWrapper) SetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user UserID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetUserAutoReserveCooldown(w, r, user)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8917,58 +7966,6 @@ func (siw *ServerInterfaceWrapper) GetUserPortalPreview(w http.ResponseWriter, r
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetUserPortalPreview(w, r, user)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// ResetUserSelfReserve operation middleware
-func (siw *ServerInterfaceWrapper) ResetUserSelfReserve(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// ------------- Path parameter "user" -------------
-	var user UserID
-
-	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ResetUserSelfReserve(w, r, user)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// SetUserSelfReserve operation middleware
-func (siw *ServerInterfaceWrapper) SetUserSelfReserve(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// ------------- Path parameter "user" -------------
-	var user UserID
-
-	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SetUserSelfReserve(w, r, user)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9107,21 +8104,17 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/config", wrapper.GetConfig)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/maintenance", wrapper.DisableMaintenance)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/maintenance", wrapper.EnableMaintenance)
-	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/reservation", wrapper.CancelReservation)
-	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/reservation", wrapper.UpdateReservation)
-	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/reservation", wrapper.SetReservation)
-	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/policy/self-reservation", wrapper.ResetSelfReservationPolicy)
-	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/policy/self-reservation", wrapper.SetSelfReservationPolicy)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/auto-reserve", wrapper.ReleaseAutoReserve)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}", wrapper.DeleteUser)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/users/{user}", wrapper.RenameUser)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/pause", wrapper.ResumeUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/pause", wrapper.PauseUser)
-	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve", wrapper.SetUserAutoReserve)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/auto-reserve-cooldown", wrapper.ResetUserAutoReserveCooldown)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve-cooldown", wrapper.SetUserAutoReserveCooldown)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users/{user}/budgets/reset", wrapper.ResetUserBudgets)
-	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/self-reserve", wrapper.ResetUserSelfReserve)
-	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/self-reserve", wrapper.SetUserSelfReserve)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/users/{user}/portal-preview", wrapper.GetUserPortalPreview)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clients/{id}", wrapper.RevokeClientKey)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/clients/{id}/auto-reserve", wrapper.SetClientAutoReserve)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/models", wrapper.PruneModel)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models", wrapper.SetModelAccess)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models/access", wrapper.SetUserModelAccess)
@@ -9229,6 +8222,50 @@ func (response GetActivity404JSONResponse) VisitGetActivityResponse(w http.Respo
 	return err
 }
 
+type ReleaseAutoReserveRequestObject struct {
+	Params ReleaseAutoReserveParams
+}
+
+type ReleaseAutoReserveResponseObject interface {
+	VisitReleaseAutoReserveResponse(w http.ResponseWriter) error
+}
+
+type ReleaseAutoReserve204Response struct {
+}
+
+func (response ReleaseAutoReserve204Response) VisitReleaseAutoReserveResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type ReleaseAutoReserve400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ReleaseAutoReserve400JSONResponse) VisitReleaseAutoReserveResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReleaseAutoReserve404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ReleaseAutoReserve404JSONResponse) VisitReleaseAutoReserveResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RevokeClientKeyRequestObject struct {
 	Id ID `json:"id"`
 }
@@ -9262,6 +8299,51 @@ func (response RevokeClientKey400JSONResponse) VisitRevokeClientKeyResponse(w ht
 type RevokeClientKey404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response RevokeClientKey404JSONResponse) VisitRevokeClientKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetClientAutoReserveRequestObject struct {
+	Id   ID `json:"id"`
+	Body *SetClientAutoReserveJSONRequestBody
+}
+
+type SetClientAutoReserveResponseObject interface {
+	VisitSetClientAutoReserveResponse(w http.ResponseWriter) error
+}
+
+type SetClientAutoReserve204Response struct {
+}
+
+func (response SetClientAutoReserve204Response) VisitSetClientAutoReserveResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type SetClientAutoReserve400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetClientAutoReserve400JSONResponse) VisitSetClientAutoReserveResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetClientAutoReserve404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetClientAutoReserve404JSONResponse) VisitSetClientAutoReserveResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -9636,51 +8718,6 @@ func (response GetOpenAPISpec200ApplicationyamlResponse) VisitGetOpenAPISpecResp
 	return err
 }
 
-type ResetSelfReservationPolicyRequestObject struct {
-}
-
-type ResetSelfReservationPolicyResponseObject interface {
-	VisitResetSelfReservationPolicyResponse(w http.ResponseWriter) error
-}
-
-type ResetSelfReservationPolicy204Response struct {
-}
-
-func (response ResetSelfReservationPolicy204Response) VisitResetSelfReservationPolicyResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type SetSelfReservationPolicyRequestObject struct {
-	Body *SetSelfReservationPolicyJSONRequestBody
-}
-
-type SetSelfReservationPolicyResponseObject interface {
-	VisitSetSelfReservationPolicyResponse(w http.ResponseWriter) error
-}
-
-type SetSelfReservationPolicy204Response struct {
-}
-
-func (response SetSelfReservationPolicy204Response) VisitSetSelfReservationPolicyResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type SetSelfReservationPolicy400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response SetSelfReservationPolicy400JSONResponse) VisitSetSelfReservationPolicyResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
 type AbortRequestsRequestObject struct {
 	Params AbortRequestsParams
 }
@@ -9764,152 +8801,6 @@ func (response CancelRequest400JSONResponse) VisitCancelRequestResponse(w http.R
 type CancelRequest404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response CancelRequest404JSONResponse) VisitCancelRequestResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type CancelReservationRequestObject struct {
-	Params CancelReservationParams
-}
-
-type CancelReservationResponseObject interface {
-	VisitCancelReservationResponse(w http.ResponseWriter) error
-}
-
-type CancelReservation204Response struct {
-}
-
-func (response CancelReservation204Response) VisitCancelReservationResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type CancelReservation400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response CancelReservation400JSONResponse) VisitCancelReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type CancelReservation404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response CancelReservation404JSONResponse) VisitCancelReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type UpdateReservationRequestObject struct {
-	Body *UpdateReservationJSONRequestBody
-}
-
-type UpdateReservationResponseObject interface {
-	VisitUpdateReservationResponse(w http.ResponseWriter) error
-}
-
-type UpdateReservation204Response struct {
-}
-
-func (response UpdateReservation204Response) VisitUpdateReservationResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type UpdateReservation400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response UpdateReservation400JSONResponse) VisitUpdateReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type UpdateReservation404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response UpdateReservation404JSONResponse) VisitUpdateReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type UpdateReservation409JSONResponse struct{ ConflictJSONResponse }
-
-func (response UpdateReservation409JSONResponse) VisitUpdateReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(409)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetReservationRequestObject struct {
-	Body *SetReservationJSONRequestBody
-}
-
-type SetReservationResponseObject interface {
-	VisitSetReservationResponse(w http.ResponseWriter) error
-}
-
-type SetReservation204Response struct {
-}
-
-func (response SetReservation204Response) VisitSetReservationResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type SetReservation400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response SetReservation400JSONResponse) VisitSetReservationResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetReservation404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response SetReservation404JSONResponse) VisitSetReservationResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -10151,40 +9042,25 @@ func (response RenameUser409JSONResponse) VisitRenameUserResponse(w http.Respons
 	return err
 }
 
-type SetUserAutoReserveRequestObject struct {
+type ResetUserAutoReserveCooldownRequestObject struct {
 	User UserID `json:"user"`
-	Body *SetUserAutoReserveJSONRequestBody
 }
 
-type SetUserAutoReserveResponseObject interface {
-	VisitSetUserAutoReserveResponse(w http.ResponseWriter) error
+type ResetUserAutoReserveCooldownResponseObject interface {
+	VisitResetUserAutoReserveCooldownResponse(w http.ResponseWriter) error
 }
 
-type SetUserAutoReserve204Response struct {
+type ResetUserAutoReserveCooldown204Response struct {
 }
 
-func (response SetUserAutoReserve204Response) VisitSetUserAutoReserveResponse(w http.ResponseWriter) error {
+func (response ResetUserAutoReserveCooldown204Response) VisitResetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
 	w.WriteHeader(204)
 	return nil
 }
 
-type SetUserAutoReserve400JSONResponse struct{ BadRequestJSONResponse }
+type ResetUserAutoReserveCooldown404JSONResponse struct{ NotFoundJSONResponse }
 
-func (response SetUserAutoReserve400JSONResponse) VisitSetUserAutoReserveResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetUserAutoReserve404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response SetUserAutoReserve404JSONResponse) VisitSetUserAutoReserveResponse(w http.ResponseWriter) error {
+func (response ResetUserAutoReserveCooldown404JSONResponse) VisitResetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -10196,16 +9072,47 @@ func (response SetUserAutoReserve404JSONResponse) VisitSetUserAutoReserveRespons
 	return err
 }
 
-type SetUserAutoReserve409JSONResponse struct{ ConflictJSONResponse }
+type SetUserAutoReserveCooldownRequestObject struct {
+	User UserID `json:"user"`
+	Body *SetUserAutoReserveCooldownJSONRequestBody
+}
 
-func (response SetUserAutoReserve409JSONResponse) VisitSetUserAutoReserveResponse(w http.ResponseWriter) error {
+type SetUserAutoReserveCooldownResponseObject interface {
+	VisitSetUserAutoReserveCooldownResponse(w http.ResponseWriter) error
+}
+
+type SetUserAutoReserveCooldown204Response struct {
+}
+
+func (response SetUserAutoReserveCooldown204Response) VisitSetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type SetUserAutoReserveCooldown400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetUserAutoReserveCooldown400JSONResponse) VisitSetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(409)
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetUserAutoReserveCooldown404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetUserAutoReserveCooldown404JSONResponse) VisitSetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -10365,81 +9272,6 @@ func (response GetUserPortalPreview404JSONResponse) VisitGetUserPortalPreviewRes
 	return err
 }
 
-type ResetUserSelfReserveRequestObject struct {
-	User UserID `json:"user"`
-}
-
-type ResetUserSelfReserveResponseObject interface {
-	VisitResetUserSelfReserveResponse(w http.ResponseWriter) error
-}
-
-type ResetUserSelfReserve204Response struct {
-}
-
-func (response ResetUserSelfReserve204Response) VisitResetUserSelfReserveResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type ResetUserSelfReserve404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response ResetUserSelfReserve404JSONResponse) VisitResetUserSelfReserveResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetUserSelfReserveRequestObject struct {
-	User UserID `json:"user"`
-	Body *SetUserSelfReserveJSONRequestBody
-}
-
-type SetUserSelfReserveResponseObject interface {
-	VisitSetUserSelfReserveResponse(w http.ResponseWriter) error
-}
-
-type SetUserSelfReserve204Response struct {
-}
-
-func (response SetUserSelfReserve204Response) VisitSetUserSelfReserveResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type SetUserSelfReserve400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response SetUserSelfReserve400JSONResponse) VisitSetUserSelfReserveResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetUserSelfReserve404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response SetUserSelfReserve404JSONResponse) VisitSetUserSelfReserveResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ListActivity Query retained inference request records with filters, sorting, and cursor pagination.
@@ -10448,9 +9280,15 @@ type StrictServerInterface interface {
 	// GetActivity Return one retained request record by ID.
 	// (GET /activity/{id})
 	GetActivity(ctx context.Context, request GetActivityRequestObject) (GetActivityResponseObject, error)
+	// ReleaseAutoReserve Release the active Auto-Reserve hold.
+	// (DELETE /auto-reserve)
+	ReleaseAutoReserve(ctx context.Context, request ReleaseAutoReserveRequestObject) (ReleaseAutoReserveResponseObject, error)
 	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 	// (DELETE /clients/{id})
 	RevokeClientKey(ctx context.Context, request RevokeClientKeyRequestObject) (RevokeClientKeyResponseObject, error)
+	// SetClientAutoReserve Set whether requests of a client claim the server for its user.
+	// (PUT /clients/{id}/auto-reserve)
+	SetClientAutoReserve(ctx context.Context, request SetClientAutoReserveRequestObject) (SetClientAutoReserveResponseObject, error)
 	// GetConfig Return the effective configuration with secrets redacted.
 	// (GET /config)
 	GetConfig(ctx context.Context, request GetConfigRequestObject) (GetConfigResponseObject, error)
@@ -10481,27 +9319,12 @@ type StrictServerInterface interface {
 	// GetOpenAPISpec This OpenAPI document.
 	// (GET /openapi.yaml)
 	GetOpenAPISpec(ctx context.Context, request GetOpenAPISpecRequestObject) (GetOpenAPISpecResponseObject, error)
-	// ResetSelfReservationPolicy Clear the runtime override so policy.member_reservation_max_duration applies.
-	// (DELETE /policy/self-reservation)
-	ResetSelfReservationPolicy(ctx context.Context, request ResetSelfReservationPolicyRequestObject) (ResetSelfReservationPolicyResponseObject, error)
-	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
-	// (PUT /policy/self-reservation)
-	SetSelfReservationPolicy(ctx context.Context, request SetSelfReservationPolicyRequestObject) (SetSelfReservationPolicyResponseObject, error)
 	// AbortRequests Cancel in-flight and queued requests.
 	// (DELETE /requests)
 	AbortRequests(ctx context.Context, request AbortRequestsRequestObject) (AbortRequestsResponseObject, error)
 	// CancelRequest Cancel one in-flight or queued request.
 	// (DELETE /requests/{id})
 	CancelRequest(ctx context.Context, request CancelRequestRequestObject) (CancelRequestResponseObject, error)
-	// CancelReservation Cancel the active manual reservation or Auto-Reserve.
-	// (DELETE /reservation)
-	CancelReservation(ctx context.Context, request CancelReservationRequestObject) (CancelReservationResponseObject, error)
-	// UpdateReservation Extend the active manual reservation or change its note.
-	// (PATCH /reservation)
-	UpdateReservation(ctx context.Context, request UpdateReservationRequestObject) (UpdateReservationResponseObject, error)
-	// SetReservation Reserve the upstream exclusively for one user.
-	// (PUT /reservation)
-	SetReservation(ctx context.Context, request SetReservationRequestObject) (SetReservationResponseObject, error)
 	// GetSharedUsage Return server-redacted usage analytics suitable for peer comparisons.
 	// (GET /shared/usage)
 	GetSharedUsage(ctx context.Context, request GetSharedUsageRequestObject) (GetSharedUsageResponseObject, error)
@@ -10517,9 +9340,12 @@ type StrictServerInterface interface {
 	// RenameUser Rename an auto-provisioned user.
 	// (PATCH /users/{user})
 	RenameUser(ctx context.Context, request RenameUserRequestObject) (RenameUserResponseObject, error)
-	// SetUserAutoReserve Turn a user's Auto-Reserve on or off, or set its cooldown.
-	// (PUT /users/{user}/auto-reserve)
-	SetUserAutoReserve(ctx context.Context, request SetUserAutoReserveRequestObject) (SetUserAutoReserveResponseObject, error)
+	// ResetUserAutoReserveCooldown Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
+	// (DELETE /users/{user}/auto-reserve-cooldown)
+	ResetUserAutoReserveCooldown(ctx context.Context, request ResetUserAutoReserveCooldownRequestObject) (ResetUserAutoReserveCooldownResponseObject, error)
+	// SetUserAutoReserveCooldown Set how long the server is held after a user's last triggering request.
+	// (PUT /users/{user}/auto-reserve-cooldown)
+	SetUserAutoReserveCooldown(ctx context.Context, request SetUserAutoReserveCooldownRequestObject) (SetUserAutoReserveCooldownResponseObject, error)
 	// ResetUserBudgets Reset all rolling usage budgets for one user.
 	// (POST /users/{user}/budgets/reset)
 	ResetUserBudgets(ctx context.Context, request ResetUserBudgetsRequestObject) (ResetUserBudgetsResponseObject, error)
@@ -10532,12 +9358,6 @@ type StrictServerInterface interface {
 	// GetUserPortalPreview Return the server-computed member portal status projection for one user.
 	// (GET /users/{user}/portal-preview)
 	GetUserPortalPreview(ctx context.Context, request GetUserPortalPreviewRequestObject) (GetUserPortalPreviewResponseObject, error)
-	// ResetUserSelfReserve Clear the runtime self-reserve override so users.<id>.self_reserve applies.
-	// (DELETE /users/{user}/self-reserve)
-	ResetUserSelfReserve(ctx context.Context, request ResetUserSelfReserveRequestObject) (ResetUserSelfReserveResponseObject, error)
-	// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
-	// (PUT /users/{user}/self-reserve)
-	SetUserSelfReserve(ctx context.Context, request SetUserSelfReserveRequestObject) (SetUserSelfReserveResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -10635,6 +9455,32 @@ func (sh *strictHandler) GetActivity(w http.ResponseWriter, r *http.Request, id 
 	}
 }
 
+// ReleaseAutoReserve operation middleware
+func (sh *strictHandler) ReleaseAutoReserve(w http.ResponseWriter, r *http.Request, params ReleaseAutoReserveParams) {
+	var request ReleaseAutoReserveRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ReleaseAutoReserve(ctx, request.(ReleaseAutoReserveRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ReleaseAutoReserve")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ReleaseAutoReserveResponseObject); ok {
+		if err := validResponse.VisitReleaseAutoReserveResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // RevokeClientKey operation middleware
 func (sh *strictHandler) RevokeClientKey(w http.ResponseWriter, r *http.Request, id ID) {
 	var request RevokeClientKeyRequestObject
@@ -10654,6 +9500,39 @@ func (sh *strictHandler) RevokeClientKey(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RevokeClientKeyResponseObject); ok {
 		if err := validResponse.VisitRevokeClientKeyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetClientAutoReserve operation middleware
+func (sh *strictHandler) SetClientAutoReserve(w http.ResponseWriter, r *http.Request, id ID) {
+	var request SetClientAutoReserveRequestObject
+
+	request.Id = id
+
+	var body SetClientAutoReserveJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetClientAutoReserve(ctx, request.(SetClientAutoReserveRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetClientAutoReserve")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetClientAutoReserveResponseObject); ok {
+		if err := validResponse.VisitSetClientAutoReserveResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -10938,61 +9817,6 @@ func (sh *strictHandler) GetOpenAPISpec(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// ResetSelfReservationPolicy operation middleware
-func (sh *strictHandler) ResetSelfReservationPolicy(w http.ResponseWriter, r *http.Request) {
-	var request ResetSelfReservationPolicyRequestObject
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.ResetSelfReservationPolicy(ctx, request.(ResetSelfReservationPolicyRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "ResetSelfReservationPolicy")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(ResetSelfReservationPolicyResponseObject); ok {
-		if err := validResponse.VisitResetSelfReservationPolicyResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// SetSelfReservationPolicy operation middleware
-func (sh *strictHandler) SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request) {
-	var request SetSelfReservationPolicyRequestObject
-
-	var body SetSelfReservationPolicyJSONRequestBody
-	if err := runtime.BindJSONBody(r, &body); err != nil {
-		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
-		return
-	}
-	request.Body = &body
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.SetSelfReservationPolicy(ctx, request.(SetSelfReservationPolicyRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "SetSelfReservationPolicy")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(SetSelfReservationPolicyResponseObject); ok {
-		if err := validResponse.VisitSetSelfReservationPolicyResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
 // AbortRequests operation middleware
 func (sh *strictHandler) AbortRequests(w http.ResponseWriter, r *http.Request, params AbortRequestsParams) {
 	var request AbortRequestsRequestObject
@@ -11038,94 +9862,6 @@ func (sh *strictHandler) CancelRequest(w http.ResponseWriter, r *http.Request, i
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CancelRequestResponseObject); ok {
 		if err := validResponse.VisitCancelRequestResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// CancelReservation operation middleware
-func (sh *strictHandler) CancelReservation(w http.ResponseWriter, r *http.Request, params CancelReservationParams) {
-	var request CancelReservationRequestObject
-
-	request.Params = params
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.CancelReservation(ctx, request.(CancelReservationRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "CancelReservation")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(CancelReservationResponseObject); ok {
-		if err := validResponse.VisitCancelReservationResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// UpdateReservation operation middleware
-func (sh *strictHandler) UpdateReservation(w http.ResponseWriter, r *http.Request) {
-	var request UpdateReservationRequestObject
-
-	var body UpdateReservationJSONRequestBody
-	if err := runtime.BindJSONBody(r, &body); err != nil {
-		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
-		return
-	}
-	request.Body = &body
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.UpdateReservation(ctx, request.(UpdateReservationRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "UpdateReservation")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(UpdateReservationResponseObject); ok {
-		if err := validResponse.VisitUpdateReservationResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// SetReservation operation middleware
-func (sh *strictHandler) SetReservation(w http.ResponseWriter, r *http.Request) {
-	var request SetReservationRequestObject
-
-	var body SetReservationJSONRequestBody
-	if err := runtime.BindJSONBody(r, &body); err != nil {
-		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
-		return
-	}
-	request.Body = &body
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.SetReservation(ctx, request.(SetReservationRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "SetReservation")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(SetReservationResponseObject); ok {
-		if err := validResponse.VisitSetReservationResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -11268,13 +10004,39 @@ func (sh *strictHandler) RenameUser(w http.ResponseWriter, r *http.Request, user
 	}
 }
 
-// SetUserAutoReserve operation middleware
-func (sh *strictHandler) SetUserAutoReserve(w http.ResponseWriter, r *http.Request, user UserID) {
-	var request SetUserAutoReserveRequestObject
+// ResetUserAutoReserveCooldown operation middleware
+func (sh *strictHandler) ResetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request ResetUserAutoReserveCooldownRequestObject
 
 	request.User = user
 
-	var body SetUserAutoReserveJSONRequestBody
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ResetUserAutoReserveCooldown(ctx, request.(ResetUserAutoReserveCooldownRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResetUserAutoReserveCooldown")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResetUserAutoReserveCooldownResponseObject); ok {
+		if err := validResponse.VisitResetUserAutoReserveCooldownResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetUserAutoReserveCooldown operation middleware
+func (sh *strictHandler) SetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request SetUserAutoReserveCooldownRequestObject
+
+	request.User = user
+
+	var body SetUserAutoReserveCooldownJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
 		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
 		return
@@ -11282,18 +10044,18 @@ func (sh *strictHandler) SetUserAutoReserve(w http.ResponseWriter, r *http.Reque
 	request.Body = &body
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.SetUserAutoReserve(ctx, request.(SetUserAutoReserveRequestObject))
+		return sh.ssi.SetUserAutoReserveCooldown(ctx, request.(SetUserAutoReserveCooldownRequestObject))
 	}
 	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "SetUserAutoReserve")
+		handler = middleware(handler, "SetUserAutoReserveCooldown")
 	}
 
 	response, err := handler(r.Context(), w, r, request)
 
 	if err != nil {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(SetUserAutoReserveResponseObject); ok {
-		if err := validResponse.VisitSetUserAutoReserveResponse(w); err != nil {
+	} else if validResponse, ok := response.(SetUserAutoReserveCooldownResponseObject); ok {
+		if err := validResponse.VisitSetUserAutoReserveCooldownResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -11408,65 +10170,6 @@ func (sh *strictHandler) GetUserPortalPreview(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetUserPortalPreviewResponseObject); ok {
 		if err := validResponse.VisitGetUserPortalPreviewResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// ResetUserSelfReserve operation middleware
-func (sh *strictHandler) ResetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID) {
-	var request ResetUserSelfReserveRequestObject
-
-	request.User = user
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.ResetUserSelfReserve(ctx, request.(ResetUserSelfReserveRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "ResetUserSelfReserve")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(ResetUserSelfReserveResponseObject); ok {
-		if err := validResponse.VisitResetUserSelfReserveResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// SetUserSelfReserve operation middleware
-func (sh *strictHandler) SetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID) {
-	var request SetUserSelfReserveRequestObject
-
-	request.User = user
-
-	var body SetUserSelfReserveJSONRequestBody
-	if err := runtime.BindJSONBody(r, &body); err != nil {
-		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
-		return
-	}
-	request.Body = &body
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.SetUserSelfReserve(ctx, request.(SetUserSelfReserveRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "SetUserSelfReserve")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(SetUserSelfReserveResponseObject); ok {
-		if err := validResponse.VisitSetUserSelfReserveResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

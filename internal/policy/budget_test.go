@@ -14,9 +14,8 @@ import (
 
 func budgetTestConfig() config.Config {
 	cfg := testConfig()
-	cfg.Policy.MemberReservationMaxDuration = time.Hour
 	cfg.Users["alice"] = config.UserConfig{Name: "Alice", Role: config.RoleAdmin}
-	cfg.Users["bob"] = config.UserConfig{Name: "Bob", Role: config.RoleMember, SelfReserve: true}
+	cfg.Users["bob"] = config.UserConfig{Name: "Bob", Role: config.RoleMember}
 	cfg.Clients["alice_cli"] = config.ClientConfig{User: "alice", Key: "sk-alice"}
 	cfg.Policy.Budgets = map[string]config.BudgetConfig{
 		"session": {
@@ -85,16 +84,6 @@ func TestBudgetEnforcementAndReset(t *testing.T) {
 	require.Len(t, st.Budgets, 2)
 	require.True(t, st.Budgets[0].Exhausted)
 
-	// Self-reservation is rejected while budget is exhausted.
-	require.ErrorIs(t, eng.SetSelfReservation("bob", 15*time.Minute, "need gpu"), policy.ErrBudgetExhausted)
-
-	// Manual reservation does NOT exempt members from budgets.
-	require.NoError(t, eng.SetReservationWithReason("bob", 15*time.Minute, "test"))
-	dec, _ = eng.Admit("bob", "bob_cli", "m1", nil)
-	require.False(t, dec.Allowed)
-	require.Equal(t, http.StatusTooManyRequests, dec.HTTPStatus)
-	require.NoError(t, eng.CancelReservation())
-
 	// Reset persists watermark in state.yaml and immediately allows bob again.
 	require.NoError(t, eng.ResetUserBudgets("bob"))
 	dec, lease = eng.Admit("bob", "bob_cli", "m1", nil)
@@ -138,12 +127,12 @@ func TestBudgetReleasesIdleAutoReserve(t *testing.T) {
 	require.True(t, dec.Allowed)
 	now = now.Add(35 * time.Second)
 	lease.Release()
-	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
+	require.Nil(t, eng.Snapshot().AutoReserveHold)
 
 	dec, _ = eng.Admit("bob", "bob_cli", "m1", nil)
 	require.False(t, dec.Allowed)
 	require.Equal(t, http.StatusTooManyRequests, dec.HTTPStatus)
-	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
+	require.Nil(t, eng.Snapshot().AutoReserveHold)
 }
 
 func TestBudgetRoundTwoInvariants(t *testing.T) {
@@ -348,35 +337,6 @@ func TestBuildBudgetReleases(t *testing.T) {
 	dec, _ := eng.Admit("bob", "bob_cli", "m1", nil)
 	require.False(t, dec.Allowed)
 	require.Equal(t, "budget_exceeded", dec.Reason)
-}
-
-func TestBudgetReleasesIdleSelfReservationOnly(t *testing.T) {
-	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	cfg := budgetTestConfig()
-	cfg.Policy.MemberReservationMaxDuration = time.Hour
-	cfg.Users["bob"] = config.UserConfig{Name: "Bob", Role: config.RoleMember, SelfReserve: true}
-
-	eng, err := policy.New(cfg, "", func() time.Time { return now })
-	require.NoError(t, err)
-	eng.UpdateDiscoveredModels([]string{"m1"})
-	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
-
-	// Self-reservation releases when holder exhausts budget on final request release.
-	require.NoError(t, eng.SetSelfReservation("bob", 30*time.Minute, "coding"))
-	dec, lease := eng.Admit("bob", "bob_cli", "m1", nil)
-	require.True(t, dec.Allowed)
-	now = now.Add(35 * time.Second)
-	lease.Release()
-	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
-
-	// Admin-placed reservation survives holder budget exhaustion.
-	require.NoError(t, eng.ResetUserBudgets("bob"))
-	require.NoError(t, eng.SetReservation("bob", 30*time.Minute))
-	dec, lease = eng.Admit("bob", "bob_cli", "m1", nil)
-	require.True(t, dec.Allowed)
-	now = now.Add(35 * time.Second)
-	lease.Release()
-	require.Equal(t, policy.ReservationManual, eng.Snapshot().ReservationState)
 }
 
 func TestSeedBudgetUsagePreservesPostResetMinuteWhenFiltered(t *testing.T) {

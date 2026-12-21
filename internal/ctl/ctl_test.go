@@ -100,16 +100,10 @@ func TestCTLCommandsAndExitCodes(t *testing.T) {
 	require.Equal(t, 0, code, errOut)
 	require.Contains(t, out, "admin_cli")
 
-	// Reservation lifecycle.
-	code, out, errOut = runCTL(t, "reservation", "set", "alice", "--duration", "30m", "--reason", "testing")
+	// Auto-Reserve release.
+	code, out, errOut = runCTL(t, "auto-reserve", "release", "--user", "alice")
 	require.Equal(t, 0, code, errOut)
 	require.Empty(t, out)
-	code, _, errOut = runCTL(t, "reservation", "extend", "15m")
-	require.Equal(t, 0, code, errOut)
-	code, _, errOut = runCTL(t, "reservation", "note", "updated")
-	require.Equal(t, 0, code, errOut)
-	code, _, errOut = runCTL(t, "reservation", "cancel", "--user", "alice")
-	require.Equal(t, 0, code, errOut)
 
 	// Maintenance.
 	code, _, errOut = runCTL(t, "maintenance", "on", "--reason", "upgrade")
@@ -122,17 +116,13 @@ func TestCTLCommandsAndExitCodes(t *testing.T) {
 	require.Equal(t, 0, code, errOut)
 	code, _, errOut = runCTL(t, "user", "resume", "alice")
 	require.Equal(t, 0, code, errOut)
-	code, _, errOut = runCTL(t, "user", "auto-reserve", "admin", "on", "--cooldown", "10m")
+	code, _, errOut = runCTL(t, "user", "cooldown", "admin", "2m")
 	require.Equal(t, 0, code, errOut)
-	code, _, errOut = runCTL(t, "user", "self-reserve", "alice", "on")
+	code, _, errOut = runCTL(t, "user", "cooldown", "admin", "default")
+	require.Equal(t, 0, code, errOut)
+	code, _, errOut = runCTL(t, "client", "auto-reserve", "alice_cli", "on")
 	require.Equal(t, 0, code, errOut)
 	code, _, errOut = runCTL(t, "user", "reset-budgets", "alice")
-	require.Equal(t, 0, code, errOut)
-
-	// Policy self-reservation.
-	code, _, errOut = runCTL(t, "policy", "self-reservation", "--max-duration", "2h")
-	require.Equal(t, 0, code, errOut)
-	code, _, errOut = runCTL(t, "policy", "self-reservation", "--disable")
 	require.Equal(t, 0, code, errOut)
 
 	// Model ID containing slash works cleanly.
@@ -187,12 +177,8 @@ func TestCTLCommandsAndExitCodes(t *testing.T) {
 	code, _, _ = runCTL(t, "user", "rename", "alice")
 	require.Equal(t, 2, code)
 
-	// Usage error returns exit 2 (including empty --user and --start-at preconditions).
-	code, _, _ = runCTL(t, "reservation", "set", "alice")
-	require.Equal(t, 2, code)
-	code, _, _ = runCTL(t, "reservation", "cancel", "--user", "")
-	require.Equal(t, 2, code)
-	code, _, _ = runCTL(t, "reservation", "note", "hi", "--start-at", "")
+	// Usage error returns exit 2 (including an empty --user filter).
+	code, _, _ = runCTL(t, "auto-reserve", "release", "--user", "")
 	require.Equal(t, 2, code)
 	code, _, _ = runCTL(t, "usage", "--shared", "--group-by", "user")
 	require.Equal(t, 2, code)

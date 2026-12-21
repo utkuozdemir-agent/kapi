@@ -9,7 +9,6 @@ groups:
   workstation:
     name: Workstation
     max_concurrent_requests: 2
-    max_queued_requests: 4
     queue_timeout: 30s
     auto_reserve: true
   gpu_box:
@@ -42,7 +41,6 @@ models:
 policy:
   default_member_access: allow
   auto_reserve_cooldown: 30m
-  member_reservation_max_duration: 2h
 
 users:
   alice:

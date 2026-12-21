@@ -18,7 +18,7 @@ func TestPortalAPIKeyEndpointsAndIsolation(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
 	// Disabled by default (max_user_api_keys == 0) returns 403.
-	disabledFix := newPortalFixture(t, time.Hour)
+	disabledFix := newPortalFixture(t)
 	rec := doReq(
 		disabledFix.trustedH,
 		http.MethodPost,

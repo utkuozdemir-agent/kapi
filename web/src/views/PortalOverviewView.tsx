@@ -66,10 +66,6 @@ function accessLabel(
       return { label: 'Waiting', tone: 'warn' }
     case 'paused':
       return { label: 'Paused', tone: 'fail' }
-    case 'holding_reservation':
-      return hasExhaustedBudget
-        ? { label: 'Budget exhausted', tone: 'warn' }
-        : { label: 'Holding reservation', tone: 'purple' }
     case 'holding_auto_reserve':
       return hasExhaustedBudget
         ? { label: 'Budget exhausted', tone: 'warn' }
@@ -323,7 +319,7 @@ export function PortalOverviewView({
           <div class="kpi-label">
             My Access
             <InfoTip
-              text="Your current access state based on reservations, maintenance mode, and account pauses."
+              text="Your current access state based on Auto-Reserve, maintenance mode, and account pauses."
               label="About my access"
             />
           </div>
@@ -332,21 +328,12 @@ export function PortalOverviewView({
           </div>
           <div class="kpi-sub">
             {(() => {
-              if (!status.me.auto_reserve.enabled) {
-                return 'Auto-Reserve off'
+              const names = status.me.clients.filter((c) => c.auto_reserve).map((c) => c.key?.name ?? c.id)
+              if (names.length === 0) {
+                return 'Your requests do not claim the server'
               }
-              const cd = status.me.auto_reserve.cooldown ?? status.auto_reserve_cooldown ?? '-'
-              if (status.me.client) {
-                const meClient = status.me.clients.find((c) => c.id === status.me.client)
-                return meClient?.auto_reserve
-                  ? `Auto-Reserve on (${cd}), this client triggers`
-                  : `Auto-Reserve on (${cd}), this client does not trigger`
-              }
-              const names = status.me.clients
-                .filter((c) => c.auto_reserve)
-                .map((c) => c.id)
-                .join(', ')
-              return names ? `Auto-Reserve on (${cd}), via ${names}` : `Auto-Reserve on (${cd})`
+              const cd = status.me.auto_reserve_cooldown ?? status.auto_reserve_cooldown ?? '-'
+              return `Requests via ${names.join(', ')} claim the server, released ${cd} after the last one`
             })()}
           </div>
         </div>

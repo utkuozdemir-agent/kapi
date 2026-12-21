@@ -20,3 +20,7 @@ Summed active request time (approximately matching the Usage tab's `Active Compu
 - **First-use anchored session windows:** rejected because rebuilding window anchors across restarts from retained history is fragile and writing anchors into `state.yaml` on every window start adds unnecessary disk churn.
 - **Weighted token budgets:** rejected for v1 because five of eleven inference routes do not require token usage and dual-unit accounting adds unnecessary complexity.
 - **Contention-aware charging:** deferred until predictable rolling limits are proven in live use.
+
+## Addendum (2026-12-21, ADR 0014)
+
+[ADR 0014](0014-auto-reserve-is-the-only-exclusive-hold.md) removes manual Reservations, so the "no reservation bypass" rule now concerns only idle **Auto-Reserve** holds, which are still released when a member exhausts a budget.

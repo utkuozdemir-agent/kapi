@@ -10,7 +10,7 @@
 
 - **Reliable zero-buffering proxy:** Proxies `/v1/models`, `/v1/kapi/status` (self-serve caller availability), `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, `/v1/messages`, `/v1/audio/transcriptions`, `/v1/audio/speech`, `/v1/rerank`, `/v1/systemone`, `/v1/images/generations`, and `/v1/images/edits` (with optional `/openai` prefix strip), supports multiple shared-hardware upstreams routed by model ID, preserves request JSON verbatim, cancels upstream work immediately on client disconnect, streams non-token responses without buffering, and detects mid-stream SSE errors.
 - **Group concurrency cap:** Optional `groups.<id>.max_concurrent_requests` gate (defaulting to `upstream.max_concurrent_requests` and exempting `/v1/embeddings`) that emits IETF `RateLimit` / `RateLimit-Policy` headers, staggered `Retry-After` pacing, and `kapi_group_max_concurrent_requests` metrics.
-- **Exclusive Reservations & Auto-Reserve:** Reserve the server for any **User** (`2h`, `4h`, `8h`, `24h`, or indefinite) with one click, or let eligible **Clients** automatically claim an ephemeral reservation while actively sending inference requests (with graceful drain and retry on upstream memory-pressure `507` responses).
+- **Auto-Reserve:** Let eligible **Clients** automatically claim the server for their **User** while they send inference requests, and release it after a configurable cooldown (with graceful drain and retry on upstream memory-pressure `507` responses).
 - **Per-User & Per-Model Controls:** Timed or indefinite **Pause** per **User**, plus dynamic `/v1/models` discovery with per-model `member` toggles.
 - **Control UI & Built-in Analytics:** Embedded Preact + Vite + TypeScript tabbed console (Overview, Users, Models with per-user access matrix, live Activity explorer, Usage analytics with tree-shaken Apache ECharts, and read-only Settings) served on `--admin-listen` (`:9090`), isolated from `--proxy-listen` (`:8080`). Try it instantly with `kapi --demo`.
 - **Embedded Event Storage:** Pure-Go SQLite (`modernc.org/sqlite`, WAL mode on disk) stores normalized request events (`:memory:` by default, optional `storage.path` and `storage.retention`), kept separate from `state.yaml` with async batched writes off the inference path.
@@ -60,7 +60,7 @@ Every key, its default and its environment variable are listed in the [configura
 
 ### Optional Trusted-Header Authentication
 
-Behind an authenticating reverse proxy (Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access), enable a separate trusted-header listener so callers need no API key and also get the member self-service portal (Overview, My Activity, Usage & Team, and optional bounded self-reservations via `policy.member_reservation_max_duration` and per-user `users.<id>.self_reserve`). Bind it to loopback on a single host, or isolate it with a Kubernetes `NetworkPolicy` so only the trusted proxy can reach it:
+Behind an authenticating reverse proxy (Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access), enable a separate trusted-header listener so callers need no API key and also get the member self-service portal (Overview, My Activity, and Usage & Team). Bind it to loopback on a single host, or isolate it with a Kubernetes `NetworkPolicy` so only the trusted proxy can reach it:
 
 ```yaml
 trusted_proxy_listen: "127.0.0.1:8081"
@@ -78,12 +78,12 @@ Everything the control UI does goes through a JSON API under `/api/v1` on `--adm
 
 ```sh
 curl -s localhost:9090/api/v1/status
-curl -X PUT localhost:9090/api/v1/reservation -H 'Content-Type: application/json' -d '{"user":"alice","duration":"2h","reason":"benchmark"}'
 curl -X PUT localhost:9090/api/v1/users/bob/pause -H 'Content-Type: application/json' -d '{"duration":"4h"}'
-curl -X DELETE localhost:9090/api/v1/reservation
+curl -X DELETE localhost:9090/api/v1/users/bob/pause
+curl -X DELETE localhost:9090/api/v1/auto-reserve # release the current Auto-Reserve hold
 ```
 
-Durations are Go duration strings (`30m`, `2h`). Leaving out the `duration` of a reservation or pause means indefinite, and leaving out an Auto-Reserve `cooldown` means the configured one. Errors use the OpenAI error shape, `{"error": {"code", "message", "type"}}`.
+Durations are Go duration strings (`30m`, `2h`). Leaving out the `duration` of a pause means indefinite, and leaving out an Auto-Reserve `cooldown` means the configured one. Errors use the OpenAI error shape, `{"error": {"code", "message", "type"}}`.
 
 ## Documentation
 

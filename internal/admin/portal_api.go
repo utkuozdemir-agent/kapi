@@ -202,51 +202,6 @@ func (c portalControlAPI) GetMyUsage(
 	return portalapi.GetMyUsage200JSONResponse(out), nil
 }
 
-func (c portalControlAPI) SetMyReservation(
-	ctx context.Context, req portalapi.SetMyReservationRequestObject,
-) (portalapi.SetMyReservationResponseObject, error) {
-	caller, err := requirePortalCaller(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if req.Body == nil {
-		return nil, badRequest("request body is required")
-	}
-
-	rawDur := req.Body.Duration
-	dur, err := parseDuration("duration", &rawDur)
-	if err != nil {
-		return nil, err
-	}
-
-	if err = c.s.engine.SetSelfReservationForGroup(
-		deref(req.Body.Group),
-		caller.UserID,
-		dur,
-		deref(req.Body.Reason),
-	); err != nil {
-		return nil, err
-	}
-
-	return portalapi.SetMyReservation204Response{}, nil
-}
-
-func (c portalControlAPI) CancelMyReservation(
-	ctx context.Context, req portalapi.CancelMyReservationRequestObject,
-) (portalapi.CancelMyReservationResponseObject, error) {
-	caller, err := requirePortalCaller(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if err = c.s.engine.CancelSelfReservationForGroup(deref(req.Params.Group), caller.UserID); err != nil {
-		return nil, err
-	}
-
-	return portalapi.CancelMyReservation204Response{}, nil
-}
-
 func (c portalControlAPI) GetPortalSharedUsage(
 	ctx context.Context, req portalapi.GetPortalSharedUsageRequestObject,
 ) (portalapi.GetPortalSharedUsageResponseObject, error) {
@@ -362,7 +317,7 @@ func remarshal(src, dst any) error {
 }
 
 func redactActivityReasonDetail(reason, detail string, isAdmin bool) *string {
-	if !isAdmin && (reason == "reservation" || reason == "auto_reserve") {
+	if !isAdmin && reason == "auto_reserve" {
 		return nil
 	}
 
@@ -438,20 +393,6 @@ func toPortalActivityEvent(rec activity.Record, isAdmin bool) portalapi.Activity
 	return ev
 }
 
-func portalMemberReservation(snap policy.Snapshot, callerID string, isAdmin bool) *portalapi.MemberReservation {
-	return portalGroupReservation(policy.GroupSnapshot{
-		ReservationState:          snap.ReservationState,
-		ReservationHolderID:       snap.ReservationHolderID,
-		ReservationHolder:         snap.ReservationHolder,
-		ReservationReason:         snap.ReservationReason,
-		ReservationStartAt:        snap.ReservationStartAt,
-		ReservationSelfReserved:   snap.ReservationSelfReserved,
-		ReservationUntil:          snap.ReservationUntil,
-		AutoReserveActive:         snap.AutoReserveActive,
-		AutoReserveHolderCooldown: snap.AutoReserveHolderCooldown,
-	}, callerID, isAdmin)
-}
-
 func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	snap := s.engine.Snapshot()
 	allowedModels := s.engine.AllowedModelsForUser(caller.UserID)
@@ -461,7 +402,7 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		ver = "dev"
 	}
 
-	me, meAccess, selfReserveAllowed, meBudgets := buildMemberCaller(snap, caller)
+	me, meBudgets := buildMemberCaller(snap, caller)
 	upGroupMap := s.upstreamGroupMap()
 	memberGroups := s.buildMemberGroups(
 		snap,
@@ -470,17 +411,6 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		me.Role == portalapi.Admin,
 		upGroupMap,
 		meBudgets,
-	)
-	selfRes := buildSelfReservationConfig(
-		snap,
-		caller.UserID,
-		meAccess,
-		me.Pause != nil,
-		selfReserveAllowed,
-		meBudgets,
-		memberGroups,
-		len(allowedModels),
-		me.Role == portalapi.Admin,
 	)
 	myReqs, activeUsers := buildMemberActivitySummary(snap.ActiveRequestList, caller.UserID, me.Role == portalapi.Admin)
 	topUpstream, upstreams := s.buildMemberUpstreams(snap, allowedModels, upGroupMap)
@@ -506,15 +436,15 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		conc.StreamedTokens = &toks
 	}
 
-	topReservation := portalMemberReservation(snap, caller.UserID, me.Role == portalapi.Admin)
+	topHold := portalAutoReserveHold(snap.AutoReserveHold, caller.UserID, me.Role == portalapi.Admin)
 	if memberGroups != nil {
 		if len(*memberGroups) == 1 {
 			g0 := (*memberGroups)[0]
-			topReservation = g0.Reservation
+			topHold = g0.AutoReserveHold
 			conc.Counted = g0.Concurrency.Counted
 			conc.Max = g0.Concurrency.Max
 		} else {
-			topReservation = nil
+			topHold = nil
 			conc.Counted = 0
 			conc.Max = 0
 		}
@@ -533,8 +463,7 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		Upstreams:       upstreams,
 		Groups:          memberGroups,
 		Concurrency:     conc,
-		Reservation:     topReservation,
-		SelfReservation: selfRes,
+		AutoReserveHold: topHold,
 		MaxApiKeys:      maxAPIKeys,
 		ProxyUrl:        proxyURL,
 		Models:          models,
@@ -556,7 +485,6 @@ func (s *Server) upstreamGroupMap() map[string]string {
 
 func visibleMemberGroups(
 	snap policy.Snapshot,
-	callerID string,
 	allowedModels map[string]bool,
 	upstreamGroupMap map[string]string,
 	isAdmin bool,
@@ -568,12 +496,6 @@ func visibleMemberGroups(
 		}
 
 		return visible
-	}
-
-	for _, g := range snap.Groups {
-		if g.ReservationState == policy.ReservationManual && g.ReservationHolderID == callerID {
-			visible[g.ID] = true
-		}
 	}
 
 	for m, allowed := range allowedModels {
@@ -594,47 +516,28 @@ func visibleMemberGroups(
 	return visible
 }
 
-func portalGroupReservation(g policy.GroupSnapshot, callerID string, isAdmin bool) *portalapi.MemberReservation {
-	if g.ReservationState == policy.ReservationOpen {
+func portalAutoReserveHold(h *policy.AutoReserveHold, callerID string, isAdmin bool) *portalapi.MemberAutoReserveHold {
+	if h == nil {
 		return nil
 	}
 
-	isMine := g.ReservationHolderID == callerID
-	var userName *string
-	if isMine || isAdmin {
-		userName = optional(g.ReservationHolder)
+	out := &portalapi.MemberAutoReserveHold{
+		IsMine:   h.UserID == callerID,
+		InUse:    h.InUse,
+		MaxUntil: h.MaxUntil,
 	}
-	var resReason *string
-	if isMine || isAdmin || !g.ReservationSelfReserved {
-		resReason = optional(g.ReservationReason)
+	if out.IsMine || isAdmin {
+		out.UserName = optional(h.UserName)
 	}
-	mr := &portalapi.MemberReservation{
-		Kind:         portalapi.Manual,
-		UserName:     userName,
-		IsMine:       isMine,
-		SelfReserved: g.ReservationSelfReserved,
-		Reason:       resReason,
-		StartAt:      optional(g.ReservationStartAt),
+	if h.Cooldown > 0 {
+		out.Cooldown = optional(formatCooldown(h.Cooldown))
 	}
-	if g.ReservationState == policy.ReservationAutoReserve {
-		mr.Kind = portalapi.Auto
-		mr.InUse = &g.AutoReserveActive
-		if g.AutoReserveHolderCooldown > 0 {
-			mr.Cooldown = optional(formatCooldown(g.AutoReserveHolderCooldown))
-		}
-		if !g.AutoReserveActive && g.ReservationUntil > 0 {
-			t := time.Unix(g.ReservationUntil, 0).UTC()
-			mr.Until = &t
-		}
-		if g.AutoReserveMaxUntil != nil {
-			mr.MaxUntil = g.AutoReserveMaxUntil
-		}
-	} else if g.ReservationUntil > 0 {
-		t := time.Unix(g.ReservationUntil, 0).UTC()
-		mr.Until = &t
+	if !h.InUse {
+		until := h.Until.UTC()
+		out.Until = &until
 	}
 
-	return mr
+	return out
 }
 
 func applyMemberGroupAccess(
@@ -649,43 +552,19 @@ func applyMemberGroupAccess(
 		out.Access = portalapi.MemberGroupStatusAccessAllowed
 		out.Available = true
 		out.Status = optional("available")
-	case policy.AccessHoldingReservation:
-		out.Access = portalapi.MemberGroupStatusAccessHoldingReservation
-		out.Status = optional("holding_reservation")
-		out.Holder = optional(g.ReservationHolder)
-		out.Reason = optional(g.ReservationReason)
 	case policy.AccessHoldingAutoReserve:
 		out.Access = portalapi.MemberGroupStatusAccessHoldingAutoReserve
 		out.Status = optional("holding_auto_reserve")
-		out.Holder = optional(g.ReservationHolder)
-	case policy.AccessDeniedReservation:
-		out.Access = portalapi.MemberGroupStatusAccessWaiting
-		out.Available = false
-		out.Status = optional("reserved")
-		if isAdmin {
-			out.Holder = optional(g.ReservationHolder)
-		}
-		if isAdmin || !g.ReservationSelfReserved {
-			out.Reason = optional(g.ReservationReason)
-		}
-		if g.ReservationUntil > 0 {
-			t := time.Unix(g.ReservationUntil, 0).UTC()
-			out.AvailableAt = &t
-		} else {
-			v := true
-			out.Indefinite = &v
-		}
+		out.Holder = optional(g.AutoReserveHold.UserName)
 	case policy.AccessDeniedAutoReserve:
 		out.Access = portalapi.MemberGroupStatusAccessWaiting
 		out.Available = false
 		out.Status = optional("auto_reserved")
 		if isAdmin {
-			out.Holder = optional(g.ReservationHolder)
+			out.Holder = optional(g.AutoReserveHold.UserName)
 		}
-		if g.ReservationUntil > 0 {
-			t := time.Unix(g.ReservationUntil, 0).UTC()
-			out.AvailableAt = &t
-		}
+		until := g.AutoReserveHold.Until.UTC()
+		out.AvailableAt = &until
 	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
 		out.Access = portalapi.MemberGroupStatusAccessPaused
 		out.Available = false
@@ -724,7 +603,7 @@ func (s *Server) buildMemberGroups(
 		}
 	}
 
-	visibleGroups := visibleMemberGroups(snap, callerID, allowedModels, upGroupMap, isAdmin)
+	visibleGroups := visibleMemberGroups(snap, allowedModels, upGroupMap, isAdmin)
 	out := make([]portalapi.MemberGroupStatus, 0, len(snap.Groups))
 	for _, g := range snap.Groups {
 		if !visibleGroups[g.ID] {
@@ -741,7 +620,7 @@ func (s *Server) buildMemberGroups(
 				Counted:  g.CountedActiveInFlight,
 				Max:      g.MaxConcurrentRequests,
 			},
-			Reservation: portalGroupReservation(g, callerID, isAdmin),
+			AutoReserveHold: portalAutoReserveHold(g.AutoReserveHold, callerID, isAdmin),
 		}
 		if g.QueuedRequests > 0 {
 			q := g.QueuedRequests
@@ -757,7 +636,7 @@ func (s *Server) buildMemberGroups(
 func buildMemberCaller(
 	snap policy.Snapshot,
 	caller PortalCaller,
-) (portalapi.MemberCaller, policy.AccessState, bool, []policy.BudgetStatus) {
+) (portalapi.MemberCaller, []policy.BudgetStatus) {
 	var meSnap policy.UserSnapshot
 	foundMe := false
 	for _, u := range snap.Users {
@@ -771,11 +650,9 @@ func buildMemberCaller(
 
 	access := portalapi.MemberCallerAccessAllowed
 	switch meSnap.AccessState {
-	case policy.AccessHoldingReservation:
-		access = portalapi.MemberCallerAccessHoldingReservation
 	case policy.AccessHoldingAutoReserve:
 		access = portalapi.MemberCallerAccessHoldingAutoReserve
-	case policy.AccessDeniedReservation, policy.AccessDeniedAutoReserve:
+	case policy.AccessDeniedAutoReserve:
 		access = portalapi.MemberCallerAccessWaiting
 	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
 		access = portalapi.MemberCallerAccessPaused
@@ -820,7 +697,7 @@ func buildMemberCaller(
 	}
 
 	var arCooldown *string
-	if meSnap.AutoReserveEnabled && meSnap.AutoReserveCustomCooldown > 0 {
+	if meSnap.AutoReserveCustomCooldown > 0 {
 		arCooldown = optional(formatCooldown(meSnap.AutoReserveCustomCooldown))
 	}
 
@@ -830,21 +707,18 @@ func buildMemberCaller(
 	}
 
 	me := portalapi.MemberCaller{
-		Id:          caller.UserID,
-		Name:        caller.UserName,
-		Role:        role,
-		Client:      caller.ClientID,
-		Access:      access,
-		AvailableAt: availableAt,
-		Indefinite:  indef,
-		Pause:       pause,
-		AutoReserve: portalapi.UserAutoReserve{
-			Enabled:  meSnap.AutoReserveEnabled,
-			Cooldown: arCooldown,
-		},
-		Clients:         clients,
-		SessionRequests: meSnap.SessionRequests,
-		SessionTokens:   meSnap.SessionTokens,
+		Id:                  caller.UserID,
+		Name:                caller.UserName,
+		Role:                role,
+		Client:              caller.ClientID,
+		Access:              access,
+		AvailableAt:         availableAt,
+		Indefinite:          indef,
+		Pause:               pause,
+		AutoReserveCooldown: arCooldown,
+		Clients:             clients,
+		SessionRequests:     meSnap.SessionRequests,
+		SessionTokens:       meSnap.SessionTokens,
 	}
 	if me.Name == "" && foundMe {
 		me.Name = meSnap.Name
@@ -877,7 +751,7 @@ func buildMemberCaller(
 		},
 	)
 
-	return me, meSnap.AccessState, meSnap.SelfReserveEnabled, meSnap.Budgets
+	return me, meSnap.Budgets
 }
 
 func buildMemberActivitySummary(
@@ -1141,145 +1015,3 @@ func (s *Server) buildMemberModel(
 }
 
 // Keep in sync with web/src/portalPreview.ts (admin read-only "View as user" preview).
-func buildSelfReservationConfig(
-	snap policy.Snapshot,
-	callerID string,
-	access policy.AccessState,
-	paused bool,
-	selfReserveAllowed bool,
-	budgets []policy.BudgetStatus,
-	memberGroups *[]portalapi.MemberGroupStatus,
-	allowedModelCount int,
-	isAdmin bool,
-) portalapi.SelfReservationConfig {
-	maxDur := snap.MemberReservationMaxDuration
-	cfg := portalapi.SelfReservationConfig{
-		Enabled: maxDur > 0 && selfReserveAllowed,
-	}
-	if maxDur <= 0 {
-		reason := "Self-reservations are disabled by the administrator."
-		cfg.BlockedReason = &reason
-
-		return cfg
-	}
-	if !selfReserveAllowed {
-		reason := "Self-reservations are not enabled for your account."
-		cfg.BlockedReason = &reason
-
-		return cfg
-	}
-
-	maxStr := formatDurationLabel(maxDur)
-	maxSecs := int(maxDur / time.Second)
-	cfg.MaxDuration = &maxStr
-	cfg.MaxDurationSeconds = &maxSecs
-
-	if snap.Maintenance {
-		reason := "Maintenance mode is active."
-		cfg.BlockedReason = &reason
-		return cfg
-	}
-	if paused || access == policy.AccessDeniedBlocked || access == policy.AccessDeniedBlockedIndef {
-		reason := "Your access is currently paused."
-		cfg.BlockedReason = &reason
-		return cfg
-	}
-	if hasExhaustedBudget(budgets) {
-		reason := "Your usage budget is exhausted."
-		cfg.BlockedReason = &reason
-		return cfg
-	}
-
-	if len(snap.Groups) > 1 {
-		applyMultiGroupSelfReservation(&cfg, snap.Groups, callerID, memberGroups)
-		return cfg
-	}
-
-	if !isAdmin && len(snap.DiscoveredModels) > 0 && allowedModelCount == 0 {
-		reason := "No models are enabled for your account."
-		cfg.BlockedReason = &reason
-		return cfg
-	}
-
-	switch {
-	case snap.ReservationState == policy.ReservationManual:
-		var reason string
-		switch {
-		case snap.ReservationHolderID == callerID:
-			reason = "You already hold a reservation."
-		case isAdmin:
-			reason = snap.ReservationHolder + " currently holds a reservation."
-		default:
-			reason = "Someone else currently holds a reservation."
-		}
-		cfg.BlockedReason = &reason
-	case snap.ReservationState == policy.ReservationAutoReserve && snap.ReservationHolderID != callerID:
-		if isAdmin {
-			reason := snap.ReservationHolder + " is currently auto-reserving the server."
-			cfg.BlockedReason = &reason
-		} else {
-			reason := "Another user is currently auto-reserving the server."
-			cfg.BlockedReason = &reason
-		}
-	default:
-		cfg.CanReserve = true
-	}
-
-	return cfg
-}
-
-func applyMultiGroupSelfReservation(
-	cfg *portalapi.SelfReservationConfig,
-	groups []policy.GroupSnapshot,
-	callerID string,
-	memberGroups *[]portalapi.MemberGroupStatus,
-) {
-	for _, g := range groups {
-		if g.ReservationState == policy.ReservationManual && g.ReservationSelfReserved &&
-			g.ReservationHolderID == callerID {
-			reason := "You already hold an active self-reservation."
-			cfg.BlockedReason = &reason
-			return
-		}
-	}
-	if memberGroups == nil {
-		return
-	}
-	if len(*memberGroups) == 0 {
-		reason := "No groups have models enabled for your account."
-		cfg.BlockedReason = &reason
-		return
-	}
-	for _, g := range *memberGroups {
-		if g.Reservation == nil || (g.Reservation.Kind == portalapi.Auto && g.Reservation.IsMine) {
-			cfg.CanReserve = true
-			return
-		}
-	}
-	reason := "All available groups are currently reserved."
-	cfg.BlockedReason = &reason
-}
-
-func hasExhaustedBudget(budgets []policy.BudgetStatus) bool {
-	for _, b := range budgets {
-		if b.Exhausted {
-			return true
-		}
-	}
-
-	return false
-}
-
-func formatDurationLabel(d time.Duration) string {
-	if d <= 0 {
-		return "0s"
-	}
-	if d%time.Hour == 0 {
-		return fmt.Sprintf("%dh", int(d/time.Hour))
-	}
-	if d%time.Minute == 0 {
-		return fmt.Sprintf("%dm", int(d/time.Minute))
-	}
-
-	return d.String()
-}

@@ -14,13 +14,12 @@ import (
 	"github.com/utkuozdemir/kapi/internal/config"
 )
 
-func newQueueTestEngine(t *testing.T, maxConc, maxQueued int, timeout time.Duration, nowFn func() time.Time) *Engine {
+func newQueueTestEngine(t *testing.T, maxConc int, timeout time.Duration, nowFn func() time.Time) *Engine {
 	t.Helper()
 
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
 	cfg.Upstream.MaxConcurrentRequests = maxConc
-	cfg.Upstream.MaxQueuedRequests = maxQueued
 	cfg.Upstream.QueueTimeout = timeout
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
 	cfg.Users = map[string]config.UserConfig{
@@ -43,7 +42,7 @@ func newQueueTestEngine(t *testing.T, maxConc, maxQueued int, timeout time.Durat
 
 func TestFairQueueDisabledByDefault(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng := newQueueTestEngine(t, 1, 0, 5*time.Second, func() time.Time { return now })
+	eng := newQueueTestEngine(t, 1, 0, func() time.Time { return now })
 
 	dec1, lease1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
 	require.True(t, dec1.Allowed)
@@ -57,7 +56,7 @@ func TestFairQueueDisabledByDefault(t *testing.T) {
 
 func TestFairQueueFewestActiveFirstAndNoBarging(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng := newQueueTestEngine(t, 2, 4, 5*time.Second, func() time.Time { return now })
+	eng := newQueueTestEngine(t, 2, 5*time.Second, func() time.Time { return now })
 
 	// Alice holds both slots.
 	_, a1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
@@ -111,9 +110,71 @@ func TestFairQueueFewestActiveFirstAndNoBarging(t *testing.T) {
 	require.Equal(t, 0, eng.Snapshot().Groups[0].QueuedRequests)
 }
 
+func TestQueueUsersTakeTurnsWithSingleSlot(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	eng := newQueueTestEngine(t, 1, 5*time.Second, func() time.Time { return now })
+
+	type res struct {
+		who   string
+		lease *Lease
+	}
+	order := make(chan res, 4)
+	_, lease := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
+	require.NotNil(t, lease)
+
+	// Alice queues three requests before Bob queues his only one.
+	for i, who := range []string{"alice", "alice", "alice", "bob"} {
+		go func() {
+			_, l := eng.AdmitWait(t.Context(), who, who+"_cli", "m1", func() {}, AdmitOptions{})
+			order <- res{who: who, lease: l}
+		}()
+		require.Eventually(t, func() bool {
+			return eng.Snapshot().Groups[0].QueuedRequests == i+1
+		}, time.Second, 2*time.Millisecond)
+	}
+
+	got := make([]string, 0, 4)
+	for range 4 {
+		lease.Release()
+		r := <-order
+		require.NotNil(t, r.lease)
+		got = append(got, r.who)
+		lease = r.lease
+	}
+	lease.Release()
+	require.Equal(t, []string{"bob", "alice", "alice", "alice"}, got)
+}
+
+func TestQueueLengthIsBounded(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	eng := newQueueTestEngine(t, 1, 5*time.Second, func() time.Time { return now })
+	_, lease := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
+	require.NotNil(t, lease)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	for range maxQueuedRequests {
+		wg.Go(func() {
+			_, _ = eng.AdmitWait(ctx, "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
+		})
+	}
+	require.Eventually(t, func() bool {
+		return eng.Snapshot().Groups[0].QueuedRequests == maxQueuedRequests
+	}, time.Second, 2*time.Millisecond)
+
+	dec, _ := eng.AdmitWait(t.Context(), "bob", "bob_cli", "m1", func() {}, AdmitOptions{})
+	require.False(t, dec.Allowed)
+	require.Equal(t, "server_busy", dec.Reason)
+	require.Equal(t, http.StatusServiceUnavailable, dec.HTTPStatus)
+
+	cancel()
+	wg.Wait()
+	lease.Release()
+}
+
 func TestFairQueuePolicyRecheckCancelAndTimeout(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng := newQueueTestEngine(t, 1, 4, 80*time.Millisecond, func() time.Time { return now })
+	eng := newQueueTestEngine(t, 1, 80*time.Millisecond, func() time.Time { return now })
 
 	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
 	require.NotNil(t, l1)
@@ -170,7 +231,7 @@ func TestFairQueuePolicyRecheckCancelAndTimeout(t *testing.T) {
 
 func TestFairQueueRAMGuard(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng := newQueueTestEngine(t, 1, 8, 5*time.Second, func() time.Time { return now })
+	eng := newQueueTestEngine(t, 1, 5*time.Second, func() time.Time { return now })
 
 	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
 	require.NotNil(t, l1)
@@ -210,7 +271,7 @@ func TestFairQueueRAMGuard(t *testing.T) {
 
 func TestAdaptiveRetryAfterEWMA(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng := newQueueTestEngine(t, 1, 0, 5*time.Second, func() time.Time { return now })
+	eng := newQueueTestEngine(t, 1, 0, func() time.Time { return now })
 
 	// Warm up EWMA with 6 completions of ~40s each.
 	for range 6 {
@@ -240,7 +301,6 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
 	cfg.Upstream.MaxConcurrentRequests = 1
-	cfg.Upstream.MaxQueuedRequests = 4
 	cfg.Upstream.QueueTimeout = 5 * time.Second
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
 	cfg.Users = map[string]config.UserConfig{
@@ -259,10 +319,10 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	eng.UpdateDiscoveredModels([]string{"m1"})
 
 	// Invalid overrides are rejected.
-	require.ErrorIs(t, eng.SetGroupCapacity("default", -1, 0, 0), ErrInvalidCapacity)
-	require.ErrorIs(t, eng.SetGroupCapacity("default", 0, 2, 10*time.Second), ErrInvalidCapacity)
-	require.ErrorIs(t, eng.SetGroupCapacity("default", 2, 2, -time.Second), ErrInvalidCapacity)
-	require.ErrorIs(t, eng.SetGroupCapacity("unknown", 2, 0, 0), ErrGroupNotFound)
+	require.ErrorIs(t, eng.SetGroupCapacity("default", -1, 0), ErrInvalidCapacity)
+	require.ErrorIs(t, eng.SetGroupCapacity("default", 0, 10*time.Second), ErrInvalidCapacity)
+	require.ErrorIs(t, eng.SetGroupCapacity("default", 2, -time.Second), ErrInvalidCapacity)
+	require.ErrorIs(t, eng.SetGroupCapacity("unknown", 2, 0), ErrGroupNotFound)
 
 	// Park two waiters behind Alice's active request.
 	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
@@ -296,7 +356,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	require.NotZero(t, bobQueuedID)
 
 	// Raising cap to 0 (unlimited) immediately drains all parked waiters and keeps their IDs.
-	require.NoError(t, eng.SetGroupCapacity("default", 0, 0, 0))
+	require.NoError(t, eng.SetGroupCapacity("default", 0, 0))
 	bRes := <-bobCh
 	cRes := <-carolCh
 	require.True(t, bRes.dec.Allowed)
@@ -305,7 +365,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	snap := eng.Snapshot()
 	require.True(t, snap.Groups[0].CapacityOverridden)
 	require.Equal(t, 0, snap.Groups[0].MaxConcurrentRequests)
-	require.Equal(t, 0, snap.Groups[0].MaxQueuedRequests)
+	require.Zero(t, snap.Groups[0].QueueTimeout)
 	foundSameID := false
 	for _, req := range snap.ActiveRequestList {
 		if req.ID == bobQueuedID && req.UserID == "bob" {
@@ -315,7 +375,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	require.True(t, foundSameID, "waiter ID must stay stable across promotion")
 
 	// Lowering cap while requests are active lets them keep running.
-	require.NoError(t, eng.SetGroupCapacity("default", 1, 2, 15*time.Second))
+	require.NoError(t, eng.SetGroupCapacity("default", 1, 15*time.Second))
 	require.Equal(t, 3, eng.Snapshot().CountedActiveInFlight)
 
 	l1.Release()
@@ -323,7 +383,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	cRes.lease.Release()
 
 	// Matching configured defaults removes the override automatically.
-	require.NoError(t, eng.SetGroupCapacity("default", 1, 4, 5*time.Second))
+	require.NoError(t, eng.SetGroupCapacity("default", 1, 5*time.Second))
 	require.False(t, eng.Snapshot().Groups[0].CapacityOverridden)
 
 	// Reset is idempotent for known groups and 404 for unknown groups.
@@ -333,7 +393,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 
 func TestCancelAndAbortQueuedWaiters(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng := newQueueTestEngine(t, 1, 4, 5*time.Second, func() time.Time { return now })
+	eng := newQueueTestEngine(t, 1, 5*time.Second, func() time.Time { return now })
 
 	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
 	require.NotNil(t, l1)
@@ -380,6 +440,7 @@ func TestReloadDropsInvalidCapacityOverrides(t *testing.T) {
   default:
     max_concurrent_requests: 0
     max_queued_requests: 3
+    queue_timeout: 10s
   ghost:
     max_concurrent_requests: 2
     max_queued_requests: 0
@@ -416,7 +477,7 @@ func TestReloadDropsInvalidCapacityOverrides(t *testing.T) {
 func TestGroupCapacityPersistFailureRollsBack(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
-	eng := newQueueTestEngine(t, 1, 4, 5*time.Second, func() time.Time { return now })
+	eng := newQueueTestEngine(t, 1, 5*time.Second, func() time.Time { return now })
 	// Point stateFile at an existing directory so atomic write/rename fails.
 	eng.stateFile = dir
 
@@ -432,7 +493,7 @@ func TestGroupCapacityPersistFailureRollsBack(t *testing.T) {
 		return len(eng.Snapshot().QueuedRequests) == 1
 	}, time.Second, 2*time.Millisecond)
 
-	require.Error(t, eng.SetGroupCapacity("default", 0, 0, 0))
+	require.Error(t, eng.SetGroupCapacity("default", 0, 0))
 	snap := eng.Snapshot()
 	require.False(t, snap.Groups[0].CapacityOverridden)
 	require.Equal(t, 1, snap.Groups[0].MaxConcurrentRequests)
@@ -462,9 +523,9 @@ func assertQueueFuzzInvariants(t *testing.T, eng *Engine) {
 func runQueueFuzzCapacityOp(eng *Engine, op byte) {
 	switch op % 3 {
 	case 0:
-		_ = eng.SetGroupCapacity("default", 0, 0, 0)
+		_ = eng.SetGroupCapacity("default", 0, 0)
 	case 1:
-		_ = eng.SetGroupCapacity("default", 1, 2, 20*time.Millisecond)
+		_ = eng.SetGroupCapacity("default", 1, 20*time.Millisecond)
 	default:
 		_ = eng.ResetGroupCapacity("default")
 	}
@@ -486,7 +547,7 @@ func FuzzFairQueueTransitions(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-		eng := newQueueTestEngine(t, 2, 4, 30*time.Millisecond, func() time.Time { return now })
+		eng := newQueueTestEngine(t, 2, 30*time.Millisecond, func() time.Time { return now })
 		users := []struct{ id, cli string }{
 			{"alice", "alice_cli"},
 			{"bob", "bob_cli"},

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -184,11 +185,12 @@ func (e *Engine) rebuildRuntimeKeyIndexLocked() {
 }
 
 func (e *Engine) clientLocked(clientID string) (userID string, autoReserve bool, metricsClientID string, ok bool) {
+	autoReserve, _ = e.clientAutoReserveLocked(clientID)
 	if cl, found := e.cfg.Clients[clientID]; found {
-		return cl.User, cl.AutoReserve, clientID, true
+		return cl.User, autoReserve, clientID, true
 	}
 	if rc, found := e.state.RuntimeClients[clientID]; found && !e.suppressedClientIDs[clientID] {
-		return rc.User, false, PortalMetricsClientLabel, true
+		return rc.User, autoReserve, PortalMetricsClientLabel, true
 	}
 
 	return "", false, "", false
@@ -284,9 +286,12 @@ func (e *Engine) RevokeAPIKey(clientID, requiredOwner string) error {
 		return ErrUnknownAPIKey
 	}
 
+	prevAutoReserve := maps.Clone(e.state.ClientAutoReserve)
 	delete(e.state.RuntimeClients, clientID)
+	delete(e.state.ClientAutoReserve, clientID)
 	if err := e.saveStateLocked(); err != nil {
 		e.state.RuntimeClients[clientID] = rc
+		e.state.ClientAutoReserve = prevAutoReserve
 		e.mu.Unlock()
 
 		return err

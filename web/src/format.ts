@@ -248,8 +248,6 @@ export function scoreTooltip(sc: ModelScores): string {
 
 export function denialReasonLabel(reason: string | undefined): string {
   switch (reason) {
-    case 'reservation':
-      return 'Reserved'
     case 'auto_reserve':
       return 'Auto-reserved'
     case 'paused':
@@ -283,10 +281,8 @@ export function denialReasonLabel(reason: string | undefined): string {
 
 export function denialReasonDescription(reason: string | undefined): string {
   switch (reason) {
-    case 'reservation':
-      return 'Another user held a manual exclusive reservation on the server.'
     case 'auto_reserve':
-      return 'Another user held an automatic reservation triggered by one of their auto-reserve clients.'
+      return 'Another user held the server through Auto-Reserve, triggered by one of their clients.'
     case 'paused':
       return 'This user account was paused by an admin or is waiting for approval.'
     case 'maintenance':

@@ -9,6 +9,7 @@ import {
   listActivity,
   revokeClientKey,
   type ActivityEvent,
+  type Client,
   type ModelAccess,
   type Status,
   type User,
@@ -40,16 +41,13 @@ const DURATION_OPTIONS = [
   { value: '', label: 'Indefinite' },
 ]
 
-const COOLDOWN_PRESETS = ['5m', '10m', '15m', '20m', '30m', '1h']
-const SELF_RESERVE_CAP_PRESETS = ['15m', '30m', '1h', '2h', '4h', '8h']
+const COOLDOWN_PRESETS = ['2m', '5m', '10m', '30m', '1h']
 
 function userBadgeInfo(user: User, maintenance: boolean): { tone: string; label: string } {
   if (maintenance) {
     return { tone: 'fail', label: 'MAINTENANCE' }
   }
   switch (user.access) {
-    case 'holding_reservation':
-      return { tone: 'purple', label: 'RESERVED' }
     case 'holding_auto_reserve':
       return { tone: 'info', label: 'AUTO-RESERVED' }
     case 'waiting':
@@ -70,7 +68,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
   const selectedUserId = urlParams.get('user') || null
 
   const [search, setSearch] = useState(urlQuery)
-  const [openMenu, setOpenMenu] = useState<{ userId: string; kind: 'reserve' | 'pause' } | null>(null)
+  const [pauseMenuUserId, setPauseMenuUserId] = useState<string | null>(null)
   const [duration, setDuration] = useState('2h')
   const [reason, setReason] = useState('')
   const [busyUser, setBusyUser] = useState<string | null>(null)
@@ -78,7 +76,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
   const [renamingUserId, setRenamingUserId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
 
-  useHashScroll(hash)
+  useHashScroll(hash, true)
 
   useEffect(() => {
     setSearch(urlQuery)
@@ -89,18 +87,10 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
   }
 
   const setSelectedUserId = (id: string | null, replace = false) => {
-    onNavigate(patchURL('/users', routeSearch, { user: id }, hash), replace)
+    onNavigate(patchURL('/users', routeSearch, { user: id }), replace)
   }
 
   const defaultCooldown = status.auto_reserve_cooldown || '10m'
-  const globalSelfReserveSecs = status.member_reservation_max_duration_seconds ?? 0
-  const globalSelfReserveCap = globalSelfReserveSecs > 0 ? (status.member_reservation_max_duration || '') : 'off'
-  const customSelfReserveCap =
-    globalSelfReserveCap &&
-    globalSelfReserveCap !== 'off' &&
-    !SELF_RESERVE_CAP_PRESETS.includes(globalSelfReserveCap)
-      ? globalSelfReserveCap
-      : null
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -108,7 +98,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
       if (filter === 'paused' && !u.pause) {
         return false
       }
-      if (filter === 'auto' && !u.auto_reserve.enabled) {
+      if (filter === 'auto' && !u.clients.some((c) => c.auto_reserve)) {
         return false
       }
       if (!q) {
@@ -197,29 +187,6 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
     }
   }
 
-  const submitReserve = async (e: Event, user: User) => {
-    e.preventDefault()
-    setBusyUser(user.id)
-    try {
-      const payload: { user: string; duration?: string; reason?: string } = { user: user.id }
-      if (duration) {
-        payload.duration = duration
-      }
-      if (reason.trim()) {
-        payload.reason = reason.trim()
-      }
-      await apiRequest('PUT', '/reservation', payload)
-      setOpenMenu(null)
-      setReason('')
-      onNotify('ok', `Reserved upstream for ${user.name}`)
-      await onRefresh()
-    } catch (err: unknown) {
-      onNotify('err', err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyUser(null)
-    }
-  }
-
   const submitPause = async (e: Event, user: User) => {
     e.preventDefault()
     setBusyUser(user.id)
@@ -232,7 +199,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
         payload.reason = reason.trim()
       }
       await apiRequest('PUT', `/users/${encodeURIComponent(user.id)}/pause`, payload)
-      setOpenMenu(null)
+      setPauseMenuUserId(null)
       setReason('')
       onNotify('info', `Paused ${user.name}`)
       await onRefresh()
@@ -256,11 +223,11 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
     }
   }
 
-  const cancelReservation = async (user: User) => {
+  const releaseAutoReserve = async (user: User) => {
     setBusyUser(user.id)
     try {
-      await apiRequest('DELETE', `/reservation?user=${encodeURIComponent(user.id)}`)
-      onNotify('info', `Canceled reservation for ${user.name}`)
+      await apiRequest('DELETE', `/auto-reserve?user=${encodeURIComponent(user.id)}`)
+      onNotify('info', `Released Auto-Reserve for ${user.name}`)
       await onRefresh()
     } catch (err: unknown) {
       onNotify('err', err instanceof Error ? err.message : String(err))
@@ -269,22 +236,16 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
     }
   }
 
-  const updateAutoReserve = async (user: User, value: string) => {
+  const updateCooldown = async (user: User, value: string) => {
     setBusyUser(user.id)
     try {
-      if (value === 'off') {
-        await apiRequest('PUT', `/users/${encodeURIComponent(user.id)}/auto-reserve`, { enabled: false })
-        onNotify('info', `Auto-Reserve disabled for ${user.name}`)
-      } else if (value === 'default') {
-        await apiRequest('PUT', `/users/${encodeURIComponent(user.id)}/auto-reserve`, { enabled: true })
-        onNotify('ok', `Auto-Reserve set to default (${defaultCooldown}) for ${user.name}`)
+      const path = `/users/${encodeURIComponent(user.id)}/auto-reserve-cooldown`
+      if (value === 'default') {
+        await apiRequest('DELETE', path)
       } else {
-        await apiRequest('PUT', `/users/${encodeURIComponent(user.id)}/auto-reserve`, {
-          enabled: true,
-          cooldown: value,
-        })
-        onNotify('ok', `Auto-Reserve set to ${value} for ${user.name}`)
+        await apiRequest('PUT', path, { cooldown: value })
       }
+      onNotify('ok', `Auto-Reserve cooldown for ${user.name} is now ${value === 'default' ? defaultCooldown : value}`)
       await onRefresh()
     } catch (err: unknown) {
       onNotify('err', err instanceof Error ? err.message : String(err))
@@ -293,36 +254,70 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
     }
   }
 
-  const updateGlobalSelfReserveCap = async (value: string) => {
-    setBusyUser('__policy__')
-    try {
-      if (value === 'off') {
-        await apiRequest('PUT', '/policy/self-reservation', { max_duration: '0s' })
-        onNotify('info', 'Self-reservations disabled for all users')
-      } else {
-        await apiRequest('PUT', '/policy/self-reservation', { max_duration: value })
-        onNotify('ok', `Self-reservation cap set to ${value}`)
-      }
-      await onRefresh()
-    } catch (err: unknown) {
-      onNotify('err', err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyUser(null)
-    }
-  }
-
-  const toggleUserSelfReserve = async (user: User) => {
+  const toggleClientAutoReserve = async (user: User, client: Client) => {
     setBusyUser(user.id)
     try {
-      const next = !user.self_reserve
-      await apiRequest('PUT', `/users/${encodeURIComponent(user.id)}/self-reserve`, { enabled: next })
-      onNotify(next ? 'ok' : 'info', `Self-reservation ${next ? 'enabled' : 'disabled'} for ${user.name}`)
+      const enabled = !client.auto_reserve
+      await apiRequest('PUT', `/clients/${encodeURIComponent(client.id)}/auto-reserve`, { enabled })
+      onNotify(enabled ? 'ok' : 'info', `${client.key?.name ?? client.id} ${enabled ? 'now claims' : 'no longer claims'} the server`)
       await onRefresh()
     } catch (err: unknown) {
       onNotify('err', err instanceof Error ? err.message : String(err))
     } finally {
       setBusyUser(null)
     }
+  }
+
+  const clientSwitch = (user: User, client: Client, label?: string) => (
+    <button
+      type="button"
+      class="switch-btn"
+      role="switch"
+      aria-checked={client.auto_reserve}
+      aria-label={`${client.id} claims the server`}
+      title={
+        client.auto_reserve_overridden
+          ? `Changed here. The config file says ${client.auto_reserve ? 'off' : 'on'}.`
+          : undefined
+      }
+      disabled={busyUser === user.id}
+      onClick={() => void toggleClientAutoReserve(user, client)}
+    >
+      <span class="switch-track">
+        <span class="switch-thumb" />
+      </span>
+      {label ? (
+        <span class="mono cell-ellipsis" title={label}>
+          {label}
+        </span>
+      ) : (
+        <span class="switch-state">{client.auto_reserve ? 'On' : 'Off'}</span>
+      )}
+    </button>
+  )
+
+  const cooldownSelect = (user: User, idPrefix: string) => {
+    const custom = user.auto_reserve_cooldown
+    return (
+      <select
+        id={`${idPrefix}-${user.id}`}
+        name={`${idPrefix}-${user.id}`}
+        class="select sm"
+        aria-label={`Auto-Reserve cooldown for ${user.name}`}
+        title="How long the server stays held after this user's last claiming request ends"
+        disabled={busyUser === user.id}
+        value={custom ?? 'default'}
+        onChange={(e) => void updateCooldown(user, (e.currentTarget as HTMLSelectElement).value)}
+      >
+        <option value="default">Default ({defaultCooldown})</option>
+        {COOLDOWN_PRESETS.map((cd) => (
+          <option key={cd} value={cd}>
+            {cd}
+          </option>
+        ))}
+        {custom && !COOLDOWN_PRESETS.includes(custom) && <option value={custom}>{custom}</option>}
+      </select>
+    )
   }
 
   const setUserModelAccess = async (user: User, modelId: string, access: ModelAccess) => {
@@ -384,48 +379,22 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
               Paused ({status.users.filter((u) => Boolean(u.pause)).length})
             </button>
             <button type="button" aria-pressed={filter === 'auto'} onClick={() => setFilter('auto')}>
-              Auto-Reserve ({status.users.filter((u) => u.auto_reserve.enabled).length})
+              Auto-Reserve ({status.users.filter((u) => u.clients.some((c) => c.auto_reserve)).length})
             </button>
           </div>
         </div>
 
-        <div class="toolbar-group">
-          <span class="cell-sub" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: 0 }}>
-            <span>Self-reserve cap</span>
-            <InfoTip
-              text="Global maximum duration for portal self-reservations. Set to Off (all) to block self-reservations for every user regardless of per-user toggles."
-              label="About global self-reservation cap"
-            />
-          </span>
-          <select
-            id="global-self-reserve-cap"
-            class="select sm"
-            aria-label="Global self-reservation cap"
-            disabled={busyUser === '__policy__'}
-            value={globalSelfReserveCap || 'off'}
-            onChange={(e) => void updateGlobalSelfReserveCap((e.currentTarget as HTMLSelectElement).value)}
-          >
-            <option value="off">Off (all)</option>
-            {SELF_RESERVE_CAP_PRESETS.map((cap) => (
-              <option key={cap} value={cap}>
-                {cap}
-              </option>
-            ))}
-            {customSelfReserveCap && <option value={customSelfReserveCap}>{customSelfReserveCap}</option>}
-          </select>
-        </div>
       </div>
 
       <section id="users" class="panel">
         <div class="table-wrap">
           <table class="data users-table table-fixed">
             <colgroup>
-              <col style={{ width: '22%' }} />
               <col style={{ width: '20%' }} />
+              <col style={{ width: '18%' }} />
+              <col style={{ width: '29%' }} />
+              <col style={{ width: '18%' }} />
               <col style={{ width: '15%' }} />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '16%' }} />
-              <col style={{ width: '16%' }} />
             </colgroup>
             <thead>
               <tr>
@@ -434,7 +403,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   <span class="th-label">
                     Status
                     <InfoTip
-                      text="Current access state for each user: Allowed, Reserved, Auto-Reserved, Waiting, Paused, or Maintenance. Manual reservation holders remain exempt from pauses."
+                      text="Current access state for each user: Allowed, Auto-Reserved, Waiting, Paused, or Maintenance."
                       label="About user status"
                     />
                   </span>
@@ -443,17 +412,8 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   <span class="th-label">
                     Auto-Reserve
                     <InfoTip
-                      text="When enabled, eligible clients automatically claim exclusive access while active and hold it for the selected cooldown after their last request ends."
+                      text="A client that is switched on claims the server for its user while it sends requests. Everyone else waits until the cooldown after the last request has passed."
                       label="About Auto-Reserve"
-                    />
-                  </span>
-                </th>
-                <th>
-                  <span class="th-label">
-                    Self-Reserve
-                    <InfoTip
-                      text="Allows this user to place bounded self-reservations from the member portal when the global self-reserve cap is enabled."
-                      label="About per-user self-reserve"
                     />
                   </span>
                 </th>
@@ -472,35 +432,19 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
             <tbody>
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} class="empty-state">
+                  <td colSpan={5} class="empty-state">
                     No matching users.
                   </td>
                 </tr>
               ) : (
                 filteredUsers.map((u) => {
                   const badge = userBadgeInfo(u, status.maintenance.enabled)
-                  const isHolder =
-                    u.access === 'holding_reservation' || u.access === 'holding_auto_reserve'
-                  const triggeringClients = u.clients.filter((c) => c.auto_reserve)
-                  const hasTriggerClient = triggeringClients.length > 0
-                  const selectValue =
-                    !hasTriggerClient || !u.auto_reserve.enabled
-                      ? 'off'
-                      : u.auto_reserve.cooldown || 'default'
-                  const customCooldown =
-                    hasTriggerClient &&
-                    u.auto_reserve.enabled &&
-                    u.auto_reserve.cooldown &&
-                    !COOLDOWN_PRESETS.includes(u.auto_reserve.cooldown)
-                      ? u.auto_reserve.cooldown
-                      : null
-                  const triggerHint = triggeringClients.map((c) => c.id).join(', ')
-                  const triggerSummary =
-                    triggeringClients.length <= 2
-                      ? `via ${triggerHint}`
-                      : `via ${triggeringClients.length} clients`
+                  const isHolder = u.access === 'holding_auto_reserve'
+                  const claiming = u.clients.filter((c) => c.auto_reserve).length
+                  const modelExceptions =
+                    u.role === 'admin' ? 0 : status.user_model_access.filter((r) => r.user === u.id).length
                   const subText =
-                    status.maintenance.enabled || u.access === 'holding_reservation'
+                    status.maintenance.enabled
                       ? ''
                       : u.pause?.reason
                         ? u.pause.reason
@@ -531,67 +475,32 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                         <div class="cell-sub mono">
                           {u.id} · {u.clients.length} client{u.clients.length === 1 ? '' : 's'}
                         </div>
+                        {modelExceptions > 0 && (
+                          <button
+                            type="button"
+                            class="cell-link"
+                            title="Models this user is allowed or denied, different from the default"
+                            onClick={() =>
+                              onNavigate(patchURL('/users', routeSearch, { user: u.id }, '#user-models'))
+                            }
+                          >
+                            {modelExceptions} model {modelExceptions === 1 ? 'exception' : 'exceptions'}
+                          </button>
+                        )}
                       </td>
                       <td>
                         <span class={`badge ${badge.tone}`}>{badge.label}</span>
                         {subText && <div class="cell-sub">{subText}</div>}
                       </td>
                       <td>
-                        <select
-                          id={`auto-reserve-${u.id}`}
-                          name={`auto-reserve-${u.id}`}
-                          class="select sm"
-                          aria-label={`Auto-Reserve for ${u.name}`}
-                          disabled={busyUser === u.id || !hasTriggerClient}
-                          title={
-                            hasTriggerClient
-                              ? undefined
-                              : 'Set auto_reserve: true on a client in config to enable Auto-Reserve for this user.'
-                          }
-                          value={selectValue}
-                          onChange={(e) =>
-                            void updateAutoReserve(u, (e.currentTarget as HTMLSelectElement).value)
-                          }
-                        >
-                          <option value="off">Off</option>
-                          <option value="default">Default ({defaultCooldown})</option>
-                          {COOLDOWN_PRESETS.map((cd) => (
-                            <option key={cd} value={cd}>
-                              {cd}
-                            </option>
-                          ))}
-                          {customCooldown && <option value={customCooldown}>{customCooldown}</option>}
-                        </select>
-                        {!hasTriggerClient ? (
-                          <div class="cell-sub">No triggering client</div>
-                        ) : u.auto_reserve.enabled ? (
-                          <div class="cell-sub mono" title={triggerHint}>
-                            {triggerSummary}
+                        <div class="auto-reserve-cell">
+                          <div class="client-switches">
+                            {u.clients.map((c) => (
+                              <div key={c.id}>{clientSwitch(u, c, c.key?.name ?? c.id)}</div>
+                            ))}
                           </div>
-                        ) : null}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          class="switch-btn"
-                          role="switch"
-                          aria-checked={u.self_reserve}
-                          aria-label={`Self-Reserve for ${u.name}`}
-                          title={
-                            globalSelfReserveSecs <= 0
-                              ? 'Global self-reserve cap is currently Off. Toggle to pre-configure this user.'
-                              : undefined
-                          }
-                          disabled={busyUser === u.id}
-                          onClick={() => void toggleUserSelfReserve(u)}
-                        >
-                          <span class="switch-track">
-                            <span class="switch-thumb" />
-                          </span>
-                          <span class={globalSelfReserveSecs <= 0 ? 'muted' : undefined}>
-                            {u.self_reserve ? 'On' : 'Off'}
-                          </span>
-                        </button>
+                          {claiming > 0 && cooldownSelect(u, 'cooldown')}
+                        </div>
                       </td>
                       <td class="right num">
                         <div class="mono">
@@ -620,81 +529,15 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                       </td>
                       <td class="right">
                         <div class="row-actions">
-                          {(status.groups?.length ?? 0) > 1 ? null : isHolder ? (
+                          {isHolder && (status.groups?.length ?? 0) <= 1 && (
                             <button
                               type="button"
                               class="btn sm danger"
                               disabled={busyUser === u.id}
-                              onClick={() => void cancelReservation(u)}
+                              onClick={() => void releaseAutoReserve(u)}
                             >
                               Release
                             </button>
-                          ) : (
-                            <Popover
-                              open={openMenu?.userId === u.id && openMenu.kind === 'reserve'}
-                              onClose={() => setOpenMenu(null)}
-                              trigger={
-                                <button
-                                  type="button"
-                                  class="btn sm"
-                                  disabled={busyUser === u.id}
-                                  onClick={() => {
-                                    setDuration('2h')
-                                    setReason('')
-                                    setOpenMenu(
-                                      openMenu?.userId === u.id && openMenu.kind === 'reserve'
-                                        ? null
-                                        : { userId: u.id, kind: 'reserve' },
-                                    )
-                                  }}
-                                >
-                                  Reserve
-                                </button>
-                              }
-                            >
-                              <form onSubmit={(e) => void submitReserve(e, u)}>
-                                <div class="popover-title">Reserve for {u.name}</div>
-                                <div class="popover-field">
-                                  <label htmlFor={`res-dur-${u.id}`}>Duration</label>
-                                  <select
-                                    id={`res-dur-${u.id}`}
-                                    class="select"
-                                    value={duration}
-                                    onChange={(e) =>
-                                      setDuration((e.currentTarget as HTMLSelectElement).value)
-                                    }
-                                  >
-                                    {DURATION_OPTIONS.map((opt) => (
-                                      <option key={opt.value} value={opt.value}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div class="popover-field">
-                                  <label htmlFor={`res-note-${u.id}`}>Note (optional)</label>
-                                  <input
-                                    id={`res-note-${u.id}`}
-                                    class="input"
-                                    type="text"
-                                    maxLength={120}
-                                    placeholder="Benchmark run"
-                                    value={reason}
-                                    onInput={(e) =>
-                                      setReason((e.currentTarget as HTMLInputElement).value)
-                                    }
-                                  />
-                                </div>
-                                <div class="popover-actions">
-                                  <button type="button" class="btn sm" onClick={() => setOpenMenu(null)}>
-                                    Cancel
-                                  </button>
-                                  <button type="submit" class="btn sm primary" disabled={busyUser === u.id}>
-                                    Reserve
-                                  </button>
-                                </div>
-                              </form>
-                            </Popover>
                           )}
 
                           {u.pause ? (
@@ -708,8 +551,8 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                             </button>
                           ) : (
                             <Popover
-                              open={openMenu?.userId === u.id && openMenu.kind === 'pause'}
-                              onClose={() => setOpenMenu(null)}
+                              open={pauseMenuUserId === u.id}
+                              onClose={() => setPauseMenuUserId(null)}
                               trigger={
                                 <button
                                   type="button"
@@ -718,11 +561,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                                   onClick={() => {
                                     setDuration('1h')
                                     setReason('')
-                                    setOpenMenu(
-                                      openMenu?.userId === u.id && openMenu.kind === 'pause'
-                                        ? null
-                                        : { userId: u.id, kind: 'pause' },
-                                    )
+                                    setPauseMenuUserId(pauseMenuUserId === u.id ? null : u.id)
                                   }}
                                 >
                                   Pause
@@ -763,7 +602,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                                   />
                                 </div>
                                 <div class="popover-actions">
-                                  <button type="button" class="btn sm" onClick={() => setOpenMenu(null)}>
+                                  <button type="button" class="btn sm" onClick={() => setPauseMenuUserId(null)}>
                                     Cancel
                                   </button>
                                   <button
@@ -806,24 +645,8 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   {userBadgeInfo(selectedUser, status.maintenance.enabled).label}
                 </span>
               </dd>
-              <dt>Auto-Reserve</dt>
-              <dd>
-                {!selectedUser.clients.some((c) => c.auto_reserve)
-                  ? 'No triggering client'
-                  : !selectedUser.auto_reserve.enabled
-                    ? 'Off'
-                    : selectedUser.auto_reserve.cooldown
-                      ? `On, ${selectedUser.auto_reserve.cooldown}`
-                      : `On, ${defaultCooldown} (default)`}
-              </dd>
-              <dt>Self-Reserve</dt>
-              <dd>
-                {selectedUser.self_reserve
-                  ? globalSelfReserveSecs > 0
-                    ? `Enabled (up to ${globalSelfReserveCap})`
-                    : 'Enabled (global cap off)'
-                  : 'Disabled'}
-              </dd>
+              <dt>Auto-Reserve cooldown</dt>
+              <dd>{cooldownSelect(selectedUser, 'drawer-cooldown')}</dd>
               <dt>Portal view</dt>
               <dd>
                 <div class="row-actions">
@@ -942,10 +765,10 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
               )}
             </dl>
 
-            <h3 class="panel-title" style={{ marginBottom: '8px' }}>
+            <h3 id="user-clients" class="panel-title" style={{ marginBottom: '8px' }}>
               Clients ({selectedUser.clients.length})
               <InfoTip
-                text="Authenticated API keys or trusted-header identities belonging to this user. Trigger eligibility is configured per client with clients.<id>.auto_reserve."
+                text="Authenticated API keys or trusted-header identities belonging to this user. Switch on the ones that should claim the server while they are in use."
                 label="About user clients"
               />
             </h3>
@@ -955,7 +778,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   <tr>
                     <th>Client ID</th>
                     <th>Details</th>
-                    <th>Auto-Reserve</th>
+                    <th>Claims the server</th>
                     <th class="right"></th>
                   </tr>
                 </thead>
@@ -973,11 +796,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                         )}
                       </td>
                       <td>
-                        {c.auto_reserve ? (
-                          <span class="pill info">triggers</span>
-                        ) : (
-                          <span class="muted">does not trigger</span>
-                        )}
+                        {clientSwitch(selectedUser, c)}
                       </td>
                       <td class="right">
                         {c.key && (
@@ -997,10 +816,10 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
             </div>
 
             <div class="toolbar">
-              <h3 class="panel-title">
+              <h3 id="user-models" class="panel-title">
                 Model Access
                 <InfoTip
-                  text="Per-user Allow or Deny overrides for this user. Inherit follows each model's global default."
+                  text="Which models this user can use. Default follows the setting on the Models page, where each model is on or off for members. Allow and Deny override it for this user only."
                   label="About user model access"
                 />
               </h3>
@@ -1035,9 +854,9 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                         status.user_model_access.find(
                           (r) => r.user === selectedUser.id && r.model === m.id,
                         )?.access ?? 'inherit'
-                      const inheritLabel = m.member_enabled
-                        ? 'Inherit (Members)'
-                        : 'Inherit (Admin)'
+                      const defaultLabel = m.member_enabled
+                        ? 'Default (on)'
+                        : 'Default (off)'
                       const fieldId = `user-model-access-${selectedUser.id}-${m.id}`
                       return (
                         <tr key={m.id}>
@@ -1058,7 +877,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                                 )
                               }
                             >
-                              <option value="inherit">{inheritLabel}</option>
+                              <option value="inherit">{defaultLabel}</option>
                               <option value="allow">Allow</option>
                               <option value="deny">Deny</option>
                             </select>
@@ -1085,7 +904,13 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
               <div class="empty-state">No recent activity for this user.</div>
             ) : (
               <div class="table-wrap">
-                <table class="data">
+                <table class="data table-fixed">
+                  <colgroup>
+                    <col style={{ width: '76px' }} />
+                    <col />
+                    <col style={{ width: '158px' }} />
+                    <col style={{ width: '90px' }} />
+                  </colgroup>
                   <thead>
                     <tr>
                       <th>Time</th>
@@ -1101,13 +926,17 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                         class="clickable"
                         onClick={() => onNavigate(`/activity?id=${ev.id}`)}
                       >
-                        <td class="muted num">{formatAge(ev.at, nowMs)}</td>
-                        <td class="mono">{ev.model || '-'}</td>
+                        <td class="muted num nowrap">{formatAge(ev.at, nowMs)}</td>
+                        <td class="mono cell-ellipsis" title={ev.model}>
+                          {ev.model || '-'}
+                        </td>
                         <td>
-                          <span class={`badge ${ev.denied ? 'warn' : ev.status >= 400 ? 'fail' : 'ok'} num`}>
-                            {ev.status}
-                          </span>{' '}
-                          {ev.reason && <ReasonPill reason={ev.reason} detail={ev.reason_detail} />}
+                          <div class="pill-list">
+                            <span class={`badge ${ev.denied ? 'warn' : ev.status >= 400 ? 'fail' : 'ok'} num`}>
+                              {ev.status}
+                            </span>
+                            {ev.reason && <ReasonPill reason={ev.reason} detail={ev.reason_detail} />}
+                          </div>
                         </td>
                         <td class="right mono num">
                           {ev.duration_ms ? formatElapsedMs(ev.duration_ms) : '-'}

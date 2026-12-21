@@ -106,13 +106,14 @@ func TestAdminSPAAndMetricsEndpoints(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/assets/missing.js", nil))
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
-	// Reserve for Alice through the Control API.
-	rec = doAPI(t, h, http.MethodPut, "/api/v1/reservation", `{"user":"alice","duration":"2h"}`)
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	require.Equal(t, policy.ReservationManual, eng.Snapshot().ReservationState)
+	// An Alice request takes an Auto-Reserve hold.
+	dec, lease := eng.Admit("alice", "alice_cli", "m1", func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
+	require.NotNil(t, eng.Snapshot().AutoReserveHold)
 
 	// Cross-origin changes are rejected by http.NewCrossOriginProtection with the API JSON error shape.
-	evilReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/reservation", nil)
+	evilReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/auto-reserve", nil)
 	evilReq.Header.Set("Origin", "https://evil.example")
 	evilReq.Header.Set("Sec-Fetch-Site", "cross-site")
 	rec = httptest.NewRecorder()
@@ -121,7 +122,7 @@ func TestAdminSPAAndMetricsEndpoints(t *testing.T) {
 	require.JSONEq(t,
 		`{"error":{"code":"forbidden","message":"cross-origin request rejected","type":"invalid_request_error"}}`,
 		rec.Body.String())
-	require.Equal(t, policy.ReservationManual, eng.Snapshot().ReservationState)
+	require.NotNil(t, eng.Snapshot().AutoReserveHold)
 
 	// Legacy routes are gone.
 	for _, tc := range []struct {
@@ -141,7 +142,7 @@ func TestAdminSPAAndMetricsEndpoints(t *testing.T) {
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "kapi_reservation_state 2")
+	require.Contains(t, rec.Body.String(), "kapi_reservation_state 1")
 }
 
 func TestAdminUnbuiltUIFallback(t *testing.T) {
@@ -284,11 +285,10 @@ func FuzzAdminEndpoints(f *testing.F) {
 	f.Add(http.MethodGet, "/api/v1/status", "")
 	f.Add(http.MethodGet, "/api/v1/config", "")
 	f.Add(http.MethodGet, "/api/v1/activity?result=denied&limit=5", "")
-	f.Add(http.MethodPut, "/api/v1/reservation", `{"user":"alice","duration":"2h"}`)
+	f.Add(http.MethodDelete, "/api/v1/auto-reserve?user=alice", "")
 	f.Add(http.MethodPut, "/api/v1/users/alice/pause", `{"duration":"30m","reason":"busy"}`)
-	f.Add(http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":true,"cooldown":"20m"}`)
-	f.Add(http.MethodPut, "/api/v1/policy/self-reservation", `{"max_duration":"1h"}`)
-	f.Add(http.MethodPut, "/api/v1/users/alice/self-reserve", `{"enabled":true}`)
+	f.Add(http.MethodPut, "/api/v1/users/alice/auto-reserve-cooldown", `{"cooldown":"20m"}`)
+	f.Add(http.MethodPut, "/api/v1/clients/alice_cli/auto-reserve", `{"enabled":true}`)
 	f.Add(http.MethodPatch, "/api/v1/models", `{"model":"m1","member_enabled":true}`)
 	f.Add(http.MethodPatch, "/api/v1/models/access", `{"rules":[{"user":"alice","model":"m1","access":"allow"}]}`)
 

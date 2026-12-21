@@ -115,8 +115,7 @@ var denialReasons = []struct {
 	reason string
 	weight float64
 }{
-	{reason: "reservation", weight: 0.42},
-	{reason: "auto_reserve", weight: 0.28},
+	{reason: "auto_reserve", weight: 0.70},
 	{reason: "server_busy", weight: 0.14},
 	{reason: "model_disabled", weight: 0.10},
 	{reason: "paused", weight: 0.06},
@@ -226,7 +225,6 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 		},
 	}
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
-	cfg.Policy.MemberReservationMaxDuration = 2 * time.Hour
 	cfg.Policy.MaxUserAPIKeys = 5
 	cfg.MCP.Mode = config.MCPModeReadWrite
 	cfg.Policy.Budgets = map[string]config.BudgetConfig{
@@ -249,9 +247,8 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 	cfg.Users = map[string]config.UserConfig{}
 	for _, u := range demoUsers {
 		cfg.Users[u.id] = config.UserConfig{
-			Name:        u.name,
-			Role:        u.role,
-			SelfReserve: u.id == "alice" || u.id == "bob",
+			Name: u.name,
+			Role: u.role,
 		}
 	}
 	cfg.Clients = map[string]config.ClientConfig{}
@@ -501,8 +498,6 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 		switch reason {
 		case "auto_reserve":
 			detail = "Server is currently in use by " + holder + " (auto-reserved)"
-		case "reservation":
-			detail = "Server is reserved by " + holder
 		case "paused":
 			detail = "Your access is paused"
 		case "server_busy":

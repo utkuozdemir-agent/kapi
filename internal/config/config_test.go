@@ -248,18 +248,9 @@ clients:
 
 		require.Equal(t, time.Hour, cfg.Policy.MemberAutoReserveMaxDuration)
 		require.Equal(t, 15*time.Minute, cfg.Policy.MemberAutoReserveReacquireCooldown)
-		require.Equal(t, time.Duration(0), cfg.Policy.MemberReservationMaxDuration)
 
 		negMax := raw + "\npolicy:\n  member_auto_reserve_max_duration: -1m\n"
 		_, err = config.LoadBytes([]byte(negMax))
-		require.Error(t, err)
-
-		selfResCfg, err := config.LoadBytes([]byte(raw + "\npolicy:\n  member_reservation_max_duration: 2h\n"))
-		require.NoError(t, err)
-		require.Equal(t, 2*time.Hour, selfResCfg.Policy.MemberReservationMaxDuration)
-
-		negSelfRes := raw + "\npolicy:\n  member_reservation_max_duration: -1m\n"
-		_, err = config.LoadBytes([]byte(negSelfRes))
 		require.Error(t, err)
 	})
 
@@ -810,35 +801,6 @@ func FuzzParseDuration(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, raw string) {
 		_, _ = config.ParseDuration(raw)
 	})
-}
-
-func TestUserSelfReserveConfig(t *testing.T) {
-	raw := `
-upstream:
-  url: http://127.0.0.1:8000
-policy:
-  member_reservation_max_duration: 2h
-users:
-  alice:
-    name: Alice
-    role: admin
-    self_reserve: true
-  bob:
-    name: Bob
-    role: member
-clients:
-  alice_cli:
-    user: alice
-    key: sk-alice
-  bob_cli:
-    user: bob
-    key: sk-bob
-`
-	cfg, err := config.LoadBytes([]byte(raw))
-	require.NoError(t, err)
-	require.Equal(t, 2*time.Hour, cfg.Policy.MemberReservationMaxDuration)
-	require.True(t, cfg.Users["alice"].SelfReserve)
-	require.False(t, cfg.Users["bob"].SelfReserve)
 }
 
 func TestModelCapabilitiesAndLimitsConfig(t *testing.T) {

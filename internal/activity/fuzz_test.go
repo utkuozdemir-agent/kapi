@@ -16,7 +16,7 @@ func FuzzActivityStoreQuery(f *testing.F) {
 	})
 	defer func() { _ = store.Close() }()
 
-	f.Add("alice", "cli", "m1", "/v1/chat/completions", "reservation", uint8(0), uint8(0), int64(200))
+	f.Add("alice", "cli", "m1", "/v1/chat/completions", "auto_reserve", uint8(0), uint8(0), int64(200))
 	f.Add("'; DROP TABLE request_events;--", "x\x00y", "模型", "/v1/rerank", "a'b\"c", uint8(1), uint8(2), int64(503))
 	f.Add("", "", "", "", "", uint8(3), uint8(1), int64(0))
 

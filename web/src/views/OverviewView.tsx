@@ -139,7 +139,7 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
               <span class="tab-count warn num">{queue.length} queued</span>
             )}
             <InfoTip
-              text="Inference requests currently running or waiting in a fair queue. Cancel stops one request, and Abort requests stops non-holder requests (or all requests during maintenance)."
+              text="Inference requests currently running or waiting in the queue. Cancel stops one request, and Abort requests stops non-holder requests (or all requests during maintenance)."
               label="About live requests"
             />
           </h2>
@@ -288,7 +288,7 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
                           }
                           content={
                             <div class="live-hover-rows">
-                              <div class="live-hover-title">Waiting in fair queue</div>
+                              <div class="live-hover-title">Waiting in the queue</div>
                               <div class="live-hover-row">
                                 <span class="muted">Waiting</span>
                                 <span class="num">

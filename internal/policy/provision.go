@@ -189,9 +189,8 @@ func (e *Engine) reconcileOneRuntimeUser(
 	claimedIdents[normIdent] = uid
 
 	e.cfg.Users[uid] = config.UserConfig{
-		Name:        displayName,
-		Role:        config.RoleMember,
-		SelfReserve: false,
+		Name: displayName,
+		Role: config.RoleMember,
 	}
 	e.cfg.Clients[cid] = config.ClientConfig{
 		User:        uid,
@@ -333,9 +332,8 @@ func (e *Engine) ResolveTrustedIdentity(rawIdent, rawName string) (TrustedIdenti
 	}
 
 	e.cfg.Users[uid] = config.UserConfig{
-		Name:        displayName,
-		Role:        config.RoleMember,
-		SelfReserve: false,
+		Name: displayName,
+		Role: config.RoleMember,
 	}
 	e.cfg.Clients[cid] = config.ClientConfig{
 		User:        uid,
@@ -387,37 +385,35 @@ func (e *Engine) rollbackProvisionLocked(
 }
 
 type deleteUserRollback struct {
-	userID           string
-	runtimeUser      RuntimeUser
-	removedClients   map[string]RuntimeClient
-	prevPause        *UserPause
-	hadPause         bool
-	prevCooldown     string
-	hadCooldown      bool
-	prevSelfReserve  bool
-	hadSelfReserve   bool
-	prevBudgetReset  time.Time
-	hadBudgetReset   bool
-	prevModelAccess  []UserModelAccessRule
-	prevReservations map[string]*Reservation
+	userID          string
+	runtimeUser     RuntimeUser
+	removedClients  map[string]RuntimeClient
+	prevPause       *UserPause
+	hadPause        bool
+	prevCooldown    string
+	hadCooldown     bool
+	prevBudgetReset time.Time
+	hadBudgetReset  bool
+	prevModelAccess []UserModelAccessRule
+	prevAutoReserve map[string]bool
 }
 
 func (e *Engine) snapshotDeleteUserLocked(userID string, ru RuntimeUser) deleteUserRollback {
 	rb := deleteUserRollback{
-		userID:           userID,
-		runtimeUser:      ru,
-		removedClients:   make(map[string]RuntimeClient),
-		prevModelAccess:  e.state.UserModelAccess,
-		prevReservations: maps.Clone(e.state.Reservations),
+		userID:          userID,
+		runtimeUser:     ru,
+		removedClients:  make(map[string]RuntimeClient),
+		prevModelAccess: e.state.UserModelAccess,
+		prevAutoReserve: maps.Clone(e.state.ClientAutoReserve),
 	}
 	rb.prevPause, rb.hadPause = e.state.UserPauses[userID]
 	rb.prevCooldown, rb.hadCooldown = e.state.UserAutoReserveCooldown[userID]
-	rb.prevSelfReserve, rb.hadSelfReserve = e.state.UserSelfReserveEnabled[userID]
 	rb.prevBudgetReset, rb.hadBudgetReset = e.state.BudgetResetAt[userID]
 	for cid, rc := range e.state.RuntimeClients {
 		if rc.User == userID {
 			rb.removedClients[cid] = rc
 			delete(e.state.RuntimeClients, cid)
+			delete(e.state.ClientAutoReserve, cid)
 		}
 	}
 
@@ -433,14 +429,11 @@ func (e *Engine) restoreDeleteUserLocked(rb deleteUserRollback) {
 	if rb.hadCooldown {
 		e.state.UserAutoReserveCooldown[rb.userID] = rb.prevCooldown
 	}
-	if rb.hadSelfReserve {
-		e.state.UserSelfReserveEnabled[rb.userID] = rb.prevSelfReserve
-	}
 	if rb.hadBudgetReset {
 		e.state.BudgetResetAt[rb.userID] = rb.prevBudgetReset
 	}
 	e.state.UserModelAccess = rb.prevModelAccess
-	e.state.Reservations = rb.prevReservations
+	e.state.ClientAutoReserve = rb.prevAutoReserve
 }
 
 // DeleteProvisionedUser removes an auto-provisioned user, its owned portal API keys, and its
@@ -466,7 +459,7 @@ func (e *Engine) DeleteProvisionedUser(userID string) error {
 	delete(e.state.RuntimeUsers, userID)
 	delete(e.state.UserPauses, userID)
 	delete(e.state.UserAutoReserveCooldown, userID)
-	delete(e.state.UserSelfReserveEnabled, userID)
+	delete(e.state.ClientAutoReserve, derivedTrustedClientID(userID))
 	delete(e.state.BudgetResetAt, userID)
 
 	if len(e.state.UserModelAccess) > 0 {
@@ -480,12 +473,6 @@ func (e *Engine) DeleteProvisionedUser(userID string) error {
 			e.state.UserModelAccess = nil
 		} else {
 			e.state.UserModelAccess = filtered
-		}
-	}
-
-	for gid, res := range e.state.Reservations {
-		if res != nil && res.UserID == userID {
-			delete(e.state.Reservations, gid)
 		}
 	}
 

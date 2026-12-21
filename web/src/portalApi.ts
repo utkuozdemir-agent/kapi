@@ -5,8 +5,6 @@ export type MemberStatus = components['schemas']['MemberStatus']
 export type MemberGroupStatus = components['schemas']['MemberGroupStatus']
 export type MemberCaller = components['schemas']['MemberCaller']
 export type MemberModel = components['schemas']['MemberModel']
-export type MemberReservation = components['schemas']['MemberReservation']
-export type SelfReservationConfig = components['schemas']['SelfReservationConfig']
 export type PortalActivityPage = components['schemas']['ActivityPage']
 export type PortalActivityEvent = components['schemas']['ActivityEvent']
 export type PortalUsageReport = components['schemas']['UsageReport']
@@ -103,22 +101,6 @@ export function getPortalSharedUsage(
 
 export function cancelMyRequest(id: number): Promise<void> {
   return apiRequest<void>('DELETE', `/me/requests/${encodeURIComponent(String(id))}`)
-}
-
-export function setMyReservation(duration: string, reason?: string, group?: string): Promise<void> {
-  const body: { duration: string; reason?: string; group?: string } = { duration }
-  if (reason && reason.trim()) {
-    body.reason = reason.trim()
-  }
-  if (group && group.trim()) {
-    body.group = group.trim()
-  }
-  return apiRequest<void>('PUT', '/me/reservation', body)
-}
-
-export function cancelMyReservation(group?: string): Promise<void> {
-  const qs = group && group.trim() ? `?group=${encodeURIComponent(group.trim())}` : ''
-  return apiRequest<void>('DELETE', `/me/reservation${qs}`)
 }
 
 export function createMyAPIKey(name: string): Promise<CreateAPIKeyResponse> {

@@ -116,74 +116,26 @@ func (f *apiFixture) status(t *testing.T) api.Status {
 	return st
 }
 
-func TestAPIReservationLifecycle(t *testing.T) {
+func TestAPIReleaseAutoReserve(t *testing.T) {
 	t.Parallel()
 
 	f := newAPIFixture(t)
 
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"nobody"}`, http.StatusNotFound)
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"Bad-ID"}`, http.StatusBadRequest)
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"bob","duration":"0s"}`, http.StatusBadRequest)
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"bob","duration":"soon"}`, http.StatusBadRequest)
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"bob","extra":1}`, http.StatusBadRequest)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"extend_by":"1h"}`, http.StatusConflict)
+	dec, lease := f.eng.Admit("alice", "alice_cli", "m1", func() {})
+	require.True(t, dec.Allowed)
+	lease.Release()
 
-	// The start time is truncated to milliseconds, so a client that parses it to milliseconds can echo it back.
-	f.now = f.now.Add(1500*time.Millisecond + 300*time.Microsecond)
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"bob","duration":"2h","reason":"benchmark"}`,
-		http.StatusNoContent)
+	// A misspelled filter is rejected instead of releasing whoever holds the server.
+	f.do(t, http.MethodDelete, "/api/v1/auto-reserve?user_id=bob", "", http.StatusBadRequest)
+	require.NotNil(t, f.eng.Snapshot().AutoReserveHold)
 
-	st := f.status(t)
-	require.NotNil(t, st.Reservation)
-	res := *st.Reservation
-	require.Equal(t, api.Manual, res.Kind)
-	require.Equal(t, "bob", res.User)
-	require.Equal(t, "Bob", res.UserName)
-	require.Equal(t, "benchmark", *res.Reason)
-	require.Equal(t, time.Date(2026, 12, 14, 16, 0, 1, int(500*time.Millisecond), time.UTC), res.StartAt.UTC())
-	require.Equal(t, time.Date(2026, 12, 14, 18, 0, 1, 0, time.UTC), res.Until.UTC())
-	require.Nil(t, res.InUse)
+	// Releasing for someone who does not hold the server leaves the hold in place.
+	f.do(t, http.MethodDelete, "/api/v1/auto-reserve?user=bob", "", http.StatusNoContent)
+	require.NotNil(t, f.eng.Snapshot().AutoReserveHold)
+	f.do(t, http.MethodDelete, "/api/v1/auto-reserve?user=alice", "", http.StatusNoContent)
+	require.Nil(t, f.status(t).AutoReserveHold)
 
-	start := res.StartAt.Format(time.RFC3339Nano)
-
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{}`, http.StatusBadRequest)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"extend_by":"1h","reason":"x"}`, http.StatusBadRequest)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"extend_by":"25h"}`, http.StatusBadRequest)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"extend_by":"0s"}`, http.StatusBadRequest)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"extend_by":"1h","start_at":"2026-12-14T15:00:00Z"}`,
-		http.StatusConflict)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"extend_by":"1h","start_at":"`+start+`"}`, http.StatusNoContent)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"reason":"longer benchmark"}`, http.StatusNoContent)
-
-	snap := f.eng.Snapshot()
-	require.Equal(t, time.Date(2026, 12, 14, 19, 0, 1, 0, time.UTC).Unix(), snap.ReservationUntil)
-	require.Equal(t, "longer benchmark", snap.ReservationReason)
-
-	// A reservation replaced within the same second has a different start time.
-	f.now = f.now.Add(200 * time.Millisecond)
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"bob","duration":"2h"}`, http.StatusNoContent)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"reason":"stale","start_at":"`+start+`"}`, http.StatusConflict)
-
-	// A misspelled filter is rejected instead of canceling whoever holds the reservation.
-	f.do(t, http.MethodDelete, "/api/v1/reservation?user_id=alice", "", http.StatusBadRequest)
-	require.Equal(t, policy.ReservationManual, f.eng.Snapshot().ReservationState)
-
-	// Cancelling for someone who does not hold the reservation leaves it in place.
-	f.do(t, http.MethodDelete, "/api/v1/reservation?user=alice", "", http.StatusNoContent)
-	require.Equal(t, policy.ReservationManual, f.eng.Snapshot().ReservationState)
-	f.do(t, http.MethodDelete, "/api/v1/reservation?user=bob", "", http.StatusNoContent)
-	require.Equal(t, policy.ReservationOpen, f.eng.Snapshot().ReservationState)
-
-	// An indefinite reservation cannot be extended.
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"bob"}`, http.StatusNoContent)
-	require.Nil(t, f.status(t).Reservation.Until)
-	f.do(t, http.MethodPatch, "/api/v1/reservation", `{"extend_by":"1h"}`, http.StatusConflict)
-	f.do(t, http.MethodDelete, "/api/v1/reservation", "", http.StatusNoContent)
-	require.Nil(t, f.status(t).Reservation)
-
-	logs := f.logs.String()
-	require.Contains(t, logs, `operation=SetReservation request="{\"Body\":{\"duration\":\"2h\",`)
-	require.Contains(t, logs, `operation=CancelReservation request="{\"Params\":{\"user\":\"bob\"}}"`)
+	require.Contains(t, f.logs.String(), `operation=ReleaseAutoReserve request="{\"Params\":{\"user\":\"alice\"}}"`)
 }
 
 func TestAPIPauseAndAutoReserve(t *testing.T) {
@@ -214,36 +166,31 @@ func TestAPIPauseAndAutoReserve(t *testing.T) {
 	require.Equal(t, api.UserAccessAllowed, bob.Access)
 	require.Nil(t, bob.Pause)
 
-	// Bob has no opted-in auto_reserve client, so enabling returns 409 Conflict.
-	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{}`, http.StatusBadRequest)
-	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":false,"cooldown":"5m"}`,
-		http.StatusBadRequest)
-	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":true,"cooldown":"-5m"}`,
-		http.StatusBadRequest)
-	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":true}`, http.StatusConflict)
-	f.do(t, http.MethodPut, "/api/v1/users/bob/auto-reserve", `{"enabled":true,"cooldown":"90m"}`,
-		http.StatusConflict)
+	// Bob's client is off in config, so switching it on is an override until it matches the config again.
+	require.False(t, bob.Clients[0].AutoReserve)
+	f.do(t, http.MethodPut, "/api/v1/clients/nope/auto-reserve", `{"enabled":true}`, http.StatusNotFound)
+	f.do(t, http.MethodPut, "/api/v1/clients/bob_cli/auto-reserve", `{}`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, "/api/v1/clients/bob_cli/auto-reserve", `{"enabled":true}`, http.StatusNoContent)
+	bob = findUser(t, f.status(t), "bob")
+	require.True(t, bob.Clients[0].AutoReserve)
+	require.True(t, *bob.Clients[0].AutoReserveOverridden)
+	f.do(t, http.MethodPut, "/api/v1/clients/bob_cli/auto-reserve", `{"enabled":false}`, http.StatusNoContent)
+	bob = findUser(t, f.status(t), "bob")
+	require.False(t, bob.Clients[0].AutoReserve)
+	require.Nil(t, bob.Clients[0].AutoReserveOverridden)
 
-	// Alice has alice_cli with auto_reserve: true.
-	f.do(t, http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":true,"cooldown":"90m"}`,
-		http.StatusNoContent)
-
-	alice := findUser(t, f.status(t), "alice")
-	require.True(t, alice.AutoReserve.Enabled)
-	require.NotNil(t, alice.AutoReserve.Cooldown)
-	require.Equal(t, "90m", *alice.AutoReserve.Cooldown)
-
-	// Without a cooldown the override is cleared so the configured default applies and cooldown is omitted.
-	f.do(t, http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":true}`, http.StatusNoContent)
-	alice = findUser(t, f.status(t), "alice")
-	require.True(t, alice.AutoReserve.Enabled)
-	require.Nil(t, alice.AutoReserve.Cooldown)
-
-	f.do(t, http.MethodPut, "/api/v1/users/alice/auto-reserve", `{"enabled":false}`, http.StatusNoContent)
-	require.False(t, findUser(t, f.status(t), "alice").AutoReserve.Enabled)
+	// The cooldown does not depend on any client.
+	const cooldownPath = "/api/v1/users/bob/auto-reserve-cooldown"
+	f.do(t, http.MethodPut, cooldownPath, `{}`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, cooldownPath, `{"cooldown":"-5m"}`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, "/api/v1/users/nobody/auto-reserve-cooldown", `{"cooldown":"5m"}`, http.StatusNotFound)
+	f.do(t, http.MethodPut, cooldownPath, `{"cooldown":"90m"}`, http.StatusNoContent)
+	require.Equal(t, "90m", *findUser(t, f.status(t), "bob").AutoReserveCooldown)
+	f.do(t, http.MethodDelete, cooldownPath, "", http.StatusNoContent)
+	require.Nil(t, findUser(t, f.status(t), "bob").AutoReserveCooldown)
 }
 
-func TestAPIAutoReservationStatus(t *testing.T) {
+func TestAPIAutoReserveHoldStatus(t *testing.T) {
 	t.Parallel()
 
 	f := newAPIFixture(t)
@@ -252,12 +199,11 @@ func TestAPIAutoReservationStatus(t *testing.T) {
 	require.True(t, dec.Allowed)
 
 	st := f.status(t)
-	require.NotNil(t, st.Reservation)
-	require.Equal(t, api.Auto, st.Reservation.Kind)
-	require.Equal(t, "alice", st.Reservation.User)
-	require.True(t, *st.Reservation.InUse)
-	require.Nil(t, st.Reservation.Until, "the end of an Auto-Reserve in use keeps moving")
-	require.NotEmpty(t, *st.Reservation.Cooldown)
+	require.NotNil(t, st.AutoReserveHold)
+	require.Equal(t, "alice", st.AutoReserveHold.User)
+	require.True(t, st.AutoReserveHold.InUse)
+	require.Nil(t, st.AutoReserveHold.Until, "the end of an Auto-Reserve in use keeps moving")
+	require.NotEmpty(t, *st.AutoReserveHold.Cooldown)
 	require.Equal(t, api.UserAccessHoldingAutoReserve, findUser(t, st, "alice").Access)
 	require.Equal(t, api.UserAccessWaiting, findUser(t, st, "bob").Access)
 	require.Len(t, st.Requests, 1)
@@ -265,9 +211,9 @@ func TestAPIAutoReservationStatus(t *testing.T) {
 	lease.Release()
 
 	st = f.status(t)
-	require.False(t, *st.Reservation.InUse)
-	require.NotNil(t, st.Reservation.Until)
-	require.True(t, st.Reservation.Until.After(f.now))
+	require.False(t, st.AutoReserveHold.InUse)
+	require.NotNil(t, st.AutoReserveHold.Until)
+	require.True(t, st.AutoReserveHold.Until.After(f.now))
 }
 
 func TestAPIModels(t *testing.T) {
@@ -413,12 +359,12 @@ func TestAPIErrorsAndSpec(t *testing.T) {
 
 	f.do(t, http.MethodGet, "/api/v1/nope", "", http.StatusNotFound)
 	f.do(t, http.MethodPost, "/api/v1/status", "", http.StatusMethodNotAllowed)
-	f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, "/api/v1/users/bob/pause", `{"duration":`, http.StatusBadRequest)
 	f.do(t, http.MethodGet, "/api/v1/status?limit=0", "", http.StatusBadRequest)
 
 	// A validation error is one readable line, without the schema kin-openapi appends.
 	var e api.Error
-	body := f.do(t, http.MethodPut, "/api/v1/reservation", `{"user":"bob","duration":5}`, http.StatusBadRequest)
+	body := f.do(t, http.MethodPut, "/api/v1/users/bob/pause", `{"duration":5}`, http.StatusBadRequest)
 	require.NoError(t, json.Unmarshal(body, &e))
 	require.NotContains(t, e.Error.Message, "\n")
 	require.Contains(t, e.Error.Message, "value must be a string")
@@ -478,7 +424,7 @@ func TestAPIActivity(t *testing.T) {
 		Kind:     activity.KindChat,
 		Status:   503,
 		Denied:   true,
-		Reason:   "reservation",
+		Reason:   "auto_reserve",
 	})
 	f.activity.Record(activity.Record{
 		Upstream: "studio",
@@ -517,7 +463,7 @@ func TestAPIActivity(t *testing.T) {
 	require.Equal(t, 1, page.Denied)
 	require.Equal(t, 1, page.Matched)
 	require.Equal(t, 100, page.Capacity)
-	require.Equal(t, "reservation", *page.Events[0].Reason)
+	require.Equal(t, "auto_reserve", *page.Events[0].Reason)
 
 	// Limit + cursor pagination.
 	require.NoError(
@@ -737,7 +683,7 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 		Kind:     activity.KindChat,
 		Status:   503,
 		Denied:   true,
-		Reason:   "reservation",
+		Reason:   "auto_reserve",
 	})
 
 	// Admin usage report includes everything.
@@ -877,8 +823,8 @@ func findUser(t *testing.T, st api.Status, id string) api.User {
 
 func TestControlAPIBodyTooLarge(t *testing.T) {
 	f := newAPIFixture(t)
-	huge := `{"user":"alice","reason":"` + strings.Repeat("x", 70<<10) + `"}`
-	rec := doAPI(t, f.h, http.MethodPut, "/api/v1/reservation", huge)
+	huge := `{"reason":"` + strings.Repeat("x", 70<<10) + `"}`
+	rec := doAPI(t, f.h, http.MethodPut, "/api/v1/users/alice/pause", huge)
 	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), `"request_too_large"`)
 }
@@ -952,20 +898,6 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 		Reason:       "auto_reserve",
 		ReasonDetail: "Server is currently in use by Alice (auto-reserved)",
 	})
-	manualRes := f.activity.Record(activity.Record{
-		Upstream:     "studio",
-		Listener:     activity.ListenerProxy,
-		UserID:       "bob",
-		UserName:     "Bob",
-		ClientID:     "bob_cli",
-		Model:        "m1",
-		Endpoint:     "/v1/chat/completions",
-		Kind:         activity.KindChat,
-		Status:       503,
-		Denied:       true,
-		Reason:       "reservation",
-		ReasonDetail: "Reserved by Alice",
-	})
 	budgetDenied := f.activity.Record(activity.Record{
 		Upstream:     "studio",
 		Listener:     activity.ListenerProxy,
@@ -991,7 +923,7 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 		Kind:         activity.KindChat,
 		Status:       503,
 		Denied:       true,
-		Reason:       "reservation",
+		Reason:       "auto_reserve",
 		ReasonDetail: "Reserved by Bob",
 	})
 
@@ -1001,7 +933,7 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 	require.NoError(t, json.Unmarshal(adminBody, &adminPage))
 	require.Contains(t, string(adminBody), "Alice")
 	require.Positive(t, adminPage.Capacity)
-	require.Equal(t, 4, adminPage.Total)
+	require.Equal(t, 3, adminPage.Total)
 
 	var adminDetail api.ActivityEvent
 	adminDetailBody := f.do(t, http.MethodGet, fmt.Sprintf("/api/v1/activity/%d", autoRes.ID), "", http.StatusOK)
@@ -1009,17 +941,17 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 	require.NotNil(t, adminDetail.ReasonDetail)
 	require.Contains(t, *adminDetail.ReasonDetail, "Alice")
 
-	// Member preview with portal_view=true omits reservation holder detail, keeps other reasons, and scopes summary.
+	// Member preview with portal_view=true omits the Auto-Reserve holder detail, keeps other reasons, and scopes summary.
 	var portalPage api.ActivityPage
 	portalBody := f.do(t, http.MethodGet, "/api/v1/activity?user=bob&portal_view=true", "", http.StatusOK)
 	require.NoError(t, json.Unmarshal(portalBody, &portalPage))
 	require.NotContains(t, string(portalBody), "Alice")
 	require.Equal(t, 0, portalPage.Capacity)
-	require.Equal(t, 3, portalPage.Total)
+	require.Equal(t, 2, portalPage.Total)
 	for _, ev := range portalPage.Events {
 		require.NotNil(t, ev.Reason)
 		switch *ev.Reason {
-		case "auto_reserve", "reservation":
+		case "auto_reserve":
 			require.Nil(t, ev.ReasonDetail)
 		case "budget_exceeded":
 			require.NotNil(t, ev.ReasonDetail)
@@ -1038,22 +970,6 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 	require.NoError(t, json.Unmarshal(portalAutoBody, &portalAuto))
 	require.Nil(t, portalAuto.ReasonDetail)
 	require.NotContains(t, string(portalAutoBody), "Alice")
-
-	var portalManual api.ActivityEvent
-	require.NoError(
-		t,
-		json.Unmarshal(
-			f.do(
-				t,
-				http.MethodGet,
-				fmt.Sprintf("/api/v1/activity/%d?portal_view=true", manualRes.ID),
-				"",
-				http.StatusOK,
-			),
-			&portalManual,
-		),
-	)
-	require.Nil(t, portalManual.ReasonDetail)
 
 	var portalBudget api.ActivityEvent
 	require.NoError(

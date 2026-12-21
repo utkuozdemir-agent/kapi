@@ -62,7 +62,9 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
       if (!popupEl) {
         return
       }
-      const firstFocusable = popupEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
+      const firstFocusable =
+        popupEl.querySelector<HTMLElement>('[data-autofocus]') ??
+        popupEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
       if (firstFocusable) {
         firstFocusable.focus({ preventScroll: true })
       } else {

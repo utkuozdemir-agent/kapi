@@ -107,12 +107,12 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		}, []string{"op"}),
 		reservationStateDesc: prometheus.NewDesc(
 			"kapi_reservation_state",
-			"Global reservation state: 0=open, 1=auto_reserve, 2=reservation.",
+			"Whether the first group is held through Auto-Reserve: 0=open, 1=auto_reserve.",
 			nil, nil,
 		),
 		reservationUntilDesc: prometheus.NewDesc(
 			"kapi_reservation_until_timestamp_seconds",
-			"Unix timestamp when global reservation ends (0=open, -1=indefinite).",
+			"Unix timestamp when the Auto-Reserve hold on the first group ends (0=open).",
 			nil, nil,
 		),
 		userInfoDesc: prometheus.NewDesc(
@@ -123,7 +123,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		userAccessStateDesc: prometheus.NewDesc(
 			"kapi_user_access_state",
-			"Per-user access state: 0=allowed, 1=holding_reservation, 2=holding_auto_reserve, 3=denied_reservation, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef.",
+			"Per-user access state: 0=allowed, 2=holding_auto_reserve, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef.",
 			[]string{"user"},
 			nil,
 		),
@@ -184,13 +184,13 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		groupReservationStateDesc: prometheus.NewDesc(
 			"kapi_group_reservation_state",
-			"Per-group reservation state: 0=open, 1=auto_reserve, 2=reservation (emitted when multiple groups are configured).",
+			"Whether a group is held through Auto-Reserve: 0=open, 1=auto_reserve (emitted when multiple groups are configured).",
 			[]string{"group"},
 			nil,
 		),
 		groupReservationUntilDesc: prometheus.NewDesc(
 			"kapi_group_reservation_until_timestamp_seconds",
-			"Unix timestamp when a group reservation ends (0=open, -1=indefinite; emitted when multiple groups are configured).",
+			"Unix timestamp when the Auto-Reserve hold on a group ends (0=open; emitted when multiple groups are configured).",
 			[]string{"group"},
 			nil,
 		),
@@ -211,7 +211,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		groupUserAccessStateDesc: prometheus.NewDesc(
 			"kapi_group_user_access_state",
-			"Per-group per-user access state: 0=allowed, 1=holding_reservation, 2=holding_auto_reserve, 3=denied_reservation, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef (emitted when multiple groups are configured).",
+			"Per-group per-user access state: 0=allowed, 2=holding_auto_reserve, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef (emitted when multiple groups are configured).",
 			[]string{"group", "user"},
 			nil,
 		),
@@ -266,12 +266,9 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	snap := c.engine.Snapshot()
 
-	ch <- prometheus.MustNewConstMetric(
-		c.reservationStateDesc, prometheus.GaugeValue, float64(snap.ReservationState),
-	)
-	ch <- prometheus.MustNewConstMetric(
-		c.reservationUntilDesc, prometheus.GaugeValue, float64(snap.ReservationUntil),
-	)
+	state, until := holdGauges(snap.AutoReserveHold)
+	ch <- prometheus.MustNewConstMetric(c.reservationStateDesc, prometheus.GaugeValue, state)
+	ch <- prometheus.MustNewConstMetric(c.reservationUntilDesc, prometheus.GaugeValue, until)
 	ch <- prometheus.MustNewConstMetric(
 		c.maxConcurrentRequestsDesc, prometheus.GaugeValue, float64(snap.MaxConcurrentRequests),
 	)
@@ -344,14 +341,19 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
+func holdGauges(hold *policy.AutoReserveHold) (state, until float64) {
+	if hold == nil {
+		return 0, 0
+	}
+
+	return 1, float64(hold.Until.Unix())
+}
+
 func (c *Collector) collectGroups(ch chan<- prometheus.Metric, snap policy.Snapshot) {
 	for _, g := range snap.Groups {
-		ch <- prometheus.MustNewConstMetric(
-			c.groupReservationStateDesc, prometheus.GaugeValue, float64(g.ReservationState), g.ID,
-		)
-		ch <- prometheus.MustNewConstMetric(
-			c.groupReservationUntilDesc, prometheus.GaugeValue, float64(g.ReservationUntil), g.ID,
-		)
+		state, until := holdGauges(g.AutoReserveHold)
+		ch <- prometheus.MustNewConstMetric(c.groupReservationStateDesc, prometheus.GaugeValue, state, g.ID)
+		ch <- prometheus.MustNewConstMetric(c.groupReservationUntilDesc, prometheus.GaugeValue, until, g.ID)
 		ch <- prometheus.MustNewConstMetric(
 			c.groupMaxConcurrentDesc, prometheus.GaugeValue, float64(g.MaxConcurrentRequests), g.ID,
 		)

@@ -3,14 +3,14 @@ info:
   title: kapi Control API
   version: v1
   description: |
-    Programmatic control of a kapi instance: reservations, pauses, Auto-Reserve, maintenance drain mode,
+    Programmatic control of a kapi instance: pauses, Auto-Reserve, maintenance drain mode,
     model member access, and in-flight requests. The admin UI uses this same API for every change.
 
     The API is served on the admin listener (`--admin-listen`) only. It has no login: like the admin UI,
     it is protected by network isolation, so expose the admin listener only to trusted networks.
 
     Durations in requests are Go duration strings such as `30m` or `2h` and must be greater than zero.
-    Leaving out the `duration` of a reservation or pause means indefinite. Leaving out the `cooldown` of
+    Leaving out the `duration` of a pause means indefinite. Leaving out the `cooldown` of
     Auto-Reserve means the configured cooldown. Timestamps are RFC 3339.
 
     Every error response uses the shape `{"error": {"message", "type", "code"}}`. Besides the responses
@@ -21,7 +21,7 @@ servers:
 tags:
   - name: status
   - name: maintenance
-  - name: reservation
+  - name: auto-reserve
   - name: users
   - name: models
   - name: requests
@@ -292,53 +292,18 @@ paths:
       responses:
         "204":
           description: Maintenance drain mode is off.
-  /reservation:
-    put:
-      operationId: setReservation
-      summary: Reserve the upstream exclusively for one user.
-      description: Replaces any active manual reservation or Auto-Reserve.
-      tags: [reservation]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ReservationRequest"
-      responses:
-        "204":
-          description: The reservation is active.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    patch:
-      operationId: updateReservation
-      summary: Extend the active manual reservation or change its note.
-      description: Exactly one of `extend_by` or `reason` must be set.
-      tags: [reservation]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ReservationUpdate"
-      responses:
-        "204":
-          description: The reservation is updated.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+  /auto-reserve:
     delete:
-      operationId: cancelReservation
-      summary: Cancel the active manual reservation or Auto-Reserve.
-      tags: [reservation]
+      operationId: releaseAutoReserve
+      summary: Release the active Auto-Reserve hold.
+      description: |
+        Opens the group to other users right away. The holder's running requests continue, and their next
+        triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
+      tags: [auto-reserve]
       parameters:
         - name: user
           in: query
-          description: Cancel only if this user holds the reservation. Without it, any holder's reservation is canceled.
+          description: Release only if this user is the holder. Without it, any holder's Auto-Reserve is released.
           schema:
             $ref: "#/components/schemas/ID"
         - name: group
@@ -348,38 +313,11 @@ paths:
             $ref: "#/components/schemas/ID"
       responses:
         "204":
-          description: No reservation is held by the given user, or by anyone when `user` is absent.
+          description: The group is not held by the given user, or by anyone when `user` is absent.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
-  /policy/self-reservation:
-    put:
-      operationId: setSelfReservationPolicy
-      summary: Set or disable the global maximum duration for portal self-reservations.
-      description: |
-        The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
-        changed again. Setting `max_duration` to `"0s"` or `"off"` disables new self-reservations for
-        every user without canceling an already-active reservation.
-      tags: [policy]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SelfReservationPolicyRequest"
-      responses:
-        "204":
-          description: The setting is stored.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-    delete:
-      operationId: resetSelfReservationPolicy
-      summary: Clear the runtime override so policy.member_reservation_max_duration applies.
-      tags: [policy]
-      responses:
-        "204":
-          description: The runtime override is cleared.
   /users/{user}:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -453,33 +391,36 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
-  /users/{user}/auto-reserve:
+  /users/{user}/auto-reserve-cooldown:
     parameters:
       - $ref: "#/components/parameters/UserID"
     put:
-      operationId: setUserAutoReserve
-      summary: Turn a user's Auto-Reserve on or off, or set its cooldown.
-      description: |
-        Sending `{enabled: false}` switches Auto-Reserve off and releases any active Auto-Reserve held by
-        the user. Sending `{enabled: true}` clears any stored cooldown override so the user follows
-        `policy.auto_reserve_cooldown`. Sending `{enabled: true, cooldown}` stores a fixed per-user
-        cooldown override. Enabling a user with no client setting `auto_reserve: true` returns `409`.
+      operationId: setUserAutoReserveCooldown
+      summary: Set how long the server is held after a user's last triggering request.
+      description: The change applies when the next triggering request ends, without extending a hold that is already running out.
       tags: [users]
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AutoReserveRequest"
+              $ref: "#/components/schemas/AutoReserveCooldownRequest"
       responses:
         "204":
-          description: The setting is stored.
+          description: The cooldown is stored.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: resetUserAutoReserveCooldown
+      summary: Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
+      tags: [users]
+      responses:
+        "204":
+          description: The user follows the configured cooldown.
+        "404":
+          $ref: "#/components/responses/NotFound"
   /users/{user}/budgets/reset:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -495,39 +436,6 @@ paths:
           description: The user's budgets are reset.
         "404":
           $ref: "#/components/responses/NotFound"
-  /users/{user}/self-reserve:
-    parameters:
-      - $ref: "#/components/parameters/UserID"
-    put:
-      operationId: setUserSelfReserve
-      summary: Allow or disallow portal self-reservations for one user.
-      description: |
-        The setting is stored and overrides users.<id>.self_reserve until changed again. Self-reservations
-        are still gated by the global member_reservation_max_duration cap. Turning this off blocks new
-        self-reservations without canceling an already-active reservation.
-      tags: [users]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UserSelfReserveRequest"
-      responses:
-        "204":
-          description: The setting is stored.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    delete:
-      operationId: resetUserSelfReserve
-      summary: Clear the runtime self-reserve override so users.<id>.self_reserve applies.
-      tags: [users]
-      responses:
-        "204":
-          description: The runtime override is cleared.
-        "404":
-          $ref: "#/components/responses/NotFound"
   /users/{user}/portal-preview:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -536,7 +444,7 @@ paths:
       summary: Return the server-computed member portal status projection for one user.
       description: |
         Used by the admin UI "View as user" preview so it shares the exact same server-side
-        access, group, reservation, and budget evaluation as /api/v1/me/status.
+        access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
       tags: [users]
       responses:
         "200":
@@ -562,6 +470,34 @@ paths:
       responses:
         "204":
           description: The API key client is revoked.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /clients/{id}/auto-reserve:
+    put:
+      operationId: setClientAutoReserve
+      summary: Set whether requests of a client claim the server for its user.
+      description: |
+        Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
+        stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
+        is released when none of their clients claims the server anymore.
+      tags: [users]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClientAutoReserveRequest"
+      responses:
+        "204":
+          description: The setting is stored.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
@@ -642,7 +578,7 @@ paths:
       operationId: abortRequests
       summary: Cancel in-flight and queued requests.
       description: |
-        During maintenance every in-flight and queued request is canceled. Otherwise the requests of the reservation
+        During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
         holder, if any, keep running or waiting.
       tags: [requests]
       parameters:
@@ -793,39 +729,6 @@ components:
       properties:
         reason:
           $ref: "#/components/schemas/Reason"
-    ReservationRequest:
-      type: object
-      additionalProperties: false
-      required: [user]
-      properties:
-        group:
-          $ref: "#/components/schemas/ID"
-        user:
-          $ref: "#/components/schemas/ID"
-        duration:
-          $ref: "#/components/schemas/Duration"
-        reason:
-          $ref: "#/components/schemas/Reason"
-    ReservationUpdate:
-      type: object
-      additionalProperties: false
-      properties:
-        group:
-          $ref: "#/components/schemas/ID"
-        extend_by:
-          allOf:
-            - $ref: "#/components/schemas/Duration"
-          description: Extend a timed reservation by this much, at most 24h.
-        reason:
-          allOf:
-            - $ref: "#/components/schemas/Reason"
-          description: The new note. An empty string clears it.
-        start_at:
-          type: string
-          format: date-time
-          description: |
-            The `start_at` of the reservation this change is meant for. When it does not match the active
-            reservation, the change is rejected with 409 so it never applies to a newer reservation.
     PauseRequest:
       type: object
       additionalProperties: false
@@ -834,30 +737,14 @@ components:
           $ref: "#/components/schemas/Duration"
         reason:
           $ref: "#/components/schemas/Reason"
-    AutoReserveRequest:
+    AutoReserveCooldownRequest:
       type: object
       additionalProperties: false
-      required: [enabled]
+      required: [cooldown]
       properties:
-        enabled:
-          type: boolean
         cooldown:
-          allOf:
-            - $ref: "#/components/schemas/Duration"
-          description: How long the reservation is held after the user's last triggering request. Defaults to the configured cooldown.
-    SelfReservationPolicyRequest:
-      type: object
-      additionalProperties: false
-      required: [max_duration]
-      properties:
-        max_duration:
-          type: string
-          minLength: 1
-          description: |
-            Maximum duration for a portal self-reservation (at least 1s, such as "30m" or "2h"),
-            or "0s" / "off" to disable self-reservations for every user. Does not cancel an
-            already-active reservation.
-    UserSelfReserveRequest:
+          $ref: "#/components/schemas/Duration"
+    ClientAutoReserveRequest:
       type: object
       additionalProperties: false
       required: [enabled]
@@ -934,20 +821,16 @@ components:
     GroupCapacityRequest:
       type: object
       additionalProperties: false
-      required: [max_concurrent_requests, max_queued_requests]
+      required: [max_concurrent_requests]
       properties:
         max_concurrent_requests:
           type: integer
           minimum: 0
           description: Maximum parallel counted inference requests for the group. Use 0 for unlimited.
-        max_queued_requests:
-          type: integer
-          minimum: 0
-          description: Maximum requests waiting in the group fair queue. Requires max_concurrent_requests > 0 when > 0.
         queue_timeout:
           allOf:
             - $ref: "#/components/schemas/Duration"
-          description: Maximum wait time in the queue. Defaults to 30s when max_queued_requests > 0 and omitted.
+          description: Maximum wait time in the queue. Omit to turn the queue off. Requires max_concurrent_requests > 0.
     QueuedRequest:
       type: object
       required: [id, user, user_name, client, model, group, queued_at, timeout_at]
@@ -981,7 +864,7 @@ components:
           type: integer
     Status:
       type: object
-      required: [version, now, maintenance, upstream, concurrency, reservation, users, models, user_model_access, stale_models, requests]
+      required: [version, now, maintenance, upstream, concurrency, auto_reserve_hold, users, models, user_model_access, stale_models, requests]
       properties:
         version:
           type: string
@@ -990,11 +873,6 @@ components:
           format: date-time
         auto_reserve_cooldown:
           $ref: "#/components/schemas/Duration"
-        member_reservation_max_duration:
-          $ref: "#/components/schemas/Duration"
-        member_reservation_max_duration_seconds:
-          type: integer
-          minimum: 0
         ui:
           $ref: "#/components/schemas/StatusUI"
         maintenance:
@@ -1008,16 +886,16 @@ components:
             $ref: "#/components/schemas/Upstream"
         groups:
           type: array
-          description: Per-group contention, capacity, and reservation status for all configured groups.
+          description: Per-group contention, capacity, and Auto-Reserve status for all configured groups.
           items:
             $ref: "#/components/schemas/GroupStatus"
         concurrency:
           $ref: "#/components/schemas/Concurrency"
-        reservation:
+        auto_reserve_hold:
           allOf:
-            - $ref: "#/components/schemas/Reservation"
+            - $ref: "#/components/schemas/AutoReserveHold"
           nullable: true
-          description: The active manual reservation or Auto-Reserve, or null when the upstream is open to everyone.
+          description: The active Auto-Reserve hold, or null when the upstream is open to everyone.
         users:
           type: array
           items:
@@ -1098,23 +976,19 @@ components:
           type: boolean
         concurrency:
           $ref: "#/components/schemas/Concurrency"
-        max_queued_requests:
-          type: integer
-          minimum: 0
-          description: Effective maximum queued requests for this group (0 when fair queueing is disabled).
         queue_timeout:
           allOf:
             - $ref: "#/components/schemas/Duration"
-          description: Effective maximum wait time for requests parked in this group's fair queue.
+          description: Effective maximum wait time in this group's queue. Omitted when the queue is off.
         capacity_overridden:
           type: boolean
           description: True when runtime capacity or fair-queue overrides from state.yaml are active for this group.
         queued_requests:
           type: integer
           description: Number of inference requests currently waiting in this group's fair queue.
-        reservation:
+        auto_reserve_hold:
           allOf:
-            - $ref: "#/components/schemas/Reservation"
+            - $ref: "#/components/schemas/AutoReserveHold"
           nullable: true
     UpstreamRuntime:
       type: object
@@ -1160,46 +1034,32 @@ components:
           type: integer
           format: int64
           description: Approximate aggregate output token chunks streamed across active requests.
-    Reservation:
+    AutoReserveHold:
       type: object
-      required: [kind, user, user_name]
+      required: [user, user_name, in_use]
       properties:
-        kind:
-          type: string
-          enum: [manual, auto]
         user:
           $ref: "#/components/schemas/ID"
         user_name:
           type: string
-        until:
-          type: string
-          format: date-time
-          description: |
-            When the reservation ends. Absent for an indefinite manual reservation, and for an Auto-Reserve while
-            one of its requests is still running (see `in_use`).
-        reason:
-          type: string
-        start_at:
-          type: string
-          format: date-time
-          description: Manual reservations only. Send it back as `start_at` when updating the reservation.
-        self_reserved:
-          type: boolean
-          description: Manual reservations only. True when placed by the holder from the member portal.
         in_use:
           type: boolean
-          description: Auto-Reserve only. True while a triggering request of the holder is running.
+          description: True while a triggering request of the holder is running.
         cooldown:
           allOf:
             - $ref: "#/components/schemas/Duration"
-          description: Auto-Reserve only. How long it is held after the holder's last triggering request ends.
+          description: How long the hold lasts after the holder's last triggering request ends.
+        until:
+          type: string
+          format: date-time
+          description: When the hold ends. Absent while `in_use` is true.
         max_until:
           type: string
           format: date-time
-          description: Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+          description: Hard upper-bound timestamp when a member-held Auto-Reserve must end.
     User:
       type: object
-      required: [id, name, role, access, auto_reserve, self_reserve, clients, session_requests, session_tokens]
+      required: [id, name, role, access, clients, session_requests, session_tokens]
       properties:
         id:
           $ref: "#/components/schemas/ID"
@@ -1210,9 +1070,9 @@ components:
           enum: [admin, member]
         access:
           type: string
-          enum: [allowed, holding_reservation, holding_auto_reserve, waiting, paused]
+          enum: [allowed, holding_auto_reserve, waiting, paused]
           description: |
-            The user's reservation and pause state. Maintenance is reported separately in `maintenance` and
+            The user's Auto-Reserve and pause state. Maintenance is reported separately in `maintenance` and
             rejects every request while enabled.
         available_at:
           type: string
@@ -1220,14 +1080,13 @@ components:
           description: Earliest estimated time when the user can run inference. Absent when available now or indefinite.
         indefinite:
           type: boolean
-          description: True when the user is unavailable indefinitely (manual reservation, pause, or maintenance).
+          description: True when the user is unavailable indefinitely (pause or maintenance).
         pause:
           $ref: "#/components/schemas/Pause"
-        auto_reserve:
-          $ref: "#/components/schemas/UserAutoReserve"
-        self_reserve:
-          type: boolean
-          description: Whether this user is allowed to place bounded self-reservations when globally enabled.
+        auto_reserve_cooldown:
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`.
         provisioned:
           type: boolean
           description: True when this user was auto-provisioned from trusted_header and persisted in state.yaml.
@@ -1311,16 +1170,6 @@ components:
           description: Absent for an indefinite pause.
         reason:
           type: string
-    UserAutoReserve:
-      type: object
-      required: [enabled]
-      properties:
-        enabled:
-          type: boolean
-        cooldown:
-          allOf:
-            - $ref: "#/components/schemas/Duration"
-          description: Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`.
     APIKeyMetadata:
       type: object
       required: [name, prefix, created_at]
@@ -1340,7 +1189,10 @@ components:
           type: string
         auto_reserve:
           type: boolean
-          description: Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
+          description: Whether requests of this client claim the server for its user.
+        auto_reserve_overridden:
+          type: boolean
+          description: True when the value was changed at runtime and differs from the config file.
         key:
           $ref: "#/components/schemas/APIKeyMetadata"
           description: Present on runtime-created API key clients. Omitted on static clients from config.
@@ -1506,7 +1358,7 @@ components:
           type: string
         reason_detail:
           type: string
-          description: Optional human-readable denial detail, such as which user held a blocking reservation.
+          description: Optional human-readable denial detail, such as which user held a blocking Auto-Reserve.
         runtime_state:
           $ref: "#/components/schemas/ModelLoadState"
         duration_ms:
@@ -2447,9 +2299,6 @@ components:
           type: boolean
         max_concurrent_requests:
           type: integer
-        max_queued_requests:
-          type: integer
-          minimum: 0
         queue_timeout:
           $ref: "#/components/schemas/Duration"
         upstreams:
@@ -2495,7 +2344,7 @@ components:
           type: integer
     ConfigPolicy:
       type: object
-      required: [default_member_access, auto_reserve_cooldown, drain_retry_timeout, member_auto_reserve_max_duration, member_auto_reserve_reacquire_cooldown, member_reservation_max_duration, activity_buffer_size]
+      required: [default_member_access, auto_reserve_cooldown, drain_retry_timeout, member_auto_reserve_max_duration, member_auto_reserve_reacquire_cooldown, activity_buffer_size]
       properties:
         default_member_access:
           type: string
@@ -2506,8 +2355,6 @@ components:
         member_auto_reserve_max_duration:
           type: string
         member_auto_reserve_reacquire_cooldown:
-          type: string
-        member_reservation_max_duration:
           type: string
         max_user_api_keys:
           type: integer
@@ -2528,7 +2375,7 @@ components:
           type: string
     ConfigUser:
       type: object
-      required: [id, name, role, self_reserve]
+      required: [id, name, role]
       properties:
         id:
           type: string
@@ -2537,8 +2384,6 @@ components:
         role:
           type: string
           enum: [admin, member]
-        self_reserve:
-          type: boolean
     ConfigClient:
       type: object
       required: [id, user, has_key, auto_reserve]

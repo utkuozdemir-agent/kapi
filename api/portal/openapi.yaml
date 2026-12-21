@@ -10,7 +10,6 @@ servers:
   - url: /api/v1
 tags:
   - name: status
-  - name: reservation
   - name: activity
   - name: usage
 paths:
@@ -190,57 +189,6 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-  /me/reservation:
-    put:
-      operationId: setMyReservation
-      summary: Create a bounded immediate self-reservation for the authenticated caller.
-      tags: [reservation]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SelfReservationRequest"
-      responses:
-        "204":
-          description: Self-reservation created.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "429":
-          description: Caller's rolling usage budget is exhausted.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-    delete:
-      operationId: cancelMyReservation
-      summary: Cancel an active self-reservation held by the authenticated caller.
-      tags: [reservation]
-      parameters:
-        - name: group
-          in: query
-          description: Optional contention group ID. When omitted, cancels the caller's sole active self-reservation.
-          schema:
-            $ref: "#/components/schemas/ID"
-      responses:
-        "204":
-          description: Self-reservation canceled.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
   /me/keys:
     post:
       operationId: createMyAPIKey
@@ -389,32 +337,6 @@ components:
               type: string
             message:
               type: string
-    SelfReservationRequest:
-      type: object
-      additionalProperties: false
-      required: [duration]
-      properties:
-        group:
-          $ref: "#/components/schemas/ID"
-        duration:
-          $ref: "#/components/schemas/Duration"
-        reason:
-          type: string
-          maxLength: 200
-    SelfReservationConfig:
-      type: object
-      required: [enabled, can_reserve]
-      properties:
-        enabled:
-          type: boolean
-        max_duration:
-          type: string
-        max_duration_seconds:
-          type: integer
-        can_reserve:
-          type: boolean
-        blocked_reason:
-          type: string
     MemberStatus:
       type: object
       required:
@@ -424,7 +346,6 @@ components:
         - maintenance
         - upstream
         - concurrency
-        - self_reservation
         - max_api_keys
         - models
         - requests
@@ -449,15 +370,13 @@ components:
             $ref: "#/components/schemas/MemberUpstream"
         groups:
           type: array
-          description: Per-group availability and reservation status when multiple groups are configured.
+          description: Per-group availability and Auto-Reserve status when multiple groups are configured.
           items:
             $ref: "#/components/schemas/MemberGroupStatus"
         concurrency:
           $ref: "#/components/schemas/Concurrency"
-        reservation:
-          $ref: "#/components/schemas/MemberReservation"
-        self_reservation:
-          $ref: "#/components/schemas/SelfReservationConfig"
+        auto_reserve_hold:
+          $ref: "#/components/schemas/MemberAutoReserveHold"
         max_api_keys:
           type: integer
           minimum: 0
@@ -479,7 +398,7 @@ components:
             type: string
     MemberCaller:
       type: object
-      required: [id, name, role, client, access, auto_reserve, clients, session_requests, session_tokens]
+      required: [id, name, role, client, access, clients, session_requests, session_tokens]
       properties:
         id:
           $ref: "#/components/schemas/ID"
@@ -492,7 +411,7 @@ components:
           type: string
         access:
           type: string
-          enum: [allowed, holding_reservation, holding_auto_reserve, waiting, paused]
+          enum: [allowed, holding_auto_reserve, waiting, paused]
         available_at:
           type: string
           format: date-time
@@ -500,8 +419,10 @@ components:
           type: boolean
         pause:
           $ref: "#/components/schemas/Pause"
-        auto_reserve:
-          $ref: "#/components/schemas/UserAutoReserve"
+        auto_reserve_cooldown:
+          allOf:
+            - $ref: "#/components/schemas/Duration"
+          description: Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`.
         clients:
           type: array
           items:
@@ -574,7 +495,7 @@ components:
           type: string
         access:
           type: string
-          enum: [allowed, holding_reservation, holding_auto_reserve, waiting, paused]
+          enum: [allowed, holding_auto_reserve, waiting, paused]
         available:
           type: boolean
         status:
@@ -593,8 +514,8 @@ components:
         queued_requests:
           type: integer
           description: Number of inference requests currently waiting in this group's fair queue.
-        reservation:
-          $ref: "#/components/schemas/MemberReservation"
+        auto_reserve_hold:
+          $ref: "#/components/schemas/MemberAutoReserveHold"
     MemberUpstream:
       type: object
       required: [healthy]
@@ -614,39 +535,30 @@ components:
           format: date-time
         model_count:
           type: integer
-    MemberReservation:
+    MemberAutoReserveHold:
       type: object
-      required: [kind, is_mine, self_reserved]
+      required: [is_mine, in_use]
       properties:
-        kind:
-          type: string
-          enum: [manual, auto]
         user_name:
           type: string
-          description: Holder display name. Omitted for non-admin callers when another user holds the reservation.
+          description: Holder display name. Omitted for non-admin callers when another user is the holder.
         is_mine:
           type: boolean
-        self_reserved:
-          type: boolean
-        until:
-          type: string
-          format: date-time
-        reason:
-          type: string
-        start_at:
-          type: string
-          format: date-time
         in_use:
           type: boolean
-          description: Auto-Reserve only. True while a triggering request of the holder is running.
+          description: True while a triggering request of the holder is running.
         cooldown:
           allOf:
             - $ref: "#/components/schemas/Duration"
-          description: Auto-Reserve only. How long it is held after the holder's last triggering request ends.
+          description: How long the hold lasts after the holder's last triggering request ends.
+        until:
+          type: string
+          format: date-time
+          description: When the hold ends. Absent while `in_use` is true.
         max_until:
           type: string
           format: date-time
-          description: Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+          description: Hard upper-bound timestamp when a member-held Auto-Reserve must end.
     MemberModel:
       type: object
       required: [id, enabled]
@@ -741,16 +653,6 @@ components:
           format: date-time
         reason:
           type: string
-    UserAutoReserve:
-      type: object
-      required: [enabled]
-      properties:
-        enabled:
-          type: boolean
-        cooldown:
-          allOf:
-            - $ref: "#/components/schemas/Duration"
-          description: Present only when a per-user cooldown override is stored. Omitted when off or following `policy.auto_reserve_cooldown`.
     APIKeyMetadata:
       type: object
       required: [name, prefix, created_at]
@@ -787,7 +689,7 @@ components:
           type: string
         auto_reserve:
           type: boolean
-          description: Whether this client can trigger Auto-Reserve when its user has Auto-Reserve enabled.
+          description: Whether requests of this client claim the server for its user.
         key:
           $ref: "#/components/schemas/APIKeyMetadata"
           description: Present on runtime-created API key clients. Omitted on static clients from config.
@@ -895,7 +797,7 @@ components:
           type: string
         reason_detail:
           type: string
-          description: Optional human-readable denial detail, such as which user held a blocking reservation.
+          description: Optional human-readable denial detail, such as which user held a blocking Auto-Reserve.
         runtime_state:
           $ref: "#/components/schemas/ModelLoadState"
         duration_ms:

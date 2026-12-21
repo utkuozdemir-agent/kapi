@@ -1,11 +1,9 @@
 package admin
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -47,13 +45,12 @@ func newMultiGroupTestServers(t *testing.T) (*Server, *policy.Engine, config.Con
 			MaxBodyBytes:       1 << 20,
 		},
 		Policy: config.PolicyConfig{
-			DefaultMemberAccess:          config.MemberAccessAllow,
-			AutoReserveCooldown:          10 * time.Minute,
-			MemberReservationMaxDuration: 2 * time.Hour,
+			DefaultMemberAccess: config.MemberAccessAllow,
+			AutoReserveCooldown: 10 * time.Minute,
 		},
 		Users: map[string]config.UserConfig{
-			"alice": {Name: "Alice", Role: config.RoleAdmin, SelfReserve: true},
-			"bob":   {Name: "Bob", Role: config.RoleMember, SelfReserve: true},
+			"alice": {Name: "Alice", Role: config.RoleAdmin},
+			"bob":   {Name: "Bob", Role: config.RoleMember},
 		},
 		Clients: map[string]config.ClientConfig{
 			"alice_cli": {User: "alice", Key: "k1", AutoReserve: true},
@@ -90,14 +87,9 @@ func TestMultiGroupAdminAndPortalAPI(t *testing.T) {
 	srv, _, cfg := newMultiGroupTestServers(t)
 	h := srv.Handler()
 
-	// Missing group on PUT /api/v1/reservation -> 400.
+	// Missing group on DELETE /api/v1/auto-reserve -> 400.
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(),
-		http.MethodPut,
-		"/api/v1/reservation",
-		bytes.NewBufferString(`{"user":"alice","duration":"30m"}`),
-	)
-	req.Header.Set("Content-Type", "application/json")
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/auto-reserve", nil)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 missing group, got %d body=%s", rec.Code, rec.Body.String())
@@ -134,58 +126,9 @@ func TestMultiGroupAdminAndPortalAPI(t *testing.T) {
 
 	// Portal handler tests for Bob (member, only model-a enabled -> only host_a visible).
 	bobCaller := PortalCaller{UserID: "bob", UserName: "Bob", ClientID: "bob_cli", Role: config.RoleMember}
-	servePortal := func(method, target, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(t.Context(), method, target, bytes.NewBufferString(body))
-		if body != "" {
-			r.Header.Set("Content-Type", "application/json")
-		}
-		w := httptest.NewRecorder()
-		srv.ServePortal(w, r, bobCaller)
-		return w
-	}
-
-	// Missing group -> 400.
-	if w := servePortal(
-		http.MethodPut,
-		"/api/v1/me/reservation",
-		`{"duration":"15m"}`,
-	); w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 portal missing group, got %d body=%s", w.Code, w.Body.String())
-	}
-	// Unknown group -> 404.
-	if w := servePortal(
-		http.MethodPut,
-		"/api/v1/me/reservation",
-		`{"group":"ghost","duration":"15m"}`,
-	); w.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 portal unknown group, got %d body=%s", w.Code, w.Body.String())
-	}
-	// Group with no enabled models -> 403.
-	if w := servePortal(
-		http.MethodPut,
-		"/api/v1/me/reservation",
-		`{"group":"host_b","duration":"15m"}`,
-	); w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 no enabled models, got %d body=%s", w.Code, w.Body.String())
-	}
-	// Valid self-reservation on host_a -> 204.
-	if w := servePortal(
-		http.MethodPut,
-		"/api/v1/me/reservation",
-		`{"group":"host_a","duration":"15m"}`,
-	); w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 self-reserve host_a, got %d body=%s", w.Code, w.Body.String())
-	}
-	// Second self-reservation -> 409.
-	if w := servePortal(
-		http.MethodPut,
-		"/api/v1/me/reservation",
-		`{"group":"host_a","duration":"15m"}`,
-	); w.Code != http.StatusConflict {
-		t.Fatalf("expected 409 second self-reserve, got %d body=%s", w.Code, w.Body.String())
-	}
 	// Portal status filters Groups to visible host_a only.
-	w := servePortal(http.MethodGet, "/api/v1/me/status", "")
+	w := httptest.NewRecorder()
+	srv.ServePortal(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/me/status", nil), bobCaller)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 me/status, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -196,25 +139,15 @@ func TestMultiGroupAdminAndPortalAPI(t *testing.T) {
 	if ms.Groups == nil || len(*ms.Groups) != 1 || (*ms.Groups)[0].Id != "host_a" {
 		t.Fatalf("expected only host_a in member groups, got %+v", ms.Groups)
 	}
-	if ms.SelfReservation.CanReserve {
-		t.Fatalf("expected CanReserve=false while holding self-reservation")
-	}
-	// DELETE /api/v1/me/reservation without group cancels sole active self-reservation.
-	if w = servePortal(http.MethodDelete, "/api/v1/me/reservation", ""); w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 cancel sole self-reserve, got %d body=%s", w.Code, w.Body.String())
-	}
 }
 
-func TestAdminPortalPreviewAndResetSelfReserveEndpoints(t *testing.T) {
+func TestAdminPortalPreviewEndpoint(t *testing.T) {
 	cfg := config.Config{
 		Upstream: config.UpstreamConfig{URL: "http://127.0.0.1:8000"},
-		Policy: config.PolicyConfig{
-			MemberReservationMaxDuration: 30 * time.Minute,
-			MaxUserAPIKeys:               2,
-		},
+		Policy:   config.PolicyConfig{MaxUserAPIKeys: 2},
 		Users: map[string]config.UserConfig{
 			"alice": {Name: "Alice", Role: config.RoleAdmin},
-			"bob":   {Name: "Bob", Role: config.RoleMember, SelfReserve: true},
+			"bob":   {Name: "Bob", Role: config.RoleMember},
 		},
 		Clients: map[string]config.ClientConfig{
 			"a": {User: "alice", Key: "sk-a"},
@@ -232,17 +165,13 @@ func TestAdminPortalPreviewAndResetSelfReserveEndpoints(t *testing.T) {
 	srv.SetMeta(Meta{Config: &cfg, ProxyURL: "https://proxy.example/v1"})
 	h := srv.Handler()
 
-	serve := func(method, path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
-		if body != "" {
-			req.Header.Set("Content-Type", "application/json")
-		}
+	serve := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, req)
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		return w
 	}
 
-	w := serve(http.MethodGet, "/api/v1/users/bob/portal-preview", "")
+	w := serve("/api/v1/users/bob/portal-preview")
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 portal-preview, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -257,33 +186,8 @@ func TestAdminPortalPreviewAndResetSelfReserveEndpoints(t *testing.T) {
 		t.Fatalf("expected proxy_url from server preview, got %v", ms.ProxyUrl)
 	}
 
-	if w = serve(http.MethodGet, "/api/v1/users/missing/portal-preview", ""); w.Code != http.StatusNotFound {
+	if w = serve("/api/v1/users/missing/portal-preview"); w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown user preview, got %d", w.Code)
-	}
-
-	if w = serve(
-		http.MethodPut,
-		"/api/v1/policy/self-reservation",
-		`{"max_duration":"2h"}`,
-	); w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 set policy, got %d body=%s", w.Code, w.Body.String())
-	}
-	if w = serve(http.MethodDelete, "/api/v1/policy/self-reservation", ""); w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 reset policy, got %d body=%s", w.Code, w.Body.String())
-	}
-	if got := eng.Snapshot().MemberReservationMaxDuration; got != 30*time.Minute {
-		t.Fatalf("expected policy reset to 30m, got %s", got)
-	}
-
-	if w = serve(
-		http.MethodPut,
-		"/api/v1/users/bob/self-reserve",
-		`{"enabled":false}`,
-	); w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 set user self-reserve, got %d body=%s", w.Code, w.Body.String())
-	}
-	if w = serve(http.MethodDelete, "/api/v1/users/bob/self-reserve", ""); w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 reset user self-reserve, got %d body=%s", w.Code, w.Body.String())
 	}
 }
 

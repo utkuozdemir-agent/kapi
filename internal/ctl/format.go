@@ -42,19 +42,22 @@ func formatAPIError(status int, body []byte, asJSON bool) string {
 	return fmt.Sprintf("HTTP %d", status)
 }
 
-func formatReservationSummary(res *api.Reservation) string {
-	if res == nil {
+func formatHoldSummary(hold *api.AutoReserveHold) string {
+	if hold == nil {
 		return "open"
 	}
-	until := "indefinite"
-	if res.Until != nil {
-		until = res.Until.Local().Format("2006-01-02 15:04:05")
+	if hold.Until == nil {
+		return "auto-reserved by " + hold.UserName + " (in use)"
 	}
 
-	return fmt.Sprintf("%s by %s (until %s)", res.Kind, res.UserName, until)
+	return fmt.Sprintf(
+		"auto-reserved by %s (until %s)",
+		hold.UserName,
+		hold.Until.Local().Format("2006-01-02 15:04:05"),
+	)
 }
 
-func writeStatusReservations(w io.Writer, st *api.Status) {
+func writeStatusGroups(w io.Writer, st *api.Status) {
 	if st.Groups != nil && len(*st.Groups) > 1 {
 		_, _ = fmt.Fprintln(w, "Groups:")
 		for _, g := range *st.Groups {
@@ -70,18 +73,13 @@ func writeStatusReservations(w io.Writer, st *api.Status) {
 			if g.QueuedRequests != nil && *g.QueuedRequests > 0 {
 				slots = fmt.Sprintf("%s, %d queued", slots, *g.QueuedRequests)
 			}
-			_, _ = fmt.Fprintf(w, "  - %s (%s): %s, %s\n", g.Name, g.Id, formatReservationSummary(g.Reservation), slots)
+			_, _ = fmt.Fprintf(w, "  - %s (%s): %s, %s\n", g.Name, g.Id, formatHoldSummary(g.AutoReserveHold), slots)
 		}
 
 		return
 	}
 
-	if st.Reservation != nil {
-		_, _ = fmt.Fprintf(w, "Reservation: %s\n", formatReservationSummary(st.Reservation))
-	} else {
-		_, _ = fmt.Fprintln(w, "Reservation: none")
-	}
-
+	_, _ = fmt.Fprintf(w, "Access:      %s\n", formatHoldSummary(st.AutoReserveHold))
 	_, _ = fmt.Fprintf(w, "In-flight:   %d", st.Concurrency.InFlight)
 	if st.Concurrency.Max > 0 {
 		_, _ = fmt.Fprintf(w, " (counted %d / %d)", st.Concurrency.Counted, st.Concurrency.Max)
@@ -104,7 +102,7 @@ func writeStatusTable(w io.Writer, st *api.Status) error {
 		_, _ = fmt.Fprintln(w, "Maintenance: off")
 	}
 
-	writeStatusReservations(w, st)
+	writeStatusGroups(w, st)
 
 	upstreams := []api.Upstream{st.Upstream}
 	if st.Upstreams != nil && len(*st.Upstreams) > 0 {

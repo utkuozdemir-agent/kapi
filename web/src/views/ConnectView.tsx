@@ -1085,7 +1085,7 @@ export function ConnectView({
               <span class="mono">kapi</span> does not store your prompts, responses, or API keys.
             </li>
             <li>
-              During a reservation or maintenance window, inference returns a temporary{' '}
+              While another user holds the server or during maintenance, inference returns a temporary{' '}
               <span class="mono">503</span> while <span class="mono">/v1/models</span> and the
               Overview tab stay available.
             </li>

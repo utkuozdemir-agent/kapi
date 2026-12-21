@@ -232,7 +232,6 @@ func TestDeleteProvisionedUserCleanupAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	keySummary, secret, err := eng.CreateUserAPIKey(bob.UserID, "laptop")
 	require.NoError(t, err)
-	require.NoError(t, eng.SetReservation(bob.UserID, time.Hour))
 	eng.UpdateDiscoveredModels([]string{"m1"})
 	require.NoError(t, eng.SetUserModelAccessBatch([]policy.UserModelAccessRule{
 		{User: bob.UserID, Model: "m1", Access: policy.ModelAccessAllow},
@@ -251,7 +250,7 @@ func TestDeleteProvisionedUserCleanupAndRollback(t *testing.T) {
 	for k := range snap.ActiveSecondsTotal {
 		require.NotEmpty(t, k.User)
 	}
-	require.Equal(t, policy.ReservationOpen, snap.ReservationState)
+	require.Nil(t, snap.AutoReserveHold)
 	require.Empty(t, snap.UserModelAccess)
 
 	// Owned runtime API key is revoked.

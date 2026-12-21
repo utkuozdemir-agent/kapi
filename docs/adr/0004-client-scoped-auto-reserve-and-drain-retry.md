@@ -18,3 +18,11 @@ Supersedes Addendum #37. **Auto-Reserve** holds remain owned by the **User**, so
 ## Addendum (2026-12-21, ADR 0013)
 
 Auto-Reserve is now tracked per contention Group, can be disabled per group via `groups.<id>.auto_reserve: false`, and is suppressed for concurrency-exempt routes and utility model kinds (`embedding`, `rerank`, `decision`). Acquiring Auto-Reserve on one group releases any idle Auto-Reserve held by the same user on other groups, and memory-pressure drain retries wait only for other users active in the same group.
+
+## Addendum (2026-12-21, ADR 0014)
+
+[ADR 0014](0014-auto-reserve-is-the-only-exclusive-hold.md) makes **Auto-Reserve** the only exclusive hold and adds an admin endpoint that releases it.
+
+## Addendum (2026-12-21, ADR 0015)
+
+[ADR 0015](0015-per-client-auto-reserve-switch.md) replaces the per-user on/off control. Each **Client** can now be switched at runtime, and the per-user setting is only the cooldown.

@@ -30,7 +30,6 @@ const (
 	defaultStreamWriteTimeout         = 15 * time.Minute
 	defaultAutoReserveCool            = 10 * time.Minute
 	defaultDrainRetryTimeout          = 60 * time.Second
-	defaultQueueTimeout               = 30 * time.Second
 	defaultMemberAutoReserveMax       = time.Hour
 	defaultMemberAutoReserveReacquire = 15 * time.Minute
 	defaultActivityBufferSize         = 1000
@@ -213,17 +212,9 @@ func (c Config) ResolvedGroups() []NamedGroup {
 			maxConc = *gc.MaxConcurrentRequests
 		}
 
-		maxQueued := c.Upstream.MaxQueuedRequests
-		if gc.MaxQueuedRequests != nil {
-			maxQueued = *gc.MaxQueuedRequests
-		}
-
 		queueTimeout := c.Upstream.QueueTimeout
 		if gc.QueueTimeout != nil {
 			queueTimeout = *gc.QueueTimeout
-		}
-		if queueTimeout <= 0 {
-			queueTimeout = defaultQueueTimeout
 		}
 
 		autoReserve := true
@@ -235,7 +226,6 @@ func (c Config) ResolvedGroups() []NamedGroup {
 			ID:                    id,
 			Name:                  name,
 			MaxConcurrentRequests: maxConc,
-			MaxQueuedRequests:     maxQueued,
 			QueueTimeout:          queueTimeout,
 			AutoReserve:           autoReserve,
 			Upstreams:             members[id],
@@ -266,7 +256,6 @@ type ModelConfig struct {
 type GroupConfig struct {
 	Name                  string         `koanf:"name"`
 	MaxConcurrentRequests *int           `koanf:"max_concurrent_requests"`
-	MaxQueuedRequests     *int           `koanf:"max_queued_requests"`
 	QueueTimeout          *time.Duration `koanf:"queue_timeout"`
 	AutoReserve           *bool          `koanf:"auto_reserve"`
 }
@@ -276,7 +265,6 @@ type NamedGroup struct {
 	ID                    string
 	Name                  string
 	MaxConcurrentRequests int
-	MaxQueuedRequests     int
 	QueueTimeout          time.Duration
 	AutoReserve           bool
 	Upstreams             []string
@@ -289,7 +277,7 @@ type UIConfig struct {
 	ModelURLTemplate string `koanf:"model_url_template"`
 }
 
-// NamedUpstreamConfig describes an additional upstream sharing hardware, reservations, and limits
+// NamedUpstreamConfig describes an additional upstream sharing hardware, Auto-Reserve holds, and limits
 // within its contention group (defaulting to "default").
 type NamedUpstreamConfig struct {
 	Name               string        `koanf:"name"`
@@ -319,7 +307,6 @@ type UpstreamConfig struct {
 	StreamWriteTimeout    time.Duration `koanf:"stream_write_timeout"`
 	MaxBodyBytes          int64         `koanf:"max_body_bytes"`
 	MaxConcurrentRequests int           `koanf:"max_concurrent_requests"`
-	MaxQueuedRequests     int           `koanf:"max_queued_requests"`
 	QueueTimeout          time.Duration `koanf:"queue_timeout"`
 }
 
@@ -422,7 +409,6 @@ type PolicyConfig struct {
 	DrainRetryTimeout                  time.Duration           `koanf:"drain_retry_timeout"`
 	MemberAutoReserveMaxDuration       time.Duration           `koanf:"member_auto_reserve_max_duration"`
 	MemberAutoReserveReacquireCooldown time.Duration           `koanf:"member_auto_reserve_reacquire_cooldown"`
-	MemberReservationMaxDuration       time.Duration           `koanf:"member_reservation_max_duration"`
 	MaxUserAPIKeys                     int                     `koanf:"max_user_api_keys"`
 	ActivityBufferSize                 int                     `koanf:"activity_buffer_size"`
 	Budgets                            map[string]BudgetConfig `koanf:"budgets"`
@@ -442,9 +428,8 @@ func (p PolicyConfig) MaxBudgetWindow() time.Duration {
 
 // UserConfig declares one User.
 type UserConfig struct {
-	Name        string `koanf:"name"`
-	Role        Role   `koanf:"role"`
-	SelfReserve bool   `koanf:"self_reserve"`
+	Name string `koanf:"name"`
+	Role Role   `koanf:"role"`
 }
 
 // ClientConfig declares one authenticated caller belonging to a User.
@@ -475,7 +460,6 @@ func Default() Config {
 			HeaderTimeout:      defaultHeaderTimeout,
 			StreamWriteTimeout: defaultStreamWriteTimeout,
 			MaxBodyBytes:       defaultMaxBodyBytes,
-			QueueTimeout:       defaultQueueTimeout,
 		},
 		Policy: PolicyConfig{
 			DefaultMemberAccess:                MemberAccessDeny,
@@ -1102,10 +1086,6 @@ func (c Config) validateUpstream() error {
 		return errors.New("upstream.max_concurrent_requests must not be negative")
 	}
 
-	if c.Upstream.MaxQueuedRequests < 0 {
-		return errors.New("upstream.max_queued_requests must not be negative")
-	}
-
 	if c.Upstream.QueueTimeout < 0 {
 		return errors.New("upstream.queue_timeout must not be negative")
 	}
@@ -1124,9 +1104,6 @@ func validateGroupEntry(id string, gc GroupConfig) (GroupConfig, error) {
 	gc.Name = strings.TrimSpace(gc.Name)
 	if gc.MaxConcurrentRequests != nil && *gc.MaxConcurrentRequests < 0 {
 		return gc, fmt.Errorf("groups.%s.max_concurrent_requests must not be negative", id)
-	}
-	if gc.MaxQueuedRequests != nil && *gc.MaxQueuedRequests < 0 {
-		return gc, fmt.Errorf("groups.%s.max_queued_requests must not be negative", id)
 	}
 	if gc.QueueTimeout != nil && *gc.QueueTimeout < 0 {
 		return gc, fmt.Errorf("groups.%s.queue_timeout must not be negative", id)
@@ -1180,8 +1157,8 @@ func (c Config) validateGroups() error {
 	}
 
 	for _, g := range c.ResolvedGroups() {
-		if g.MaxQueuedRequests > 0 && g.MaxConcurrentRequests <= 0 {
-			return fmt.Errorf("group %q: max_queued_requests requires a positive max_concurrent_requests", g.ID)
+		if g.QueueTimeout > 0 && g.MaxConcurrentRequests <= 0 {
+			return fmt.Errorf("group %q: queue_timeout requires a positive max_concurrent_requests", g.ID)
 		}
 	}
 
@@ -1231,10 +1208,6 @@ func (c Config) validatePolicy() error {
 
 	if c.Policy.MemberAutoReserveReacquireCooldown < 0 {
 		return errors.New("policy.member_auto_reserve_reacquire_cooldown must not be negative")
-	}
-
-	if c.Policy.MemberReservationMaxDuration < 0 {
-		return errors.New("policy.member_reservation_max_duration must not be negative")
 	}
 
 	if c.Policy.MaxUserAPIKeys < 0 {

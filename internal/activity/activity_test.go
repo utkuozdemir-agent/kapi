@@ -99,7 +99,7 @@ func TestStoreQueryFiltersSortAndCursors(t *testing.T) {
 	})
 	store.Record(activity.Record{
 		At: base.Add(2 * time.Minute), UserID: "bob", ClientID: "bob_cli", Model: "m1",
-		Endpoint: "/v1/chat/completions", Kind: activity.KindChat, Status: 503, Denied: true, Reason: "reservation",
+		Endpoint: "/v1/chat/completions", Kind: activity.KindChat, Status: 503, Denied: true, Reason: "auto_reserve",
 	})
 	store.Record(activity.Record{
 		At: base.Add(3 * time.Minute), UserID: "alice", ClientID: "alice_cli", Model: "m1",
@@ -143,7 +143,7 @@ func TestStoreQueryFiltersSortAndCursors(t *testing.T) {
 	require.Equal(t, 1, store.Query(activity.Query{Client: "bob_cli", Kind: activity.KindEmbedding}).Matched)
 	require.Equal(t, 1, store.Query(activity.Query{Model: "m2", Endpoint: "/v1/embeddings"}).Matched)
 	require.Equal(t, 2, store.Query(activity.Query{Result: activity.ResultOK}).Matched)
-	require.Equal(t, 1, store.Query(activity.Query{Result: activity.ResultDenied, Reason: "reservation"}).Matched)
+	require.Equal(t, 1, store.Query(activity.Query{Result: activity.ResultDenied, Reason: "auto_reserve"}).Matched)
 	require.Equal(t, 1, store.Query(activity.Query{Result: activity.ResultError, Reason: "upstream_error"}).Matched)
 	require.Equal(
 		t,
