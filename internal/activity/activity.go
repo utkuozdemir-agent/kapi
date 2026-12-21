@@ -26,7 +26,7 @@ const (
 	defaultFlushInterval = 100 * time.Millisecond
 	defaultPruneInterval = 10 * time.Minute
 	flushWaitTimeout     = 2 * time.Second
-	latestSchemaVersion  = 3
+	latestSchemaVersion  = 4
 	maxReasonDetailRunes = 256
 )
 
@@ -118,6 +118,7 @@ type Record struct {
 	ReasonDetail    string
 	RuntimeState    string
 	Duration        time.Duration
+	LeaseDuration   time.Duration
 	TTFT            time.Duration
 	DecodeSeconds   float64
 	HasUsage        bool
@@ -319,7 +320,32 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		}
 	}
 
+	if version < 4 {
+		if err := applyMigrationV4(ctx, db); err != nil {
+			return fmt.Errorf("apply migration v4: %w", err)
+		}
+	}
+
 	return nil
+}
+
+func applyMigrationV4(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, stmt := range []string{
+		`ALTER TABLE request_events ADD COLUMN lease_duration_ns INTEGER NOT NULL DEFAULT 0`,
+		`PRAGMA user_version = 4`,
+	} {
+		if _, err = tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func applyMigrationV3(ctx context.Context, db *sql.DB) error {
@@ -471,6 +497,11 @@ func (s *Store) Flush() {
 	}
 }
 
+// IsDisk reports whether the store is backed by an on-disk SQLite file.
+func (s *Store) IsDisk() bool {
+	return s.isDisk
+}
+
 // Close flushes queued writes, checkpoints WAL on disk databases, and closes SQLite.
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
@@ -593,9 +624,9 @@ func (s *Store) closeWaiters() {
 
 const insertEventSQL = `INSERT INTO request_events (
 	id, at_unix_ns, upstream, listener, user_id, user_name, client_id, model,
-	endpoint, kind, stream, status, denied, reason, reason_detail, runtime_state, duration_ns, ttft_ns,
+	endpoint, kind, stream, status, denied, reason, reason_detail, runtime_state, duration_ns, lease_duration_ns, ttft_ns,
 	decode_seconds, has_usage, input_tokens, cache_read_tokens, output_tokens
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 func (s *Store) writeBatch(ctx context.Context, batch []Record) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -629,6 +660,7 @@ func (s *Store) writeBatch(ctx context.Context, batch []Record) error {
 			rec.ReasonDetail,
 			rec.RuntimeState,
 			rec.Duration.Nanoseconds(),
+			rec.LeaseDuration.Nanoseconds(),
 			rec.TTFT.Nanoseconds(),
 			rec.DecodeSeconds,
 			boolToInt(rec.HasUsage),
@@ -1008,41 +1040,84 @@ func boolToInt(b bool) int {
 
 // ActiveTimeBucket holds summed non-denied request duration for one user and UTC minute.
 type ActiveTimeBucket struct {
-	UserID     string
-	Minute     int64
-	DurationNs int64
+	UserID        string
+	Minute        int64
+	DurationNs    int64
+	ResetFiltered bool
 }
 
 // LoadActiveTimeBuckets returns aggregated active request time per user and UTC minute
-// for all non-denied events at or after since. Call once at startup to warm policy budgets.
-func (s *Store) LoadActiveTimeBuckets(ctx context.Context, since time.Time) ([]ActiveTimeBucket, error) {
+// for all non-denied events at or after since. When userResets is provided, events at or
+// before each user's reset timestamp are filtered out before minute bucketing.
+func (s *Store) LoadActiveTimeBuckets(
+	ctx context.Context,
+	since time.Time,
+	userResets ...map[string]time.Time,
+) ([]ActiveTimeBucket, error) {
 	s.Flush()
+
+	var resets map[string]time.Time
+	hasResetMap := len(userResets) > 0 && userResets[0] != nil
+	if hasResetMap {
+		resets = userResets[0]
+	}
 
 	const minuteNs = int64(time.Minute)
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT user_id, at_unix_ns / ? AS minute, SUM(duration_ns)
+		SELECT user_id, at_unix_ns, CASE WHEN lease_duration_ns > 0 THEN lease_duration_ns ELSE duration_ns END
 		FROM request_events
-		WHERE denied = 0 AND duration_ns > 0 AND at_unix_ns >= ?
-		GROUP BY user_id, minute
-		ORDER BY user_id ASC, minute ASC
-	`, minuteNs, since.UTC().UnixNano())
+		WHERE denied = 0 AND at_unix_ns >= ? AND (lease_duration_ns > 0 OR duration_ns > 0)
+		ORDER BY user_id ASC, at_unix_ns ASC
+	`, since.UTC().UnixNano())
 	if err != nil {
 		return nil, fmt.Errorf("load active time buckets: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []ActiveTimeBucket
+	type bucketKey struct {
+		userID string
+		minute int64
+	}
+	sums := make(map[bucketKey]int64)
+	var order []bucketKey
+
 	for rows.Next() {
-		var b ActiveTimeBucket
-		if err := rows.Scan(&b.UserID, &b.Minute, &b.DurationNs); err != nil {
+		var (
+			userID   string
+			atUnixNs int64
+			durNs    int64
+		)
+		if err := rows.Scan(&userID, &atUnixNs, &durNs); err != nil {
 			return nil, fmt.Errorf("scan active time bucket: %w", err)
 		}
+		if durNs <= 0 {
+			continue
+		}
+		if hasResetMap {
+			if resetAt, ok := resets[userID]; ok && atUnixNs <= resetAt.UTC().UnixNano() {
+				continue
+			}
+		}
 
-		out = append(out, b)
+		k := bucketKey{userID: userID, minute: atUnixNs / minuteNs}
+		if _, exists := sums[k]; !exists {
+			order = append(order, k)
+		}
+		sums[k] += durNs
 	}
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate active time buckets: %w", err)
+	}
+
+	out := make([]ActiveTimeBucket, 0, len(order))
+	for _, k := range order {
+		out = append(out, ActiveTimeBucket{
+			UserID:        k.userID,
+			Minute:        k.minute,
+			DurationNs:    sums[k],
+			ResetFiltered: hasResetMap,
+		})
 	}
 
 	return out, nil

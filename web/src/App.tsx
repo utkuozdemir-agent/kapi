@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, useEffect } from 'preact/hooks'
 
-import type { Status } from './api'
+import { getUserPortalPreview, type Status } from './api'
 import { Header } from './components/Header'
 import { PortalHeader } from './components/PortalHeader'
 import { PortalStatusStrip } from './components/PortalStatusStrip'
@@ -9,7 +9,6 @@ import { StatusStrip } from './components/StatusStrip'
 import { Tabs } from './components/Tabs'
 import { ToastStack, type ToastItem } from './components/Toast'
 import type { MemberStatus } from './portalApi'
-import { deriveMemberStatus } from './portalPreview'
 import { normalizePath, useRoute, type RoutePath } from './router'
 import { isPortalScope } from './scope'
 import { useNow, usePortalStatusPoller, useStatusPoller } from './state'
@@ -152,6 +151,8 @@ function AdminApp() {
   const nowMs = useNow(1000) + serverOffsetMs
   const { toasts, dismissToast, notify } = useToasts()
   const [previewUserId, setPreviewUserId] = useState<string | null>(null)
+  const [previewStatus, setPreviewStatus] = useState<MemberStatus | null>(null)
+  const [previewError, setPreviewError] = useState<string | null>(null)
   const [previewRoute, setPreviewRoute] = useState<{ path: RoutePath; search: string }>({
     path: '/',
     search: '',
@@ -159,8 +160,32 @@ function AdminApp() {
 
   const enterPreview = useCallback((userId: string) => {
     setPreviewUserId(userId)
+    setPreviewStatus(null)
+    setPreviewError(null)
     setPreviewRoute({ path: '/', search: '' })
   }, [])
+
+  useEffect(() => {
+    if (!previewUserId) {
+      setPreviewStatus(null)
+      setPreviewError(null)
+      return
+    }
+    const controller = new AbortController()
+    getUserPortalPreview(previewUserId, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setPreviewStatus(data)
+          setPreviewError(null)
+        }
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setPreviewError(err instanceof Error ? err.message : String(err))
+        }
+      })
+    return () => controller.abort()
+  }, [previewUserId, version])
 
   const previewNavigate = useCallback((to: string) => {
     const url = new URL(to, window.location.origin)
@@ -186,8 +211,31 @@ function AdminApp() {
     )
   }
 
-  const previewStatus = previewUserId ? deriveMemberStatus(status, previewUserId) : null
-  if (previewUserId && previewStatus) {
+  if (previewUserId) {
+    if (!previewStatus) {
+      return (
+        <main class="shell" key={`preview-loading:${previewUserId}`}>
+          <div class="preview-bar" role="region" aria-label="Portal preview banner">
+            <div class="toolbar-group">
+              <span class="badge purple">PREVIEW</span>
+              <span class="cell-main">Viewing portal as {previewUserId}</span>
+            </div>
+            <button type="button" class="btn sm" onClick={() => setPreviewUserId(null)}>
+              Back to Admin
+            </button>
+          </div>
+          <div class="panel">
+            <div class="empty-state">
+              {previewError ? (
+                <span class="fail">Failed to load portal preview: {previewError}</span>
+              ) : (
+                'Loading portal preview...'
+              )}
+            </div>
+          </div>
+        </main>
+      )
+    }
     return (
       <main class="shell" key={`preview:${previewUserId}`}>
         <div class="preview-bar" role="region" aria-label="Portal preview banner">
@@ -203,6 +251,8 @@ function AdminApp() {
                 const next = (e.currentTarget as HTMLSelectElement).value
                 if (next) {
                   setPreviewUserId(next)
+                  setPreviewStatus(null)
+                  setPreviewError(null)
                   setPreviewRoute((prev) => ({ path: prev.path, search: '' }))
                 }
               }}

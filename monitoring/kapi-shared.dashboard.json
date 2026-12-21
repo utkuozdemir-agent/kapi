@@ -70,7 +70,8 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "kapi_reservation_state"
+          "legendFormat": "{{group}}",
+          "expr": "kapi_group_reservation_state"
         }
       ]
     },
@@ -106,7 +107,8 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "((kapi_reservation_until_timestamp_seconds > 0) * 1000) or (kapi_reservation_until_timestamp_seconds <= 0)"
+          "legendFormat": "{{group}}",
+          "expr": "((kapi_group_reservation_until_timestamp_seconds > 0) * 1000) or (kapi_group_reservation_until_timestamp_seconds <= 0)"
         }
       ]
     },
@@ -180,43 +182,6 @@
           "refId": "A",
           "instant": true,
           "expr": "sum by (user) (increase_pure(kapi_input_tokens_total{}[$__range])) + sum by (user) (increase_pure(kapi_output_tokens_total{}[$__range]))"
-        }
-      ]
-    },
-    {
-      "id": 11,
-      "type": "table",
-      "title": "User Summary",
-      "gridPos": {
-        "x": 12,
-        "y": 6,
-        "w": 12,
-        "h": 7
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "instant": true,
-          "format": "table",
-          "expr": "kapi_user_access_state{}"
-        },
-        {
-          "refId": "B",
-          "instant": true,
-          "format": "table",
-          "expr": "sum by (user) (increase_pure(kapi_input_tokens_total{}[$__range]))"
-        },
-        {
-          "refId": "C",
-          "instant": true,
-          "format": "table",
-          "expr": "sum by (user) (increase_pure(kapi_output_tokens_total{}[$__range]))"
-        },
-        {
-          "refId": "D",
-          "instant": true,
-          "format": "table",
-          "expr": "sum by (user) (sum_over_time(kapi_user_energy_kwh_5m{}[$__range]))"
         }
       ]
     },

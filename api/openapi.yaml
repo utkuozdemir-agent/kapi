@@ -363,6 +363,13 @@ paths:
           description: The setting is stored.
         "400":
           $ref: "#/components/responses/BadRequest"
+    delete:
+      operationId: resetSelfReservationPolicy
+      summary: Clear the runtime override so policy.member_reservation_max_duration applies.
+      tags: [policy]
+      responses:
+        "204":
+          description: The runtime override is cleared.
   /users/{user}:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -476,6 +483,35 @@ paths:
           description: The setting is stored.
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: resetUserSelfReserve
+      summary: Clear the runtime self-reserve override so users.<id>.self_reserve applies.
+      tags: [users]
+      responses:
+        "204":
+          description: The runtime override is cleared.
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /users/{user}/portal-preview:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    get:
+      operationId: getUserPortalPreview
+      summary: Return the server-computed member portal status projection for one user.
+      description: |
+        Used by the admin UI "View as user" preview so it shares the exact same server-side
+        access, group, reservation, and budget evaluation as /api/v1/me/status.
+      tags: [users]
+      responses:
+        "200":
+          description: Member portal status projection for the requested user.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
         "404":
           $ref: "#/components/responses/NotFound"
   /clients/{id}:

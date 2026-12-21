@@ -307,3 +307,77 @@ func FuzzPolicyGroupTransitions(f *testing.F) {
 		_ = eng.Snapshot()
 	})
 }
+
+func TestDuplicateModelMakesSecondaryGroupEligibleForSelfReserve(t *testing.T) {
+	cfg := multiGroupConfig()
+	cfg.Policy.MemberReservationMaxDuration = time.Hour
+	cfg.Users["bob"] = config.UserConfig{Name: "Bob", Role: config.RoleMember, SelfReserve: true}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	if err != nil {
+		t.Fatalf("policy.New: %v", err)
+	}
+	eng.UpdateDiscoveredModelsWithRoutes(
+		[]policy.DiscoveredModel{{ID: "shared-llm", Kind: "chat", Upstream: "a_llm"}},
+		map[string][]string{"shared-llm": {"a_llm", "b_llm"}},
+	)
+	if err := eng.SetModelMemberEnabled("shared-llm", true); err != nil {
+		t.Fatalf("SetModelMemberEnabled: %v", err)
+	}
+
+	if err := eng.SetSelfReservationForGroup("host_b", "bob", 15*time.Minute, "work"); err != nil {
+		t.Fatalf("SetSelfReservationForGroup: %v", err)
+	}
+	snap := eng.Snapshot()
+	for _, g := range snap.Groups {
+		if g.ID == "host_b" {
+			if g.ReservationHolderID != "bob" {
+				t.Fatalf("expected bob holding host_b, got %q", g.ReservationHolderID)
+			}
+			if !g.ReservationSelfReserved {
+				t.Fatalf("expected host_b ReservationSelfReserved=true")
+			}
+		}
+	}
+}
+
+func TestResetSelfReservationOverrides(t *testing.T) {
+	cfg := multiGroupConfig()
+	cfg.Policy.MemberReservationMaxDuration = 30 * time.Minute
+	cfg.Users["bob"] = config.UserConfig{Name: "Bob", Role: config.RoleMember, SelfReserve: true}
+
+	stateFile := t.TempDir() + "/state.yaml"
+	eng, err := policy.New(cfg, stateFile, time.Now)
+	if err != nil {
+		t.Fatalf("policy.New: %v", err)
+	}
+
+	if err := eng.SetMemberReservationMaxDuration(2 * time.Hour); err != nil {
+		t.Fatalf("SetMemberReservationMaxDuration: %v", err)
+	}
+	if got := eng.Snapshot().MemberReservationMaxDuration; got != 2*time.Hour {
+		t.Fatalf("expected 2h, got %s", got)
+	}
+	if err := eng.ResetMemberReservationMaxDuration(); err != nil {
+		t.Fatalf("ResetMemberReservationMaxDuration: %v", err)
+	}
+	if got := eng.Snapshot().MemberReservationMaxDuration; got != 30*time.Minute {
+		t.Fatalf("expected 30m after reset, got %s", got)
+	}
+
+	if err := eng.SetUserSelfReserve("bob", false); err != nil {
+		t.Fatalf("SetUserSelfReserve: %v", err)
+	}
+	if err := eng.ResetUserSelfReserve("bob"); err != nil {
+		t.Fatalf("ResetUserSelfReserve: %v", err)
+	}
+	eng2, err := policy.New(cfg, stateFile, time.Now)
+	if err != nil {
+		t.Fatalf("policy.New reload: %v", err)
+	}
+	for _, u := range eng2.Snapshot().Users {
+		if u.ID == "bob" && !u.SelfReserveEnabled {
+			t.Fatalf("expected bob SelfReserveEnabled=true after reset")
+		}
+	}
+}

@@ -4,6 +4,8 @@ metadata:
   name: kapi-power-attribution
 spec:
   groups:
+    # Single-host attribution template. Assumes one smart plug measuring one AI host.
+    # For multi-host setups, meter each host separately or add a group label before attributing.
     # Self-contained non-chained 5m rules aligned with hardware energy accumulator deltas.
     # Replace home_plug_energy_kwh{device="AI Server"}, 0.00636 (6.36 W idle), and 0.245 (245 W peak)
     # with your smart plug and server power characteristics.

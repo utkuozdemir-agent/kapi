@@ -191,7 +191,8 @@ export interface paths {
          */
         put: operations["setSelfReservationPolicy"];
         post?: never;
-        delete?: never;
+        /** Clear the runtime override so policy.member_reservation_max_duration applies. */
+        delete: operations["resetSelfReservationPolicy"];
         options?: never;
         head?: never;
         patch?: never;
@@ -307,6 +308,30 @@ export interface paths {
          *     self-reservations without canceling an already-active reservation.
          */
         put: operations["setUserSelfReserve"];
+        post?: never;
+        /** Clear the runtime self-reserve override so users.<id>.self_reserve applies. */
+        delete: operations["resetUserSelfReserve"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/{user}/portal-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Return the server-computed member portal status projection for one user.
+         * @description Used by the admin UI "View as user" preview so it shares the exact same server-side
+         *     access, group, reservation, and budget evaluation as /api/v1/me/status.
+         */
+        get: operations["getUserPortalPreview"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1651,6 +1676,24 @@ export interface operations {
             400: components["responses"]["BadRequest"];
         };
     };
+    resetSelfReservationPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The runtime override is cleared. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     deleteUser: {
         parameters: {
             query?: never;
@@ -1793,6 +1836,52 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    resetUserSelfReserve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The runtime override is cleared. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getUserPortalPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Member portal status projection for the requested user. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
             404: components["responses"]["NotFound"];
         };
     };

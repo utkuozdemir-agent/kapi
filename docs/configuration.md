@@ -95,11 +95,11 @@ The OpenAI-compatible server `kapi` proxies to.
 | `retry_on_status` | `[507]` | Upstream statuses (400 to 599) that mean memory pressure. When a request holding Auto-Reserve gets one while other users in the same group still have requests running, `kapi` waits for those to finish and retries once, within `policy.drain_retry_timeout`. |
 | `header_timeout` | `5m` | Longest wait for the upstream's response headers, which covers model loading and prompt processing. |
 | `stream_write_timeout` | `15m` | Longest time a single write to the caller may take. A caller that stops reading for longer is disconnected and its upstream request cancelled. |
-| `max_body_bytes` | `33554432` (32 MiB) | Largest accepted request body, in bytes. Also caps a non-streaming upstream response. |
+| `max_body_bytes` | `33554432` (32 MiB) | Largest accepted request body, in bytes. Also caps JSON-buffered upstream responses (non-JSON streams pass through unbuffered). |
 
 ## `upstreams`
 
-Optional map of additional upstreams sharing global `max_body_bytes` and global `strip_model_prefixes` (for example dedicated image-generation servers running next to an LLM server, or a second machine running Ollama). Each entry supports `name`, `type`, `url`, `api_key`, `group`, `default_model_kind`, `inject_stream_usage`, `header_timeout`, `stream_write_timeout`, and `retry_on_status`, inheriting omitted settings from `upstream`. Omitting `group` places the upstream in the implicit `"default"` contention group. Any non-default `group` must be declared under `groups`. `GET /v1/models` merges catalogs from all configured upstreams (preserving last-known routes if one upstream fails a refresh). Duplicate model IDs across upstreams stay in an ordered candidate list (honoring `models.<id>.upstream` first, then `ResolvedUpstreams()` order), and inference routes to the first healthy candidate without contention spillover. Keys follow the same lowercase underscore rule as user and client IDs, and `default` is reserved when `upstream.url` is set.
+Optional map of additional upstreams sharing global `max_body_bytes` and global `strip_model_prefixes` (for example dedicated image-generation servers running next to an LLM server, or a second machine running Ollama). Each entry supports `name`, `type`, `url`, `api_key`, `group`, `default_model_kind`, `inject_stream_usage`, `header_timeout`, `stream_write_timeout`, and `retry_on_status`. Only `inject_stream_usage`, `header_timeout`, `stream_write_timeout`, and `retry_on_status` inherit from `upstream` when omitted, while `type`, `api_key`, and `default_model_kind` must be set per upstream. Omitting `group` places the upstream in the implicit `"default"` contention group. Any non-default `group` must be declared under `groups`. `GET /v1/models` merges catalogs from all configured upstreams (preserving last-known routes if one upstream fails a refresh). Duplicate model IDs across upstreams stay in an ordered candidate list (honoring `models.<id>.upstream` first, then `ResolvedUpstreams()` order), and inference routes to the first healthy candidate without contention spillover. Keys follow the same lowercase underscore rule as user and client IDs, and `default` is reserved when `upstream.url` is set. See `examples/multi-host.yaml` for a multi-host example.
 
 ## `groups`
 
@@ -131,7 +131,7 @@ Controls the optional stateless Streamable HTTP MCP endpoint (`/mcp`) mounted on
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `disabled` | `disabled`, `read_only`, or `read_write`. `read_only` exposes only read tools on `/mcp`, while `read_write` also exposes mutation tools routed through the Control API. Note that `read_only` limits MCP tools only, not direct access to the loginless `/api/v1` endpoints on `--admin-listen`. |
+| `mode` | `disabled` | `disabled`, `read_only`, or `read_write`. `read_only` filters `/mcp` to read-only tools as an agent safety guard against accidental mutations, while `read_write` also exposes mutation tools routed through the Control API. It is not a network authorization boundary because direct access to the loginless `/api/v1` endpoints remains available on `--admin-listen`. |
 
 ## `users`
 
@@ -141,7 +141,6 @@ A map from user ID to user. IDs are lowercase letters and digits, with single un
 |---|---|---|
 | `name` | required | Display name, unique across users. |
 | `role` | required | `admin` or `member`. Admins can use every model and are exempt from the member Auto-Reserve limits. Members see only the models enabled for them. |
-| `auto_reserve` | deprecated | Deprecated. Trigger eligibility is now opt-in per client via `clients.<id>.auto_reserve`. For compatibility, `true` is promoted onto all of the user's clients at load time (when none already sets it) with a startup warning. |
 | `self_reserve` | `false` | Allows this user to place bounded immediate self-reservations from the member portal when `policy.member_reservation_max_duration` is greater than `0`. The control UI and Control API can switch it at runtime. |
 
 ## `clients`

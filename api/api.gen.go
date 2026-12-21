@@ -1458,6 +1458,11 @@ type ClientInterface interface {
 	// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
 	GetOpenAPISpec(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ResetSelfReservationPolicy Clear the runtime override so policy.member_reservation_max_duration applies.
+	//
+	// Corresponds with DELETE /policy/self-reservation (the `ResetSelfReservationPolicy` operationId).
+	ResetSelfReservationPolicy(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// SetSelfReservationPolicyWithBody Set or disable the global maximum duration for portal self-reservations.
 	//
 	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
@@ -1615,6 +1620,19 @@ type ClientInterface interface {
 	//
 	// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
 	PauseUser(ctx context.Context, user UserID, body PauseUserJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetUserPortalPreview Return the server-computed member portal status projection for one user.
+	//
+	// Used by the admin UI "View as user" preview so it shares the exact same server-side
+	// access, group, reservation, and budget evaluation as /api/v1/me/status.
+	//
+	// Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
+	GetUserPortalPreview(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ResetUserSelfReserve Clear the runtime self-reserve override so users.<id>.self_reserve applies.
+	//
+	// Corresponds with DELETE /users/{user}/self-reserve (the `ResetUserSelfReserve` operationId).
+	ResetUserSelfReserve(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SetUserSelfReserveWithBody Allow or disallow portal self-reservations for one user.
 	//
@@ -1861,6 +1879,21 @@ func (c *ControlClient) RefreshModels(ctx context.Context, reqEditors ...Request
 // Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
 func (c *ControlClient) GetOpenAPISpec(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetOpenAPISpecRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ResetSelfReservationPolicy Clear the runtime override so policy.member_reservation_max_duration applies.
+//
+// Corresponds with DELETE /policy/self-reservation (the `ResetSelfReservationPolicy` operationId).
+func (c *ControlClient) ResetSelfReservationPolicy(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResetSelfReservationPolicyRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -2209,6 +2242,39 @@ func (c *ControlClient) PauseUserWithBody(ctx context.Context, user UserID, cont
 // Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
 func (c *ControlClient) PauseUser(ctx context.Context, user UserID, body PauseUserJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPauseUserRequest(c.Server, user, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetUserPortalPreview Return the server-computed member portal status projection for one user.
+//
+// Used by the admin UI "View as user" preview so it shares the exact same server-side
+// access, group, reservation, and budget evaluation as /api/v1/me/status.
+//
+// Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
+func (c *ControlClient) GetUserPortalPreview(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetUserPortalPreviewRequest(c.Server, user)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ResetUserSelfReserve Clear the runtime self-reserve override so users.<id>.self_reserve applies.
+//
+// Corresponds with DELETE /users/{user}/self-reserve (the `ResetUserSelfReserve` operationId).
+func (c *ControlClient) ResetUserSelfReserve(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewResetUserSelfReserveRequest(c.Server, user)
 	if err != nil {
 		return nil, err
 	}
@@ -2798,6 +2864,33 @@ func NewGetOpenAPISpecRequest(server string) (*http.Request, error) {
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewResetSelfReservationPolicyRequest constructs an http.Request for the ResetSelfReservationPolicy method
+func NewResetSelfReservationPolicyRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/policy/self-reservation"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -3530,6 +3623,74 @@ func NewPauseUserRequestWithBody(server string, user UserID, contentType string,
 	return req, nil
 }
 
+// NewGetUserPortalPreviewRequest constructs an http.Request for the GetUserPortalPreview method
+func NewGetUserPortalPreviewRequest(server string, user UserID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/portal-preview"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewResetUserSelfReserveRequest constructs an http.Request for the ResetUserSelfReserve method
+func NewResetUserSelfReserveRequest(server string, user UserID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/self-reserve"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewSetUserSelfReserveRequest calls the generic SetUserSelfReserve builder with application/json body
 func NewSetUserSelfReserveRequest(server string, user UserID, body SetUserSelfReserveJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -3729,6 +3890,13 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
 	GetOpenAPISpecWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOpenAPISpecHTTPResponse, error)
 
+	// ResetSelfReservationPolicyWithResponse Clear the runtime override so policy.member_reservation_max_duration applies.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /policy/self-reservation (the `ResetSelfReservationPolicy` operationId).
+	ResetSelfReservationPolicyWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ResetSelfReservationPolicyHTTPResponse, error)
+
 	// SetSelfReservationPolicyWithBodyWithResponse Set or disable the global maximum duration for portal self-reservations.
 	//
 	// The setting is stored in state.yaml and overrides policy.member_reservation_max_duration until
@@ -3904,6 +4072,23 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PUT /users/{user}/pause (the `PauseUser` operationId).
 	PauseUserWithResponse(ctx context.Context, user UserID, body PauseUserJSONRequestBody, reqEditors ...RequestEditorFn) (*PauseUserHTTPResponse, error)
+
+	// GetUserPortalPreviewWithResponse Return the server-computed member portal status projection for one user.
+	//
+	// Used by the admin UI "View as user" preview so it shares the exact same server-side
+	// access, group, reservation, and budget evaluation as /api/v1/me/status.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
+	GetUserPortalPreviewWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*GetUserPortalPreviewHTTPResponse, error)
+
+	// ResetUserSelfReserveWithResponse Clear the runtime self-reserve override so users.<id>.self_reserve applies.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /users/{user}/self-reserve (the `ResetUserSelfReserve` operationId).
+	ResetUserSelfReserveWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserSelfReserveHTTPResponse, error)
 
 	// SetUserSelfReserveWithBodyWithResponse Allow or disallow portal self-reservations for one user.
 	//
@@ -4429,6 +4614,40 @@ func (r GetOpenAPISpecHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetOpenAPISpecHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ResetSelfReservationPolicyHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// GetBody returns the raw response body bytes
+func (r ResetSelfReservationPolicyHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ResetSelfReservationPolicyHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ResetSelfReservationPolicyHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ResetSelfReservationPolicyHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -5121,6 +5340,95 @@ func (r PauseUserHTTPResponse) ContentType() string {
 	return ""
 }
 
+type GetUserPortalPreviewHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *map[string]any
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetUserPortalPreviewHTTPResponse) GetJSON200() *map[string]any {
+	return r.JSON200
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetUserPortalPreviewHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r GetUserPortalPreviewHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetUserPortalPreviewHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetUserPortalPreviewHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetUserPortalPreviewHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ResetUserSelfReserveHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ResetUserSelfReserveHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r ResetUserSelfReserveHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ResetUserSelfReserveHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ResetUserSelfReserveHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ResetUserSelfReserveHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type SetUserSelfReserveHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5359,6 +5667,19 @@ func (c *ClientWithResponses) GetOpenAPISpecWithResponse(ctx context.Context, re
 		return nil, err
 	}
 	return ParseGetOpenAPISpecHTTPResponse(rsp)
+}
+
+// ResetSelfReservationPolicyWithResponse Clear the runtime override so policy.member_reservation_max_duration applies.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /policy/self-reservation (the `ResetSelfReservationPolicy` operationId).
+func (c *ClientWithResponses) ResetSelfReservationPolicyWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ResetSelfReservationPolicyHTTPResponse, error) {
+	rsp, err := c.ResetSelfReservationPolicy(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseResetSelfReservationPolicyHTTPResponse(rsp)
 }
 
 // SetSelfReservationPolicyWithBodyWithResponse Set or disable the global maximum duration for portal self-reservations.
@@ -5649,6 +5970,35 @@ func (c *ClientWithResponses) PauseUserWithResponse(ctx context.Context, user Us
 		return nil, err
 	}
 	return ParsePauseUserHTTPResponse(rsp)
+}
+
+// GetUserPortalPreviewWithResponse Return the server-computed member portal status projection for one user.
+//
+// Used by the admin UI "View as user" preview so it shares the exact same server-side
+// access, group, reservation, and budget evaluation as /api/v1/me/status.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
+func (c *ClientWithResponses) GetUserPortalPreviewWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*GetUserPortalPreviewHTTPResponse, error) {
+	rsp, err := c.GetUserPortalPreview(ctx, user, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetUserPortalPreviewHTTPResponse(rsp)
+}
+
+// ResetUserSelfReserveWithResponse Clear the runtime self-reserve override so users.<id>.self_reserve applies.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /users/{user}/self-reserve (the `ResetUserSelfReserve` operationId).
+func (c *ClientWithResponses) ResetUserSelfReserveWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserSelfReserveHTTPResponse, error) {
+	rsp, err := c.ResetUserSelfReserve(ctx, user, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseResetUserSelfReserveHTTPResponse(rsp)
 }
 
 // SetUserSelfReserveWithBodyWithResponse Allow or disallow portal self-reservations for one user.
@@ -6034,6 +6384,22 @@ func ParseGetOpenAPISpecHTTPResponse(rsp *http.Response) (*GetOpenAPISpecHTTPRes
 		}
 		response.YAML200 = &dest
 
+	}
+
+	return response, nil
+}
+
+// ParseResetSelfReservationPolicyHTTPResponse parses an HTTP response from a ResetSelfReservationPolicyWithResponse call
+func ParseResetSelfReservationPolicyHTTPResponse(rsp *http.Response) (*ResetSelfReservationPolicyHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ResetSelfReservationPolicyHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
 	}
 
 	return response, nil
@@ -6545,6 +6911,68 @@ func ParsePauseUserHTTPResponse(rsp *http.Response) (*PauseUserHTTPResponse, err
 	return response, nil
 }
 
+// ParseGetUserPortalPreviewHTTPResponse parses an HTTP response from a GetUserPortalPreviewWithResponse call
+func ParseGetUserPortalPreviewHTTPResponse(rsp *http.Response) (*GetUserPortalPreviewHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetUserPortalPreviewHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest map[string]any
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseResetUserSelfReserveHTTPResponse parses an HTTP response from a ResetUserSelfReserveWithResponse call
+func ParseResetUserSelfReserveHTTPResponse(rsp *http.Response) (*ResetUserSelfReserveHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ResetUserSelfReserveHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseSetUserSelfReserveHTTPResponse parses an HTTP response from a SetUserSelfReserveWithResponse call
 func ParseSetUserSelfReserveHTTPResponse(rsp *http.Response) (*SetUserSelfReserveHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -6616,6 +7044,9 @@ type ServerInterface interface {
 	// GetOpenAPISpec This OpenAPI document.
 	// (GET /openapi.yaml)
 	GetOpenAPISpec(w http.ResponseWriter, r *http.Request)
+	// ResetSelfReservationPolicy Clear the runtime override so policy.member_reservation_max_duration applies.
+	// (DELETE /policy/self-reservation)
+	ResetSelfReservationPolicy(w http.ResponseWriter, r *http.Request)
 	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
 	// (PUT /policy/self-reservation)
 	SetSelfReservationPolicy(w http.ResponseWriter, r *http.Request)
@@ -6658,6 +7089,12 @@ type ServerInterface interface {
 	// PauseUser Pause a user's inference.
 	// (PUT /users/{user}/pause)
 	PauseUser(w http.ResponseWriter, r *http.Request, user UserID)
+	// GetUserPortalPreview Return the server-computed member portal status projection for one user.
+	// (GET /users/{user}/portal-preview)
+	GetUserPortalPreview(w http.ResponseWriter, r *http.Request, user UserID)
+	// ResetUserSelfReserve Clear the runtime self-reserve override so users.<id>.self_reserve applies.
+	// (DELETE /users/{user}/self-reserve)
+	ResetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID)
 	// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
 	// (PUT /users/{user}/self-reserve)
 	SetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID)
@@ -7035,6 +7472,20 @@ func (siw *ServerInterfaceWrapper) GetOpenAPISpec(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetOpenAPISpec(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ResetSelfReservationPolicy operation middleware
+func (siw *ServerInterfaceWrapper) ResetSelfReservationPolicy(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResetSelfReservationPolicy(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7531,6 +7982,58 @@ func (siw *ServerInterfaceWrapper) PauseUser(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// GetUserPortalPreview operation middleware
+func (siw *ServerInterfaceWrapper) GetUserPortalPreview(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user UserID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetUserPortalPreview(w, r, user)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ResetUserSelfReserve operation middleware
+func (siw *ServerInterfaceWrapper) ResetUserSelfReserve(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user UserID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResetUserSelfReserve(w, r, user)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SetUserSelfReserve operation middleware
 func (siw *ServerInterfaceWrapper) SetUserSelfReserve(w http.ResponseWriter, r *http.Request) {
 
@@ -7689,13 +8192,16 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/reservation", wrapper.CancelReservation)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/reservation", wrapper.UpdateReservation)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/reservation", wrapper.SetReservation)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/policy/self-reservation", wrapper.ResetSelfReservationPolicy)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/policy/self-reservation", wrapper.SetSelfReservationPolicy)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}", wrapper.DeleteUser)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/pause", wrapper.ResumeUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/pause", wrapper.PauseUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve", wrapper.SetUserAutoReserve)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users/{user}/budgets/reset", wrapper.ResetUserBudgets)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/self-reserve", wrapper.ResetUserSelfReserve)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/self-reserve", wrapper.SetUserSelfReserve)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/users/{user}/portal-preview", wrapper.GetUserPortalPreview)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clients/{id}", wrapper.RevokeClientKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/models", wrapper.PruneModel)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models", wrapper.SetModelAccess)
@@ -8117,6 +8623,21 @@ func (response GetOpenAPISpec200ApplicationyamlResponse) VisitGetOpenAPISpecResp
 	}
 	_, err := io.Copy(w, response.Body)
 	return err
+}
+
+type ResetSelfReservationPolicyRequestObject struct {
+}
+
+type ResetSelfReservationPolicyResponseObject interface {
+	VisitResetSelfReservationPolicyResponse(w http.ResponseWriter) error
+}
+
+type ResetSelfReservationPolicy204Response struct {
+}
+
+func (response ResetSelfReservationPolicy204Response) VisitResetSelfReservationPolicyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
 }
 
 type SetSelfReservationPolicyRequestObject struct {
@@ -8732,6 +9253,72 @@ func (response PauseUser404JSONResponse) VisitPauseUserResponse(w http.ResponseW
 	return err
 }
 
+type GetUserPortalPreviewRequestObject struct {
+	User UserID `json:"user"`
+}
+
+type GetUserPortalPreviewResponseObject interface {
+	VisitGetUserPortalPreviewResponse(w http.ResponseWriter) error
+}
+
+type GetUserPortalPreview200JSONResponse map[string]any
+
+func (response GetUserPortalPreview200JSONResponse) VisitGetUserPortalPreviewResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUserPortalPreview404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetUserPortalPreview404JSONResponse) VisitGetUserPortalPreviewResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResetUserSelfReserveRequestObject struct {
+	User UserID `json:"user"`
+}
+
+type ResetUserSelfReserveResponseObject interface {
+	VisitResetUserSelfReserveResponse(w http.ResponseWriter) error
+}
+
+type ResetUserSelfReserve204Response struct {
+}
+
+func (response ResetUserSelfReserve204Response) VisitResetUserSelfReserveResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type ResetUserSelfReserve404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ResetUserSelfReserve404JSONResponse) VisitResetUserSelfReserveResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SetUserSelfReserveRequestObject struct {
 	User UserID `json:"user"`
 	Body *SetUserSelfReserveJSONRequestBody
@@ -8812,6 +9399,9 @@ type StrictServerInterface interface {
 	// GetOpenAPISpec This OpenAPI document.
 	// (GET /openapi.yaml)
 	GetOpenAPISpec(ctx context.Context, request GetOpenAPISpecRequestObject) (GetOpenAPISpecResponseObject, error)
+	// ResetSelfReservationPolicy Clear the runtime override so policy.member_reservation_max_duration applies.
+	// (DELETE /policy/self-reservation)
+	ResetSelfReservationPolicy(ctx context.Context, request ResetSelfReservationPolicyRequestObject) (ResetSelfReservationPolicyResponseObject, error)
 	// SetSelfReservationPolicy Set or disable the global maximum duration for portal self-reservations.
 	// (PUT /policy/self-reservation)
 	SetSelfReservationPolicy(ctx context.Context, request SetSelfReservationPolicyRequestObject) (SetSelfReservationPolicyResponseObject, error)
@@ -8854,6 +9444,12 @@ type StrictServerInterface interface {
 	// PauseUser Pause a user's inference.
 	// (PUT /users/{user}/pause)
 	PauseUser(ctx context.Context, request PauseUserRequestObject) (PauseUserResponseObject, error)
+	// GetUserPortalPreview Return the server-computed member portal status projection for one user.
+	// (GET /users/{user}/portal-preview)
+	GetUserPortalPreview(ctx context.Context, request GetUserPortalPreviewRequestObject) (GetUserPortalPreviewResponseObject, error)
+	// ResetUserSelfReserve Clear the runtime self-reserve override so users.<id>.self_reserve applies.
+	// (DELETE /users/{user}/self-reserve)
+	ResetUserSelfReserve(ctx context.Context, request ResetUserSelfReserveRequestObject) (ResetUserSelfReserveResponseObject, error)
 	// SetUserSelfReserve Allow or disallow portal self-reservations for one user.
 	// (PUT /users/{user}/self-reserve)
 	SetUserSelfReserve(ctx context.Context, request SetUserSelfReserveRequestObject) (SetUserSelfReserveResponseObject, error)
@@ -9190,6 +9786,30 @@ func (sh *strictHandler) GetOpenAPISpec(w http.ResponseWriter, r *http.Request) 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetOpenAPISpecResponseObject); ok {
 		if err := validResponse.VisitGetOpenAPISpecResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResetSelfReservationPolicy operation middleware
+func (sh *strictHandler) ResetSelfReservationPolicy(w http.ResponseWriter, r *http.Request) {
+	var request ResetSelfReservationPolicyRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ResetSelfReservationPolicy(ctx, request.(ResetSelfReservationPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResetSelfReservationPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResetSelfReservationPolicyResponseObject); ok {
+		if err := validResponse.VisitResetSelfReservationPolicyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -9584,6 +10204,58 @@ func (sh *strictHandler) PauseUser(w http.ResponseWriter, r *http.Request, user 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PauseUserResponseObject); ok {
 		if err := validResponse.VisitPauseUserResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetUserPortalPreview operation middleware
+func (sh *strictHandler) GetUserPortalPreview(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request GetUserPortalPreviewRequestObject
+
+	request.User = user
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetUserPortalPreview(ctx, request.(GetUserPortalPreviewRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetUserPortalPreview")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetUserPortalPreviewResponseObject); ok {
+		if err := validResponse.VisitGetUserPortalPreviewResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResetUserSelfReserve operation middleware
+func (sh *strictHandler) ResetUserSelfReserve(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request ResetUserSelfReserveRequestObject
+
+	request.User = user
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ResetUserSelfReserve(ctx, request.(ResetUserSelfReserveRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResetUserSelfReserve")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResetUserSelfReserveResponseObject); ok {
+		if err := validResponse.VisitResetUserSelfReserveResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

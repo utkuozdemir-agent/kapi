@@ -111,10 +111,6 @@ func runConfigPrint(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	for _, w := range cfg.DeprecationWarnings {
-		fmt.Fprintf(stderr, "warning: %s\n", w)
-	}
-
 	summary := admin.BuildConfigSummary(&cfg)
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
@@ -178,9 +174,6 @@ func run() error {
 		cfg, err = config.Load(configFiles, flags)
 		if err != nil {
 			return err
-		}
-		for _, w := range cfg.DeprecationWarnings {
-			logger.Warn(w)
 		}
 	}
 
@@ -420,13 +413,16 @@ func seedBudgets(
 		return
 	}
 
-	storagePath := strings.TrimSpace(cfg.Storage.Path)
-	if !demoMode && (storagePath == "" || storagePath == ":memory:") {
+	if !demoMode && !actStore.IsDisk() {
 		logger.Warn("policy.budgets is configured with in-memory storage, so budgets reset on restart")
 	}
 
 	seedCtx, seedCancel := context.WithTimeout(context.Background(), startupRefreshTimeout)
-	buckets, seedErr := actStore.LoadActiveTimeBuckets(seedCtx, time.Now().UTC().Add(-maxWindow).Truncate(time.Minute))
+	buckets, seedErr := actStore.LoadActiveTimeBuckets(
+		seedCtx,
+		time.Now().UTC().Add(-maxWindow).Truncate(time.Minute),
+		engine.BudgetResets(),
+	)
 	seedCancel()
 	if seedErr != nil {
 		logger.Error("failed to seed budget usage from activity store", "error", seedErr)
@@ -437,9 +433,10 @@ func seedBudgets(
 	pb := make([]policy.ActiveTimeBucket, 0, len(buckets))
 	for _, b := range buckets {
 		pb = append(pb, policy.ActiveTimeBucket{
-			UserID:     b.UserID,
-			Minute:     b.Minute,
-			DurationNs: b.DurationNs,
+			UserID:        b.UserID,
+			Minute:        b.Minute,
+			DurationNs:    b.DurationNs,
+			ResetFiltered: b.ResetFiltered,
 		})
 	}
 	engine.SeedBudgetUsage(pb)

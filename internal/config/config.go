@@ -81,7 +81,6 @@ type Config struct {
 	Users                map[string]UserConfig          `koanf:"users"`
 	Clients              map[string]ClientConfig        `koanf:"clients"`
 	Models               map[string]ModelConfig         `koanf:"models"`
-	DeprecationWarnings  []string                       `koanf:"-"`
 }
 
 // ModelScores holds optional 0-100 capability and benchmark scores for display.
@@ -422,7 +421,6 @@ func (p PolicyConfig) MaxBudgetWindow() time.Duration {
 type UserConfig struct {
 	Name        string `koanf:"name"`
 	Role        Role   `koanf:"role"`
-	AutoReserve *bool  `koanf:"auto_reserve"`
 	SelfReserve bool   `koanf:"self_reserve"`
 }
 
@@ -575,79 +573,7 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 		return Config{}, err
 	}
 
-	cfg.DeprecationWarnings = normalizeDeprecatedAutoReserve(cfg)
-
 	return cfg, nil
-}
-
-func normalizeDeprecatedAutoReserve(c Config) []string {
-	var warnings []string
-	for _, uid := range c.SortedUserIDs() {
-		u := c.Users[uid]
-		if u.AutoReserve == nil {
-			continue
-		}
-
-		cids := make([]string, 0)
-		hasFlaggedClient := false
-		for cid, cl := range c.Clients {
-			if cl.User != uid {
-				continue
-			}
-			cids = append(cids, cid)
-			if cl.AutoReserve {
-				hasFlaggedClient = true
-			}
-		}
-		slices.Sort(cids)
-
-		switch {
-		case !*u.AutoReserve:
-			warnings = append(
-				warnings,
-				fmt.Sprintf("users.%s.auto_reserve is deprecated and has no effect, remove it", uid),
-			)
-		case hasFlaggedClient:
-			warnings = append(
-				warnings,
-				fmt.Sprintf(
-					"users.%s.auto_reserve is deprecated and ignored because clients of %s already set auto_reserve",
-					uid,
-					uid,
-				),
-			)
-		case len(cids) == 0:
-			warnings = append(
-				warnings,
-				fmt.Sprintf(
-					"users.%s.auto_reserve is deprecated and has no effect because %s has no clients, remove it",
-					uid,
-					uid,
-				),
-			)
-		default:
-			for _, cid := range cids {
-				cl := c.Clients[cid]
-				cl.AutoReserve = true
-				c.Clients[cid] = cl
-			}
-			warnings = append(
-				warnings,
-				fmt.Sprintf(
-					"users.%s.auto_reserve is deprecated. All clients of %s (%s) now trigger Auto-Reserve. Set auto_reserve: true only on the clients that should, and remove users.%s.auto_reserve",
-					uid,
-					uid,
-					strings.Join(cids, ", "),
-					uid,
-				),
-			)
-		}
-
-		u.AutoReserve = nil
-		c.Users[uid] = u
-	}
-
-	return warnings
 }
 
 func commaStringToSliceHook() mapstructure.DecodeHookFuncType {

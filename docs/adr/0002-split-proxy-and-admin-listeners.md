@@ -9,7 +9,7 @@
 
 ## Addendum (Member self-service portal)
 
-The member self-service portal and its API (`api/portal/openapi.yaml`, mounted under `/api/v1/me/*` and `/api/v1/shared/usage`) are served exclusively on `--trusted-proxy-listen`. Admin endpoints, `/metrics`, and admin SPA routes remain strictly unreachable from proxy listeners, even when the authenticated caller has role `admin`, and `/api/v1/me/*` routes are never mounted on `--admin-listen` or `--proxy-listen`. The admin UI's read-only "View as user" portal preview renders from existing admin endpoints on `--admin-listen` without mounting `/api/v1/me/*`.
+The member self-service portal and its API (`api/portal/openapi.yaml`, mounted under `/api/v1/me/*` and `/api/v1/shared/usage`) are served exclusively on `--trusted-proxy-listen`. Admin endpoints, `/metrics`, and admin SPA routes remain strictly unreachable from proxy listeners, even when the authenticated caller has role `admin`, and `/api/v1/me/*` routes are never mounted on `--admin-listen` or `--proxy-listen`. The admin UI's read-only "View as user" portal preview calls `GET /api/v1/users/{user}/portal-preview` on `--admin-listen`, which invokes the same server-side `buildMemberStatus` evaluator without mounting `/api/v1/me/*`.
 
 ## Addendum (Optional MCP endpoint)
 

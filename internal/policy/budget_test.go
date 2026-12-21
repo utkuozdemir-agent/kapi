@@ -351,3 +351,51 @@ func TestBuildBudgetReleases(t *testing.T) {
 	require.False(t, dec.Allowed)
 	require.Equal(t, "budget_exceeded", dec.Reason)
 }
+
+func TestBudgetReleasesIdleSelfReservationOnly(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cfg := budgetTestConfig()
+	cfg.Policy.MemberReservationMaxDuration = time.Hour
+	cfg.Users["bob"] = config.UserConfig{Name: "Bob", Role: config.RoleMember, SelfReserve: true}
+
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	// Self-reservation releases when holder exhausts budget on final request release.
+	require.NoError(t, eng.SetSelfReservation("bob", 30*time.Minute, "coding"))
+	dec, lease := eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	now = now.Add(35 * time.Second)
+	lease.Release()
+	require.Equal(t, policy.ReservationOpen, eng.Snapshot().ReservationState)
+
+	// Admin-placed reservation survives holder budget exhaustion.
+	require.NoError(t, eng.ResetUserBudgets("bob"))
+	require.NoError(t, eng.SetReservation("bob", 30*time.Minute))
+	dec, lease = eng.Admit("bob", "bob_cli", "m1", nil)
+	require.True(t, dec.Allowed)
+	now = now.Add(35 * time.Second)
+	lease.Release()
+	require.Equal(t, policy.ReservationManual, eng.Snapshot().ReservationState)
+}
+
+func TestSeedBudgetUsagePreservesPostResetMinuteWhenFiltered(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 30, 0, time.UTC)
+	cfg := budgetTestConfig()
+	eng, err := policy.New(cfg, "", func() time.Time { return now })
+	require.NoError(t, err)
+
+	require.NoError(t, eng.ResetUserBudgets("bob"))
+	eng.SeedBudgetUsage([]policy.ActiveTimeBucket{
+		{
+			UserID:        "bob",
+			Minute:        now.UnixNano() / int64(time.Minute),
+			DurationNs:    int64(12 * time.Second),
+			ResetFiltered: true,
+		},
+	})
+	st := eng.StatusForUser("bob", "bob_cli")
+	require.InDelta(t, 12.0, st.Budgets[0].UsedSeconds, 0.1)
+}

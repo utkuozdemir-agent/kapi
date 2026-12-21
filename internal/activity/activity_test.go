@@ -210,7 +210,7 @@ func TestStoreDiskPersistenceWALAndSchemaVersion(t *testing.T) {
 
 	var version int
 	require.NoError(t, rawDB.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&version))
-	require.Equal(t, 3, version)
+	require.Equal(t, 4, version)
 }
 
 func TestStoreRetentionPruning(t *testing.T) {
@@ -543,4 +543,50 @@ func TestStoreRichUsage(t *testing.T) {
 	s.Flush()
 	filtered := s.Query(activity.Query{Reason: "upstream_error"})
 	require.Equal(t, 2, filtered.Matched)
+}
+
+func TestLoadActiveTimeBucketsUsesLeaseDurationAndExactReset(t *testing.T) {
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s, err := activity.Open(activity.Options{
+		Path:     ":memory:",
+		Capacity: 100,
+		Now:      func() time.Time { return base },
+	})
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+	require.False(t, s.IsDisk())
+
+	// Pre-reset event in the same minute should be filtered out.
+	s.Record(activity.Record{
+		At:            base.Add(10 * time.Second),
+		UserID:        "bob",
+		ClientID:      "bob_cli",
+		Model:         "m1",
+		Endpoint:      "/v1/chat/completions",
+		Kind:          activity.KindChat,
+		Status:        200,
+		Duration:      30 * time.Second,
+		LeaseDuration: 5 * time.Second,
+	})
+	// Post-reset event in the same minute should be kept with LeaseDuration (not end-to-end Duration).
+	s.Record(activity.Record{
+		At:            base.Add(40 * time.Second),
+		UserID:        "bob",
+		ClientID:      "bob_cli",
+		Model:         "m1",
+		Endpoint:      "/v1/chat/completions",
+		Kind:          activity.KindChat,
+		Status:        200,
+		Duration:      25 * time.Second,
+		LeaseDuration: 7 * time.Second,
+	})
+	s.Flush()
+
+	buckets, err := s.LoadActiveTimeBuckets(t.Context(), base, map[string]time.Time{
+		"bob": base.Add(20 * time.Second),
+	})
+	require.NoError(t, err)
+	require.Len(t, buckets, 1)
+	require.True(t, buckets[0].ResetFiltered)
+	require.Equal(t, int64(7*time.Second), buckets[0].DurationNs)
 }

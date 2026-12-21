@@ -1,4 +1,5 @@
 import type { components } from './api.gen'
+import type { MemberStatus } from './portalApi'
 
 export type Status = components['schemas']['Status']
 export type GroupStatus = components['schemas']['GroupStatus']
@@ -171,4 +172,13 @@ export function getSharedUsage(
     params.set('tz_offset_minutes', String(tzOffsetMinutes))
   }
   return apiRequest<SharedUsageReport>('GET', `/shared/usage?${params.toString()}`, undefined, signal)
+}
+
+export function getUserPortalPreview(userId: string, signal?: AbortSignal): Promise<MemberStatus> {
+  return apiRequest<MemberStatus>(
+    'GET',
+    `/users/${encodeURIComponent(userId)}/portal-preview`,
+    undefined,
+    signal,
+  )
 }

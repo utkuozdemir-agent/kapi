@@ -12,9 +12,10 @@ import (
 
 // ActiveTimeBucket holds summed active request duration for one user and UTC minute.
 type ActiveTimeBucket struct {
-	UserID     string
-	Minute     int64
-	DurationNs int64
+	UserID        string
+	Minute        int64
+	DurationNs    int64
+	ResetFiltered bool
 }
 
 // BudgetRelease reports a scheduled active-time recovery step as old buckets age out.
@@ -121,6 +122,21 @@ func (e *Engine) maxBudgetWindowLocked() time.Duration {
 	return maxW
 }
 
+// BudgetResets returns a copy of persisted per-user budget reset timestamps.
+func (e *Engine) BudgetResets() map[string]time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.state.BudgetResetAt) == 0 {
+		return nil
+	}
+
+	out := make(map[string]time.Time, len(e.state.BudgetResetAt))
+	maps.Copy(out, e.state.BudgetResetAt)
+
+	return out
+}
+
 // SeedBudgetUsage populates the in-memory rolling active-time ledger from retained history.
 // Call once after New (and after demo.Seed in demo mode) before serving requests.
 func (e *Engine) SeedBudgetUsage(buckets []ActiveTimeBucket) {
@@ -144,7 +160,12 @@ func (e *Engine) SeedBudgetUsage(buckets []ActiveTimeBucket) {
 			continue
 		}
 		if resetAt, ok := e.state.BudgetResetAt[b.UserID]; ok {
-			if b.Minute <= minuteOf(resetAt) {
+			resetMin := minuteOf(resetAt)
+			if b.ResetFiltered {
+				if b.Minute < resetMin {
+					continue
+				}
+			} else if b.Minute <= resetMin {
 				continue
 			}
 		}

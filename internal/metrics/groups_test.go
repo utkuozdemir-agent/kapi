@@ -11,7 +11,7 @@ import (
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
-func TestMetricsSingleGroupOmitsGroupGauges(t *testing.T) {
+func TestMetricsSingleGroupEmitsGroupGauges(t *testing.T) {
 	cfg := config.Config{
 		Upstream: config.UpstreamConfig{URL: "http://127.0.0.1:8000", MaxConcurrentRequests: 2},
 		Users:    map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}},
@@ -28,12 +28,19 @@ func TestMetricsSingleGroupOmitsGroupGauges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gather: %v", err)
 	}
+	found := make(map[string]bool)
 	for _, mf := range mfs {
-		if mf.GetName() == "kapi_group_reservation_state" ||
-			mf.GetName() == "kapi_group_max_concurrent_requests" ||
-			mf.GetName() == "kapi_group_active_requests" ||
-			mf.GetName() == "kapi_group_user_access_state" {
-			t.Fatalf("unexpected group metric %s in single-group mode", mf.GetName())
+		found[mf.GetName()] = true
+	}
+	for _, want := range []string{
+		"kapi_group_reservation_state",
+		"kapi_group_reservation_until_timestamp_seconds",
+		"kapi_group_max_concurrent_requests",
+		"kapi_group_active_requests",
+		"kapi_group_user_access_state",
+	} {
+		if !found[want] {
+			t.Fatalf("expected group metric %s in single-group mode", want)
 		}
 	}
 }

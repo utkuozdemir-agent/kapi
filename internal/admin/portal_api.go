@@ -430,7 +430,6 @@ func portalMemberReservation(snap policy.Snapshot, callerID string) *portalapi.M
 	}, callerID)
 }
 
-// Keep in sync with web/src/portalPreview.ts (admin read-only "View as user" preview).
 func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 	snap := s.engine.Snapshot()
 	allowedModels := s.engine.AllowedModelsForUser(caller.UserID)
@@ -676,9 +675,11 @@ func (s *Server) buildMemberGroups(
 
 	var exhaustedBudget *policy.BudgetStatus
 	for i := range budgets {
-		if budgets[i].Exhausted {
+		if !budgets[i].Exhausted {
+			continue
+		}
+		if exhaustedBudget == nil || budgets[i].AvailableAt > exhaustedBudget.AvailableAt {
 			exhaustedBudget = &budgets[i]
-			break
 		}
 	}
 

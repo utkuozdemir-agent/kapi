@@ -158,9 +158,19 @@ type Lease struct {
 	engine       *Engine
 	id           uint64
 	req          *activeReq
+	startedAt    time.Time
 	autoReserved bool
 	released     bool
 	mu           sync.Mutex
+}
+
+// StartedAt returns when the request was admitted under the policy lock.
+func (l *Lease) StartedAt() time.Time {
+	if l == nil {
+		return time.Time{}
+	}
+
+	return l.startedAt
 }
 
 // UpdateStreamProgress records lock-free streaming progress for live UI indicators.
@@ -812,12 +822,7 @@ func (e *Engine) saveStateLocked() error {
 	}
 
 	out := e.state
-	if !e.isMultiGroup() {
-		out.Reservation = e.state.Reservations[e.soleGroupID()]
-		out.Reservations = nil
-	} else {
-		out.Reservation = nil
-	}
+	out.Reservation = nil
 
 	data, err := yaml.Marshal(&out)
 	if err != nil {
@@ -1270,6 +1275,7 @@ func (e *Engine) AdmitWithOptions(
 		engine:       e,
 		id:           reqID,
 		req:          req,
+		startedAt:    req.startedAt,
 		autoReserved: acquiredAuto != nil,
 	}
 }
@@ -1355,9 +1361,18 @@ func (e *Engine) release(reqID uint64) {
 	}
 
 	e.releaseAutoReserveLocked(req, now)
-	if req.autoReserve != nil {
-		if blocked, _, _ := e.checkBudgetsLocked(req.userID, now); blocked {
+	if blocked, _, _ := e.checkBudgetsLocked(req.userID, now); blocked {
+		if req.autoReserve != nil {
 			e.releaseIdleAutoReservesForUserLocked(req.userID, "")
+		}
+		if r := e.state.Reservations[req.groupID]; r != nil &&
+			r.SelfReserved &&
+			r.UserID == req.userID &&
+			!e.userHasActiveRequestsInGroupLocked(req.userID, req.groupID) {
+			delete(e.state.Reservations, req.groupID)
+			if err := e.saveStateLocked(); err != nil {
+				e.state.Reservations[req.groupID] = r
+			}
 		}
 	}
 
@@ -1835,15 +1850,31 @@ func (e *Engine) userHasEnabledModelInGroupLocked(userID, groupID string) bool {
 	return false
 }
 
+func (e *Engine) userHasActiveRequestsInGroupLocked(userID, groupID string) bool {
+	for _, r := range e.active {
+		if r.userID == userID && r.groupID == groupID {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (e *Engine) modelInGroupLocked(model, groupID string) bool {
 	if groupID == "" {
 		return true
 	}
+	if candidates := e.modelUpstreamLists[model]; len(candidates) > 0 {
+		for _, uid := range candidates {
+			if e.upstreamGroups[uid] == groupID {
+				return true
+			}
+		}
+
+		return false
+	}
 	if uid := e.modelUpstreams[model]; uid != "" {
 		return e.upstreamGroups[uid] == groupID
-	}
-	if candidates := e.modelUpstreamLists[model]; len(candidates) > 0 {
-		return e.upstreamGroups[candidates[0]] == groupID
 	}
 
 	return !e.isMultiGroup() || groupID == e.soleGroupID()
@@ -2460,6 +2491,52 @@ func (e *Engine) SetMemberReservationMaxDuration(d time.Duration) error {
 
 	if err := e.saveStateLocked(); err != nil {
 		e.state.MemberReservationMaxDuration = prev
+
+		return err
+	}
+
+	return nil
+}
+
+// ResetMemberReservationMaxDuration clears the runtime override so policy.member_reservation_max_duration applies.
+func (e *Engine) ResetMemberReservationMaxDuration() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.state.MemberReservationMaxDuration == "" {
+		return nil
+	}
+
+	prev := e.state.MemberReservationMaxDuration
+	e.state.MemberReservationMaxDuration = ""
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.MemberReservationMaxDuration = prev
+
+		return err
+	}
+
+	return nil
+}
+
+// ResetUserSelfReserve clears the runtime self-reserve override for userID so users.<id>.self_reserve applies.
+func (e *Engine) ResetUserSelfReserve(userID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if _, ok := e.cfg.Users[userID]; !ok {
+		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
+	}
+
+	prev, existed := e.state.UserSelfReserveEnabled[userID]
+	if !existed {
+		return nil
+	}
+
+	delete(e.state.UserSelfReserveEnabled, userID)
+
+	if err := e.saveStateLocked(); err != nil {
+		e.state.UserSelfReserveEnabled[userID] = prev
 
 		return err
 	}
@@ -3143,15 +3220,13 @@ func (e *Engine) populateUsersLocked(
 		})
 	}
 
-	if e.isMultiGroup() {
-		snap.GroupUserAccess = make(map[string]map[string]AccessState, len(e.groups))
-		for _, g := range e.groups {
-			m := make(map[string]AccessState, len(e.cfg.Users))
-			for _, uid := range e.cfg.SortedUserIDs() {
-				m[uid] = e.userAccessStateInGroupLocked(g.ID, uid, now)
-			}
-			snap.GroupUserAccess[g.ID] = m
+	snap.GroupUserAccess = make(map[string]map[string]AccessState, len(e.groups))
+	for _, g := range e.groups {
+		m := make(map[string]AccessState, len(e.cfg.Users))
+		for _, uid := range e.cfg.SortedUserIDs() {
+			m[uid] = e.userAccessStateInGroupLocked(g.ID, uid, now)
 		}
+		snap.GroupUserAccess[g.ID] = m
 	}
 
 	for _, uid := range e.cfg.SortedUserIDs() {

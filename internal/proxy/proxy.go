@@ -1468,10 +1468,24 @@ func (s *Server) runInferenceAttempt(
 	}
 	defer lease.Release()
 	runtimeState := string(s.engine.ModelRuntimeStateForUpstream(target.id, model))
+	admittedAt := lease.StartedAt()
 
 	resp, upErr := s.doUpstream(reqCtx, r, target, endpoint, forwardBody, forwardContentType)
 	if upErr != nil {
-		s.handleUpstreamError(w, r, target, cl, listener, spec, model, stream, runtimeState, startedAt, upErr)
+		s.handleUpstreamError(
+			w,
+			r,
+			target,
+			cl,
+			listener,
+			spec,
+			model,
+			stream,
+			runtimeState,
+			startedAt,
+			admittedAt,
+			upErr,
+		)
 
 		return false
 	}
@@ -1518,6 +1532,7 @@ func (s *Server) handleUpstreamError(
 	stream bool,
 	runtimeState string,
 	startedAt time.Time,
+	admittedAt time.Time,
 	upErr error,
 ) {
 	endpoint := spec.Endpoint
@@ -1535,21 +1550,27 @@ func (s *Server) handleUpstreamError(
 		msg = "request aborted"
 	}
 
-	dur := time.Since(startedAt)
+	now := time.Now()
+	dur := now.Sub(startedAt)
+	var leaseDur time.Duration
+	if !admittedAt.IsZero() && now.After(admittedAt) {
+		leaseDur = now.Sub(admittedAt)
+	}
 	s.recordRequest(cl, activity.Record{
-		Upstream:     target.id,
-		Listener:     listener,
-		UserID:       cl.userID,
-		UserName:     cl.userName,
-		ClientID:     cl.id,
-		Model:        model,
-		Endpoint:     string(endpoint),
-		Kind:         spec.Kind,
-		Stream:       stream,
-		Status:       status,
-		Reason:       code,
-		RuntimeState: runtimeState,
-		Duration:     dur,
+		Upstream:      target.id,
+		Listener:      listener,
+		UserID:        cl.userID,
+		UserName:      cl.userName,
+		ClientID:      cl.id,
+		Model:         model,
+		Endpoint:      string(endpoint),
+		Kind:          spec.Kind,
+		Stream:        stream,
+		Status:        status,
+		Reason:        code,
+		RuntimeState:  runtimeState,
+		Duration:      dur,
+		LeaseDuration: leaseDur,
 	})
 	if writeResp {
 		writeOpenAIError(w, status, code, msg, code == "request_aborted")
@@ -1705,14 +1726,16 @@ func (s *Server) relayResponse(
 		copyHeaders(w.Header(), resp.Header)
 		writeRateLimitHeaders(w, concLimit, concAvail)
 		w.WriteHeader(resp.StatusCode)
-		s.relayPassthrough(w, r, resp, target, cl, listener, spec, model, runtimeState, startedAt)
+		s.relayPassthrough(w, r, resp, target, cl, listener, spec, model, runtimeState, lease, startedAt)
 
 		return
 	}
 
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, s.cfg.Upstream.MaxBodyBytes+1))
 	if readErr != nil {
-		dur := time.Since(startedAt)
+		now := time.Now()
+		dur := now.Sub(startedAt)
+		leaseDur := leaseDurationSince(lease, now)
 		status := http.StatusBadGateway
 		reason := "upstream_error"
 		msg := "failed reading upstream response"
@@ -1736,18 +1759,19 @@ func (s *Server) relayResponse(
 			)
 		}
 		s.recordRequest(cl, activity.Record{
-			Upstream:     target.id,
-			Listener:     listener,
-			UserID:       cl.userID,
-			UserName:     cl.userName,
-			ClientID:     cl.id,
-			Model:        model,
-			Endpoint:     string(endpoint),
-			Kind:         spec.Kind,
-			Status:       status,
-			Reason:       reason,
-			RuntimeState: runtimeState,
-			Duration:     dur,
+			Upstream:      target.id,
+			Listener:      listener,
+			UserID:        cl.userID,
+			UserName:      cl.userName,
+			ClientID:      cl.id,
+			Model:         model,
+			Endpoint:      string(endpoint),
+			Kind:          spec.Kind,
+			Status:        status,
+			Reason:        reason,
+			RuntimeState:  runtimeState,
+			Duration:      dur,
+			LeaseDuration: leaseDur,
 		})
 		if writeResp {
 			writeOpenAIError(w, status, reason, msg, reason == "request_aborted")
@@ -1764,20 +1788,23 @@ func (s *Server) relayResponse(
 			"endpoint", string(endpoint),
 			"limit", s.cfg.Upstream.MaxBodyBytes,
 		)
-		dur := time.Since(startedAt)
+		now := time.Now()
+		dur := now.Sub(startedAt)
+		leaseDur := leaseDurationSince(lease, now)
 		s.recordRequest(cl, activity.Record{
-			Upstream:     target.id,
-			Listener:     listener,
-			UserID:       cl.userID,
-			UserName:     cl.userName,
-			ClientID:     cl.id,
-			Model:        model,
-			Endpoint:     string(endpoint),
-			Kind:         spec.Kind,
-			Status:       http.StatusBadGateway,
-			Reason:       "upstream_response_too_large",
-			RuntimeState: runtimeState,
-			Duration:     dur,
+			Upstream:      target.id,
+			Listener:      listener,
+			UserID:        cl.userID,
+			UserName:      cl.userName,
+			ClientID:      cl.id,
+			Model:         model,
+			Endpoint:      string(endpoint),
+			Kind:          spec.Kind,
+			Status:        http.StatusBadGateway,
+			Reason:        "upstream_response_too_large",
+			RuntimeState:  runtimeState,
+			Duration:      dur,
+			LeaseDuration: leaseDur,
 		})
 		writeOpenAIError(w, http.StatusBadGateway, "upstream_response_too_large", "upstream response too large", false)
 
@@ -1791,8 +1818,10 @@ func (s *Server) relayResponse(
 	_, _ = w.Write(respBody)
 
 	sum := usage.ParseJSONUsage(endpoint, respBody)
-	dur := time.Since(startedAt)
+	now := time.Now()
+	dur := now.Sub(startedAt)
 	durSec := dur.Seconds()
+	leaseDur := leaseDurationSince(lease, now)
 	recReason := ""
 	if resp.StatusCode >= http.StatusBadRequest {
 		recReason = activity.ClassifyHTTPStatusReason(resp.StatusCode)
@@ -1810,24 +1839,19 @@ func (s *Server) relayResponse(
 		Reason:          recReason,
 		RuntimeState:    runtimeState,
 		Duration:        dur,
+		LeaseDuration:   leaseDur,
 		HasUsage:        sum.HasUsage,
 		InputTokens:     sum.InputTokens,
 		CacheReadTokens: sum.CacheReadTokens,
 		OutputTokens:    sum.OutputTokens,
 	})
 	if resp.StatusCode >= http.StatusInternalServerError {
-		snippet := string(respBody)
-		if len(snippet) > 256 {
-			snippet = snippet[:256]
-		}
-
 		s.logger.Error("upstream returned 5xx response",
 			"user", cl.userName,
 			"client", cl.id,
 			"model", model,
 			"endpoint", string(endpoint),
 			"status", resp.StatusCode,
-			"body_snippet", snippet,
 		)
 	} else if spec.ExpectsTokenUsage && resp.StatusCode == http.StatusOK && sum.InputTokens == 0 && sum.OutputTokens == 0 {
 		s.logger.Warn("completed inference response reported zero tokens",
@@ -1928,6 +1952,18 @@ func errorTypeForStatus(status int, code string) string {
 	}
 }
 
+func leaseDurationSince(lease *policy.Lease, now time.Time) time.Duration {
+	if lease == nil {
+		return 0
+	}
+	started := lease.StartedAt()
+	if started.IsZero() || !now.After(started) {
+		return 0
+	}
+
+	return now.Sub(started)
+}
+
 func (s *Server) relayPassthrough(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1938,6 +1974,7 @@ func (s *Server) relayPassthrough(
 	spec routeSpec,
 	model string,
 	runtimeState string,
+	lease *policy.Lease,
 	startedAt time.Time,
 ) {
 	rc := http.NewResponseController(w)
@@ -1973,19 +2010,21 @@ func (s *Server) relayPassthrough(
 	}
 
 	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, false)
+	now := time.Now()
 	s.recordRequest(cl, activity.Record{
-		Upstream:     target.id,
-		Listener:     listener,
-		UserID:       cl.userID,
-		UserName:     cl.userName,
-		ClientID:     cl.id,
-		Model:        model,
-		Endpoint:     string(spec.Endpoint),
-		Kind:         spec.Kind,
-		Status:       status,
-		Reason:       errReason,
-		RuntimeState: runtimeState,
-		Duration:     time.Since(startedAt),
+		Upstream:      target.id,
+		Listener:      listener,
+		UserID:        cl.userID,
+		UserName:      cl.userName,
+		ClientID:      cl.id,
+		Model:         model,
+		Endpoint:      string(spec.Endpoint),
+		Kind:          spec.Kind,
+		Status:        status,
+		Reason:        errReason,
+		RuntimeState:  runtimeState,
+		Duration:      now.Sub(startedAt),
+		LeaseDuration: leaseDurationSince(lease, now),
 	})
 	if upstreamErr != nil {
 		panic(http.ErrAbortHandler)
@@ -2052,7 +2091,8 @@ func (s *Server) relaySSE(
 	ttftSec := ttft.Seconds()
 
 	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, sum.StreamError)
-	dur := time.Since(startedAt)
+	now := time.Now()
+	dur := now.Sub(startedAt)
 	durSec := dur.Seconds()
 	s.recordRequest(cl, activity.Record{
 		Upstream:        target.id,
@@ -2068,6 +2108,7 @@ func (s *Server) relaySSE(
 		Reason:          errReason,
 		RuntimeState:    runtimeState,
 		Duration:        dur,
+		LeaseDuration:   leaseDurationSince(lease, now),
 		TTFT:            ttft,
 		DecodeSeconds:   sum.DecodeSeconds(),
 		HasUsage:        sum.HasUsage,

@@ -1451,3 +1451,46 @@ func TestProxyJSONErrorReasonAndCancelWhileReadingBody(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, recent[0].Status)
 	require.Equal(t, "request_aborted", recent[0].Reason)
 }
+
+func TestUpstream5xxDoesNotLogResponseBody(t *testing.T) {
+	const canary = "CANARY_SECRET_RESPONSE_BODY_991122"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"` + canary + `"}`))
+	}))
+	defer up.Close()
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"a": {User: "alice", Key: "sk-alice"}}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	eng.UpdateDiscoveredModels([]string{"m1"})
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	srv, err := proxy.New(cfg, eng, nil, nil, logger)
+	require.NoError(t, err)
+
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1","messages":[]}`),
+	)
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.NotContains(t, logBuf.String(), canary)
+	require.NotContains(t, logBuf.String(), "body_snippet")
+}

@@ -44,7 +44,7 @@ spec:
           {{- end }}
           ports:
             - name: proxy
-              containerPort: 8080
+              containerPort: {{ regexFind "[0-9]+$" .Values.config.proxy_listen | default "8080" | atoi }}
               protocol: TCP
             {{- if .Values.config.trusted_proxy_listen }}
             - name: trusted-proxy
@@ -52,7 +52,7 @@ spec:
               protocol: TCP
             {{- end }}
             - name: admin
-              containerPort: 9090
+              containerPort: {{ regexFind "[0-9]+$" .Values.config.admin_listen | default "9090" | atoi }}
               protocol: TCP
           livenessProbe:
             httpGet:

@@ -16,6 +16,9 @@ config:
   # trusted_header: "Tailscale-User-Login"
   admin_listen: ":9090"
   state_file: "/data/state.yaml"
+  storage:
+    path: "/data/events.db"
+    retention: 30d
   upstream:
     url: "http://localhost:8000"
   policy:

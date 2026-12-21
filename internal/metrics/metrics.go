@@ -327,10 +327,6 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 }
 
 func (c *Collector) collectGroups(ch chan<- prometheus.Metric, snap policy.Snapshot) {
-	if len(snap.Groups) <= 1 {
-		return
-	}
-
 	for _, g := range snap.Groups {
 		ch <- prometheus.MustNewConstMetric(
 			c.groupReservationStateDesc, prometheus.GaugeValue, float64(g.ReservationState), g.ID,

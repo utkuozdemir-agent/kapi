@@ -628,6 +628,16 @@ func (c controlAPI) SetSelfReservationPolicy(
 	return api.SetSelfReservationPolicy204Response{}, nil
 }
 
+func (c controlAPI) ResetSelfReservationPolicy(
+	_ context.Context, _ api.ResetSelfReservationPolicyRequestObject,
+) (api.ResetSelfReservationPolicyResponseObject, error) {
+	if err := c.s.engine.ResetMemberReservationMaxDuration(); err != nil {
+		return nil, err
+	}
+
+	return api.ResetSelfReservationPolicy204Response{}, nil
+}
+
 func (c controlAPI) ResetUserBudgets(
 	_ context.Context, req api.ResetUserBudgetsRequestObject,
 ) (api.ResetUserBudgetsResponseObject, error) {
@@ -670,6 +680,56 @@ func (c controlAPI) SetUserSelfReserve(
 	}
 
 	return api.SetUserSelfReserve204Response{}, nil
+}
+
+func (c controlAPI) ResetUserSelfReserve(
+	_ context.Context, req api.ResetUserSelfReserveRequestObject,
+) (api.ResetUserSelfReserveResponseObject, error) {
+	if err := c.s.engine.ResetUserSelfReserve(req.User); err != nil {
+		return nil, err
+	}
+
+	return api.ResetUserSelfReserve204Response{}, nil
+}
+
+func (c controlAPI) GetUserPortalPreview(
+	_ context.Context, req api.GetUserPortalPreviewRequestObject,
+) (api.GetUserPortalPreviewResponseObject, error) {
+	snap := c.s.engine.Snapshot()
+	var user *policy.UserSnapshot
+	for i := range snap.Users {
+		if snap.Users[i].ID == req.User {
+			user = &snap.Users[i]
+			break
+		}
+	}
+	if user == nil {
+		return nil, fmt.Errorf("%w %q", policy.ErrUnknownUser, req.User)
+	}
+
+	clientID := ""
+	for _, cl := range user.Clients {
+		if c.s.meta.Config != nil && c.s.meta.Config.Clients[cl.ID].Identity != "" {
+			clientID = cl.ID
+			break
+		}
+		if clientID == "" {
+			clientID = cl.ID
+		}
+	}
+
+	ms := c.s.buildMemberStatus(PortalCaller{
+		UserID:   user.ID,
+		UserName: user.Name,
+		ClientID: clientID,
+		Role:     user.Role,
+	})
+	var out api.GetUserPortalPreview200JSONResponse
+	if err := remarshal(ms, &out); err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 func (c controlAPI) SetModelAccess(

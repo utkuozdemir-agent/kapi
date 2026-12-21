@@ -547,39 +547,11 @@ func TestMaxConcurrentRequestsValidation(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestUserAutoReserveConfig(t *testing.T) {
-	t.Run("promotes true onto clients when none opted in", func(t *testing.T) {
-		raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: true\nclients:\n  c1:\n    user: a\n    key: k1\n  c2:\n    user: a\n    key: k2\n"
-		cfg, err := config.LoadBytes([]byte(raw))
-		require.NoError(t, err)
-		require.Nil(t, cfg.Users["a"].AutoReserve)
-		require.True(t, cfg.Clients["c1"].AutoReserve)
-		require.True(t, cfg.Clients["c2"].AutoReserve)
-		require.Len(t, cfg.DeprecationWarnings, 1)
-		require.Contains(t, cfg.DeprecationWarnings[0], "deprecated")
-		require.Contains(t, cfg.DeprecationWarnings[0], "only on the clients that should")
-	})
-
-	t.Run("ignores true when a client already opts in", func(t *testing.T) {
-		raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: true\nclients:\n  c1:\n    user: a\n    key: k1\n    auto_reserve: true\n  c2:\n    user: a\n    key: k2\n"
-		cfg, err := config.LoadBytes([]byte(raw))
-		require.NoError(t, err)
-		require.Nil(t, cfg.Users["a"].AutoReserve)
-		require.True(t, cfg.Clients["c1"].AutoReserve)
-		require.False(t, cfg.Clients["c2"].AutoReserve)
-		require.Len(t, cfg.DeprecationWarnings, 1)
-		require.Contains(t, cfg.DeprecationWarnings[0], "ignored")
-	})
-
-	t.Run("warns and ignores explicit false", func(t *testing.T) {
-		raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: false\nclients:\n  c1:\n    user: a\n    key: k1\n"
-		cfg, err := config.LoadBytes([]byte(raw))
-		require.NoError(t, err)
-		require.Nil(t, cfg.Users["a"].AutoReserve)
-		require.False(t, cfg.Clients["c1"].AutoReserve)
-		require.Len(t, cfg.DeprecationWarnings, 1)
-		require.Contains(t, cfg.DeprecationWarnings[0], "no effect")
-	})
+func TestUserAutoReserveConfigRejected(t *testing.T) {
+	raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: true\nclients:\n  c1:\n    user: a\n    key: k1\n"
+	_, err := config.LoadBytes([]byte(raw))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "auto_reserve")
 }
 
 func FuzzLoadBytes(f *testing.F) {
