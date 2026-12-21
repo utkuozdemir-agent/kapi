@@ -544,6 +544,10 @@ components:
         oldest_expires:
           type: string
           format: date-time
+        estimated_exhaustion_at:
+          type: string
+          format: date-time
+          description: Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
         releases:
           type: array
           items:

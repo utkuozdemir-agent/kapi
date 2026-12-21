@@ -189,7 +189,8 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
     badgeText = res.user_name ? `AUTO-RESERVED · ${res.user_name}` : 'AUTO-RESERVED'
     if (res.in_use) {
       const subject = res.user_name ? 'In use' : 'In use by another user'
-      detail = `${subject}, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.`
+      const cap = res.max_until ? ` Latest by ${formatClockWithRemaining(res.max_until, nowMs)}.` : ''
+      detail = `${subject}, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.${cap}`
     } else if (res.until) {
       detail = `Until ${formatClockWithRemaining(res.until, nowMs)}.`
     } else {
@@ -215,7 +216,8 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
     badgeTone = 'info'
     badgeText = 'AUTO-RESERVED · YOU'
     if (res.in_use) {
-      detail = `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.`
+      const cap = res.max_until ? ` Latest by ${formatClockWithRemaining(res.max_until, nowMs)}.` : ''
+      detail = `In use, releases ${res.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.${cap}`
     } else if (res.until) {
       detail = `Until ${formatClockWithRemaining(res.until, nowMs)}.`
     } else {
@@ -223,17 +225,19 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
     }
   }
 
-  const slotLabel =
+  const groups = status.groups ?? []
+  const totalQueued = groups.reduce((acc, g) => acc + (g.queued_requests ?? 0), 0)
+  const slotLabelBase =
     status.concurrency.max > 0
       ? `${status.concurrency.counted}/${status.concurrency.max} slots`
       : `${status.concurrency.in_flight} active`
+  const slotLabel = totalQueued > 0 ? `${slotLabelBase} · ${totalQueued} queued` : slotLabelBase
 
   const slotTip =
     status.concurrency.max > 0
       ? 'In-flight inference requests against the configured upstream concurrency cap. Embeddings requests are exempt.'
       : 'Total inference requests currently in flight against the upstream.'
 
-  const groups = status.groups ?? []
   const isMultiGroup = groups.length > 1
   const [targetGroup, setTargetGroup] = useState('')
 
@@ -307,10 +311,12 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onRefresh, 
               gTone = gRes.kind === 'manual' ? 'purple' : 'info'
               gBadge = gRes.kind === 'manual' ? 'RESERVED · YOU' : 'AUTO · YOU'
             }
-            const gSlots =
+            const gSlotsBase =
               g.concurrency.max > 0
                 ? `${g.concurrency.counted}/${g.concurrency.max} slots`
                 : `${g.concurrency.in_flight} active`
+            const gSlots =
+              (g.queued_requests ?? 0) > 0 ? `${gSlotsBase} · ${g.queued_requests} queued` : gSlotsBase
             return (
               <div
                 key={g.id}

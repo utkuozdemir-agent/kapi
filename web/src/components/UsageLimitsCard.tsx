@@ -112,6 +112,13 @@ function formatResetSub(b: PortalUserBudget, nowMs: number): string {
   if (b.used_seconds <= 0) {
     return 'Quota available'
   }
+  if (!b.exhausted && b.estimated_exhaustion_at) {
+    const targetMs = Date.parse(b.estimated_exhaustion_at)
+    const remainMs = targetMs - nowMs
+    if (remainMs > 0) {
+      return `At recent pace, hits limit in ~${formatBudgetDuration(remainMs)} (${formatBudgetClock(targetMs, nowMs)})`
+    }
+  }
   if (b.oldest_expires) {
     const targetMs = Date.parse(b.oldest_expires)
     const remainMs = Math.max(0, targetMs - nowMs)
@@ -178,7 +185,7 @@ export function UsageLimitsCard({ budgets, nowMs }: UsageLimitsCardProps) {
                     {releases.map((rel) => {
                       const hPct = Math.max(18, Math.round((rel.seconds / maxRelSec) * 100))
                       const clock = formatBudgetClock(Date.parse(rel.at), nowMs)
-                      const tip = `+${formatElapsedMs(rel.seconds * 1000)} frees at ${clock}`
+                      const tip = `+${formatElapsedMs(rel.seconds * 1000)} frees by ${clock}`
                       return (
                         <span
                           key={rel.at}

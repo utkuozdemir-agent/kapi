@@ -718,6 +718,11 @@ export interface components {
              * @description When the oldest active charge in this window expires.
              */
             oldest_expires?: string;
+            /**
+             * Format: date-time
+             * @description Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
+             */
+            estimated_exhaustion_at?: string;
             releases?: components["schemas"]["BudgetRelease"][];
         };
         BudgetRelease: {

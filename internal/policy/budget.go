@@ -26,16 +26,17 @@ type BudgetRelease struct {
 
 // BudgetStatus reports a user's live consumption against one rolling active-time budget.
 type BudgetStatus struct {
-	ID            string          `json:"id"`
-	Label         string          `json:"label"`
-	WindowSeconds int64           `json:"window_seconds"`
-	UsedSeconds   float64         `json:"used_seconds"`
-	LimitSeconds  float64         `json:"limit_seconds"`
-	Utilization   float64         `json:"utilization"`
-	Exhausted     bool            `json:"exhausted"`
-	AvailableAt   int64           `json:"available_at,omitempty"`
-	OldestExpires int64           `json:"oldest_expires,omitempty"`
-	Releases      []BudgetRelease `json:"releases,omitempty"`
+	ID                    string          `json:"id"`
+	Label                 string          `json:"label"`
+	WindowSeconds         int64           `json:"window_seconds"`
+	UsedSeconds           float64         `json:"used_seconds"`
+	LimitSeconds          float64         `json:"limit_seconds"`
+	Utilization           float64         `json:"utilization"`
+	Exhausted             bool            `json:"exhausted"`
+	AvailableAt           int64           `json:"available_at,omitempty"`
+	OldestExpires         int64           `json:"oldest_expires,omitempty"`
+	EstimatedExhaustionAt int64           `json:"estimated_exhaustion_at,omitempty"`
+	Releases              []BudgetRelease `json:"releases,omitempty"`
 }
 
 type budgetBucket struct {
@@ -429,6 +430,16 @@ func evalBudgetStatus(
 	if usedNs >= limitNs {
 		status.Exhausted = true
 		status.AvailableAt = budgetAvailableAt(buckets, cutoffMin, windowMin, usedNs, limitNs, now)
+	} else if usedNs > 0 {
+		status.EstimatedExhaustionAt = estimateBudgetExhaustionAt(
+			d,
+			buckets,
+			cutoffMin,
+			windowMin,
+			usedNs,
+			limitNs,
+			now,
+		)
 	}
 
 	return status
@@ -442,24 +453,117 @@ func buildBudgetReleases(
 	now time.Time,
 ) []BudgetRelease {
 	nowUnix := now.UTC().Unix()
-	var raw []BudgetRelease
+	slotMin := max(int64(1), (windowMin+maxBudgetReleaseSteps-1)/maxBudgetReleaseSteps)
+
+	var out []BudgetRelease
+	var lastSlot int64 = -1
 	for _, b := range buckets {
 		if b.minute < cutoffMin || b.durationNs <= 0 {
 			continue
 		}
-		expAt := max((b.minute+windowMin+1)*60, nowUnix+1)
+		expMin := b.minute + windowMin + 1
+		slotKey := expMin / slotMin
+		expAt := max(expMin*60, nowUnix+1)
 		secs := float64(b.durationNs) / float64(time.Second)
-		if n := len(raw); n > 0 && raw[n-1].At == expAt {
-			raw[n-1].Seconds += secs
-		} else {
-			raw = append(raw, BudgetRelease{At: expAt, Seconds: secs})
+
+		if len(out) > 0 && slotKey == lastSlot {
+			out[len(out)-1].Seconds += secs
+			if expAt > out[len(out)-1].At {
+				out[len(out)-1].At = expAt
+			}
+			continue
 		}
-	}
-	if len(raw) <= maxBudgetReleaseSteps {
-		return raw
+
+		out = append(out, BudgetRelease{At: expAt, Seconds: secs})
+		lastSlot = slotKey
 	}
 
-	return raw[:maxBudgetReleaseSteps]
+	// Merge the trailing slot if spanning a slot boundary produced 25 buckets.
+	for len(out) > maxBudgetReleaseSteps {
+		n := len(out)
+		out[n-2].Seconds += out[n-1].Seconds
+		if out[n-1].At > out[n-2].At {
+			out[n-2].At = out[n-1].At
+		}
+		out = out[:n-1]
+	}
+
+	return out
+}
+
+func estimateBudgetExhaustionAt(
+	d budgetDef,
+	buckets []budgetBucket,
+	cutoffMin, windowMin, usedNs, limitNs int64,
+	now time.Time,
+) int64 {
+	nowMin := minuteOf(now)
+	obsMin := min(windowMin, int64(30))
+	obsCutoff := nowMin - obsMin + 1
+
+	var obsUsedNs int64
+	var obsActiveMins int
+	var latestMin int64
+	for _, b := range slices.Backward(buckets) {
+		if b.minute < obsCutoff {
+			break
+		}
+		if b.durationNs <= 0 {
+			continue
+		}
+		obsUsedNs += b.durationNs
+		obsActiveMins++
+		if latestMin == 0 {
+			latestMin = b.minute
+		}
+	}
+
+	if obsActiveMins < 3 || obsUsedNs < int64(120*time.Second) || nowMin-latestMin > 5 {
+		return 0
+	}
+
+	rate := float64(obsUsedNs) / (float64(obsMin) * 60.0 * float64(time.Second))
+	if rate <= 0 {
+		return 0
+	}
+
+	nowUnix := now.UTC().Unix()
+	curT := float64(nowUnix)
+	curUsed := float64(usedNs) / float64(time.Second)
+	limitSec := float64(limitNs) / float64(time.Second)
+
+	var crossAt int64
+	for _, b := range buckets {
+		if b.minute < cutoffMin || b.durationNs <= 0 {
+			continue
+		}
+		expAt := float64(max((b.minute+windowMin+1)*60, nowUnix+1))
+		dtToLimit := (limitSec - curUsed) / rate
+		if curT+dtToLimit <= expAt {
+			crossAt = int64(math.Ceil(curT + dtToLimit))
+			break
+		}
+		curUsed += rate*(expAt-curT) - float64(b.durationNs)/float64(time.Second)
+		if curUsed < 0 {
+			curUsed = 0
+		}
+		curT = expAt
+	}
+	if crossAt == 0 && curUsed < limitSec {
+		crossAt = int64(math.Ceil(curT + (limitSec-curUsed)/rate))
+	}
+
+	maxHorizon := min(int64(2*time.Hour/time.Second), int64(d.window/time.Second))
+	if crossAt <= nowUnix || crossAt-nowUnix > maxHorizon {
+		return 0
+	}
+
+	// Round up for display stability: 5-minute steps at >=10m, 1-minute steps below.
+	if crossAt-nowUnix >= 600 {
+		return ((crossAt + 299) / 300) * 300
+	}
+
+	return ((crossAt + 59) / 60) * 60
 }
 
 func budgetAvailableAt(

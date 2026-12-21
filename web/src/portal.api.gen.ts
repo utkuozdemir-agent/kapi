@@ -243,6 +243,11 @@ export interface components {
             available_at?: string;
             /** Format: date-time */
             oldest_expires?: string;
+            /**
+             * Format: date-time
+             * @description Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
+             */
+            estimated_exhaustion_at?: string;
             releases?: components["schemas"]["BudgetRelease"][];
         };
         BudgetRelease: {

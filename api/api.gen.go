@@ -1163,11 +1163,14 @@ type UserAutoReserve struct {
 // UserBudget defines model for UserBudget.
 type UserBudget struct {
 	// AvailableAt When an exhausted rolling budget drops below its limit.
-	AvailableAt  *time.Time `json:"available_at,omitempty"`
-	Exhausted    bool       `json:"exhausted"`
-	Id           ID         `json:"id"`
-	Label        string     `json:"label"`
-	LimitSeconds float64    `json:"limit_seconds"`
+	AvailableAt *time.Time `json:"available_at,omitempty"`
+
+	// EstimatedExhaustionAt Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
+	EstimatedExhaustionAt *time.Time `json:"estimated_exhaustion_at,omitempty"`
+	Exhausted             bool       `json:"exhausted"`
+	Id                    ID         `json:"id"`
+	Label                 string     `json:"label"`
+	LimitSeconds          float64    `json:"limit_seconds"`
 
 	// OldestExpires When the oldest active charge in this window expires.
 	OldestExpires *time.Time       `json:"oldest_expires,omitempty"`

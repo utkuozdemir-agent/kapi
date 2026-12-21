@@ -1272,35 +1272,39 @@ func apiUser(u policy.UserSnapshot) api.User {
 		out.Clients = append(out.Clients, entry)
 	}
 
-	out.Budgets = mapUserBudgets(u.Budgets, func(bs policy.BudgetStatus, availAt, oldestExp *time.Time) api.UserBudget {
-		b := api.UserBudget{
-			Id:            bs.ID,
-			Label:         bs.Label,
-			WindowSeconds: bs.WindowSeconds,
-			UsedSeconds:   bs.UsedSeconds,
-			LimitSeconds:  bs.LimitSeconds,
-			Utilization:   bs.Utilization,
-			Exhausted:     bs.Exhausted,
-			AvailableAt:   availAt,
-			OldestExpires: oldestExp,
-		}
-		if len(bs.Releases) > 0 {
-			rels := make([]api.BudgetRelease, 0, len(bs.Releases))
-			for _, r := range bs.Releases {
-				rels = append(rels, api.BudgetRelease{At: time.Unix(r.At, 0).UTC(), Seconds: r.Seconds})
+	out.Budgets = mapUserBudgets(
+		u.Budgets,
+		func(bs policy.BudgetStatus, availAt, oldestExp, estExhaust *time.Time) api.UserBudget {
+			b := api.UserBudget{
+				Id:                    bs.ID,
+				Label:                 bs.Label,
+				WindowSeconds:         bs.WindowSeconds,
+				UsedSeconds:           bs.UsedSeconds,
+				LimitSeconds:          bs.LimitSeconds,
+				Utilization:           bs.Utilization,
+				Exhausted:             bs.Exhausted,
+				AvailableAt:           availAt,
+				OldestExpires:         oldestExp,
+				EstimatedExhaustionAt: estExhaust,
 			}
-			b.Releases = &rels
-		}
+			if len(bs.Releases) > 0 {
+				rels := make([]api.BudgetRelease, 0, len(bs.Releases))
+				for _, r := range bs.Releases {
+					rels = append(rels, api.BudgetRelease{At: time.Unix(r.At, 0).UTC(), Seconds: r.Seconds})
+				}
+				b.Releases = &rels
+			}
 
-		return b
-	})
+			return b
+		},
+	)
 
 	return out
 }
 
 func mapUserBudgets[T any](
 	in []policy.BudgetStatus,
-	build func(bs policy.BudgetStatus, availAt, oldestExp *time.Time) T,
+	build func(bs policy.BudgetStatus, availAt, oldestExp, estExhaust *time.Time) T,
 ) *[]T {
 	if len(in) == 0 {
 		return nil
@@ -1308,7 +1312,7 @@ func mapUserBudgets[T any](
 
 	out := make([]T, 0, len(in))
 	for _, bs := range in {
-		var availAt, oldestExp *time.Time
+		var availAt, oldestExp, estExhaust *time.Time
 		if bs.AvailableAt > 0 {
 			t := time.Unix(bs.AvailableAt, 0).UTC()
 			availAt = &t
@@ -1317,7 +1321,11 @@ func mapUserBudgets[T any](
 			t := time.Unix(bs.OldestExpires, 0).UTC()
 			oldestExp = &t
 		}
-		out = append(out, build(bs, availAt, oldestExp))
+		if bs.EstimatedExhaustionAt > 0 {
+			t := time.Unix(bs.EstimatedExhaustionAt, 0).UTC()
+			estExhaust = &t
+		}
+		out = append(out, build(bs, availAt, oldestExp, estExhaust))
 	}
 
 	return &out

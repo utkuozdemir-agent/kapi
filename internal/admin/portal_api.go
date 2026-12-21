@@ -852,17 +852,18 @@ func buildMemberCaller(
 
 	me.Budgets = mapUserBudgets(
 		meSnap.Budgets,
-		func(bs policy.BudgetStatus, availAt, oldestExp *time.Time) portalapi.UserBudget {
+		func(bs policy.BudgetStatus, availAt, oldestExp, estExhaust *time.Time) portalapi.UserBudget {
 			b := portalapi.UserBudget{
-				Id:            bs.ID,
-				Label:         bs.Label,
-				WindowSeconds: bs.WindowSeconds,
-				UsedSeconds:   bs.UsedSeconds,
-				LimitSeconds:  bs.LimitSeconds,
-				Utilization:   bs.Utilization,
-				Exhausted:     bs.Exhausted,
-				AvailableAt:   availAt,
-				OldestExpires: oldestExp,
+				Id:                    bs.ID,
+				Label:                 bs.Label,
+				WindowSeconds:         bs.WindowSeconds,
+				UsedSeconds:           bs.UsedSeconds,
+				LimitSeconds:          bs.LimitSeconds,
+				Utilization:           bs.Utilization,
+				Exhausted:             bs.Exhausted,
+				AvailableAt:           availAt,
+				OldestExpires:         oldestExp,
+				EstimatedExhaustionAt: estExhaust,
 			}
 			if len(bs.Releases) > 0 {
 				rels := make([]portalapi.BudgetRelease, 0, len(bs.Releases))
