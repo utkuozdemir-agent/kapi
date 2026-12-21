@@ -4,6 +4,7 @@ import { apiRequest, type Status } from '../api'
 import { formatClockWithRemaining, formatTokens } from '../format'
 import { CapacityPopover } from './CapacityPopover'
 import { InfoTip } from './InfoTip'
+import { LiveHoverCard } from './LiveHoverCard'
 import { Popover } from './Popover'
 
 interface StatusStripProps {
@@ -11,6 +12,7 @@ interface StatusStripProps {
   nowMs: number
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
+  onNavigate?: (to: string) => void
 }
 
 const DURATION_OPTIONS = [
@@ -22,7 +24,7 @@ const DURATION_OPTIONS = [
   { value: '', label: 'Indefinite' },
 ]
 
-export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripProps) {
+export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: StatusStripProps) {
   const [reserveOpen, setReserveOpen] = useState(false)
   const [noteOpen, setNoteOpen] = useState(false)
   const [targetGroup, setTargetGroup] = useState('')
@@ -34,10 +36,13 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
 
   const groups = status.groups ?? []
   const queue = status.queue ?? []
-  const totalQueued = queue.length || groups.reduce((acc, g) => acc + (g.queued_requests ?? 0), 0)
+  const totalQueued = queue.length
   const isMultiGroup = groups.length > 1
   const res = status.reservation
   const maint = status.maintenance
+  const streamingReqs = status.requests.filter(
+    (r) => Boolean(r.first_token_at) || (r.streamed_tokens ?? 0) > 0,
+  )
 
   let stateClass = 'state-open'
   let badgeTone = 'ok'
@@ -345,15 +350,51 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify }: StatusStripP
 
       <div class="status-right">
         {(status.concurrency.streaming ?? 0) > 0 && (
-          <span
-            class="live-flow-pill num"
-            title="SSE output chunks streamed across active requests (roughly 1 to 4 tokens per chunk). Exact token counts are reported when each stream finishes."
-          >
-            <span class="live-pulse-dot streaming" aria-hidden="true" />
-            {status.concurrency.streamed_tokens
-              ? `${formatTokens(status.concurrency.streamed_tokens)} chunks`
-              : `${status.concurrency.streaming} streaming`}
-          </span>
+          <LiveHoverCard
+            trigger={
+              onNavigate ? (
+                <button
+                  type="button"
+                  class="live-flow-pill interactive num"
+                  onClick={() => onNavigate('/#live-requests')}
+                >
+                  <span class="live-pulse-dot streaming" aria-hidden="true" />
+                  {status.concurrency.streamed_tokens
+                    ? `${formatTokens(status.concurrency.streamed_tokens)} chunks`
+                    : `${status.concurrency.streaming} streaming`}
+                </button>
+              ) : (
+                <span class="live-flow-pill num">
+                  <span class="live-pulse-dot streaming" aria-hidden="true" />
+                  {status.concurrency.streamed_tokens
+                    ? `${formatTokens(status.concurrency.streamed_tokens)} chunks`
+                    : `${status.concurrency.streaming} streaming`}
+                </span>
+              )
+            }
+            content={
+              <div class="live-hover-rows">
+                <div class="live-hover-title">
+                  {streamingReqs.length > 0
+                    ? `${streamingReqs.length} streaming now`
+                    : 'Streaming active'}
+                </div>
+                {streamingReqs.slice(0, 4).map((r) => (
+                  <div key={r.id} class="live-hover-row">
+                    <span class="cell-ellipsis">
+                      {r.user_name} · <span class="mono">{r.model.split('/').pop()}</span>
+                    </span>
+                    <span class="num muted">
+                      {r.streamed_tokens ? `${r.streamed_tokens.toLocaleString()} chunks` : 'active'}
+                    </span>
+                  </div>
+                ))}
+                <div class="live-hover-foot muted">
+                  1 chunk is roughly 1 to 4 tokens. Click to jump to Live Requests.
+                </div>
+              </div>
+            }
+          />
         )}
         {!isMultiGroup && groups[0] ? (
           <CapacityPopover

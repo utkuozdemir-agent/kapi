@@ -1,4 +1,5 @@
 import { formatGiB } from '../format'
+import { LiveHoverCard } from './LiveHoverCard'
 
 interface ModelRuntimeLike {
   state: 'loaded' | 'loading' | 'unloaded'
@@ -7,9 +8,10 @@ interface ModelRuntimeLike {
 
 interface ModelRuntimeBadgeProps {
   runtime?: ModelRuntimeLike
+  upstream?: string
 }
 
-export function ModelRuntimeBadge({ runtime }: ModelRuntimeBadgeProps) {
+export function ModelRuntimeBadge({ runtime, upstream }: ModelRuntimeBadgeProps) {
   if (!runtime) {
     return null
   }
@@ -22,27 +24,61 @@ export function ModelRuntimeBadge({ runtime }: ModelRuntimeBadgeProps) {
         : hasMem
           ? ` · ${formatGiB(runtime.memory_bytes as number)}`
           : ''
-    const title =
+    const memDetail =
       hasMem && runtime.memory_bytes === 0
-        ? 'Loaded in system RAM (0 bytes VRAM reported)'
+        ? 'System RAM (0 bytes VRAM reported)'
         : hasMem
-          ? `Loaded in memory (${formatGiB(runtime.memory_bytes as number)})`
-          : 'Currently loaded in upstream memory'
+          ? formatGiB(runtime.memory_bytes as number)
+          : 'Loaded in memory'
 
     return (
-      <span class="runtime-pill loaded num" title={title}>
-        <span class="runtime-dot loaded" aria-hidden="true" />
-        <span>Loaded{memLabel}</span>
-      </span>
+      <LiveHoverCard
+        trigger={
+          <span class="runtime-pill loaded num">
+            <span class="runtime-dot loaded" aria-hidden="true" />
+            <span>Loaded{memLabel}</span>
+          </span>
+        }
+        content={
+          <div class="live-hover-rows">
+            <div class="live-hover-title">Loaded and ready</div>
+            <div class="live-hover-row">
+              <span class="muted">Footprint</span>
+              <span class="num">{memDetail}</span>
+            </div>
+            {upstream && (
+              <div class="live-hover-row">
+                <span class="muted">Upstream</span>
+                <span class="mono">{upstream}</span>
+              </div>
+            )}
+          </div>
+        }
+      />
     )
   }
 
   if (runtime.state === 'loading') {
     return (
-      <span class="runtime-pill loading" title="Loading into upstream memory">
-        <span class="runtime-dot loading" aria-hidden="true" />
-        <span>Loading</span>
-      </span>
+      <LiveHoverCard
+        trigger={
+          <span class="runtime-pill loading">
+            <span class="runtime-dot loading" aria-hidden="true" />
+            <span>Loading</span>
+          </span>
+        }
+        content={
+          <div class="live-hover-rows">
+            <div class="live-hover-title">Loading into memory</div>
+            {upstream && (
+              <div class="live-hover-row">
+                <span class="muted">Upstream</span>
+                <span class="mono">{upstream}</span>
+              </div>
+            )}
+          </div>
+        }
+      />
     )
   }
 

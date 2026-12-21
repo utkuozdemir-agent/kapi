@@ -36,14 +36,18 @@ import {
   type PortalSharedUsageReport,
   type PortalUsageReport,
 } from '../portalApi'
+import { useHashScroll } from '../router'
+import { patchURL } from '../urlState'
 
 interface PortalOverviewViewProps {
   status: MemberStatus
+  search?: string
+  hash?: string
   nowMs: number
   previewMode?: boolean
   onRefresh?: () => Promise<void>
   onNotify?: (kind: 'ok' | 'info' | 'err', message: string) => void
-  onNavigate: (to: string) => void
+  onNavigate: (to: string, replace?: boolean) => void
 }
 
 type AnyActivityEvent = ActivityEvent | PortalActivityEvent
@@ -102,23 +106,62 @@ function eventStatusTone(ev: AnyActivityEvent): string {
 
 export function PortalOverviewView({
   status,
+  search: routeSearch = '',
+  hash = '',
   nowMs,
   previewMode = false,
   onRefresh,
   onNotify,
   onNavigate,
 }: PortalOverviewViewProps) {
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
-  const [kindFilter, setKindFilter] = useState('')
-  const [capFilter, setCapFilter] = useState<CapFilter>('')
-  const [selectedModel, setSelectedModel] = useState<MemberModel | null>(null)
+  const urlParams = useMemo(() => new URLSearchParams(routeSearch), [routeSearch])
+  const urlQuery = urlParams.get('q') ?? ''
+  const rawStatus = urlParams.get('status')
+  const statusFilter: StatusFilter =
+    rawStatus === 'enabled' || rawStatus === 'loaded' || rawStatus === 'disabled' ? rawStatus : 'all'
+  const kindFilter = urlParams.get('kind') ?? ''
+  const rawCap = urlParams.get('cap')
+  const capFilter: CapFilter =
+    rawCap === 'tools' || rawCap === 'vision' || rawCap === 'reasoning' ? rawCap : ''
+  const upstreamFilter = urlParams.get('upstream') ?? ''
+  const selectedModelId = urlParams.get('model') || null
+  const selectedModel = selectedModelId ? status.models.find((m) => m.id === selectedModelId) ?? null : null
+
+  const [search, setSearch] = useState(urlQuery)
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null)
   const [cancelingId, setCancelingId] = useState<number | null>(null)
   const [recentEvents, setRecentEvents] = useState<AnyActivityEvent[]>([])
   const [recentTotal, setRecentTotal] = useState(0)
   const [myUsage7d, setMyUsage7d] = useState<AnyUsageReport | null>(null)
   const [shared7d, setShared7d] = useState<AnySharedReport | null>(null)
+
+  useHashScroll(hash)
+
+  useEffect(() => {
+    setSearch(urlQuery)
+  }, [urlQuery])
+
+  const setStatusFilter = (next: StatusFilter) => {
+    onNavigate(patchURL('/', routeSearch, { status: next === 'all' ? null : next }, hash), true)
+  }
+
+  const setKindFilter = (nextOrFn: string | ((prev: string) => string)) => {
+    const next = typeof nextOrFn === 'function' ? nextOrFn(kindFilter) : nextOrFn
+    onNavigate(patchURL('/', routeSearch, { kind: next || null }, hash), true)
+  }
+
+  const setCapFilter = (nextOrFn: CapFilter | ((prev: CapFilter) => CapFilter)) => {
+    const next = typeof nextOrFn === 'function' ? nextOrFn(capFilter) : nextOrFn
+    onNavigate(patchURL('/', routeSearch, { cap: next || null }, hash), true)
+  }
+
+  const setUpstreamFilter = (next: string) => {
+    onNavigate(patchURL('/', routeSearch, { upstream: next || null }, hash), true)
+  }
+
+  const setSelectedModel = (m: MemberModel | null, replace = false) => {
+    onNavigate(patchURL('/', routeSearch, { model: m?.id ?? null }, hash), replace)
+  }
 
   const showUpstreamCol = (status.upstreams?.length ?? 0) > 1
   const badge = accessLabel(status.me.access, Boolean(exhaustedBudgetSummary(status.me.budgets)))
@@ -240,6 +283,11 @@ export function PortalOverviewView({
       if (statusFilter === 'loaded' && (!m.enabled || m.runtime?.state !== 'loaded')) return false
       if (kindFilter && m.kind !== kindFilter) return false
       if (capFilter && !m.capabilities?.[capFilter]) return false
+      if (upstreamFilter) {
+        const matchesPrimary = (m.upstream ?? 'default') === upstreamFilter
+        const matchesList = (m.upstreams ?? []).includes(upstreamFilter)
+        if (!matchesPrimary && !matchesList) return false
+      }
       if (!q) return true
       if (m.id.toLowerCase().includes(q)) return true
       if (m.kind?.toLowerCase().includes(q)) return true
@@ -247,7 +295,7 @@ export function PortalOverviewView({
       if (m.admin_only && 'admin'.includes(q)) return true
       return Boolean(m.tags?.some((t) => t.toLowerCase().includes(q)))
     })
-  }, [status.models, search, statusFilter, kindFilter, capFilter])
+  }, [status.models, search, statusFilter, kindFilter, capFilter, upstreamFilter])
 
   const handleCancelMyRequest = async (id: number) => {
     if (previewMode) {
@@ -542,13 +590,32 @@ export function PortalOverviewView({
         </section>
       )}
 
-      <section class="panel">
+      <section id="models" class="panel">
         <div class="panel-head">
           <h2 class="panel-title">
             Available Models
             <span class="tab-count num">{filteredModels.length}</span>
           </h2>
           <div class="toolbar-group">
+            {(showUpstreamCol || upstreamFilter) && (
+              <select
+                id="portal-model-upstream"
+                class="select sm"
+                aria-label="Filter by upstream"
+                value={upstreamFilter}
+                onChange={(e) => setUpstreamFilter((e.currentTarget as HTMLSelectElement).value)}
+              >
+                <option value="">All upstreams</option>
+                {(status.upstreams ?? []).map((u) => {
+                  const id = u.id ?? 'default'
+                  return (
+                    <option key={id} value={id}>
+                      {u.name || id}
+                    </option>
+                  )
+                })}
+              </select>
+            )}
             <input
               id="portal-model-search"
               name="model_search"
@@ -557,7 +624,11 @@ export function PortalOverviewView({
               aria-label="Filter models or tags"
               placeholder="Filter models or tags..."
               value={search}
-              onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+              onInput={(e) => {
+                const val = (e.currentTarget as HTMLInputElement).value
+                setSearch(val)
+                onNavigate(patchURL('/', routeSearch, { q: val || null }, hash), true)
+              }}
             />
             <button type="button" class="btn sm" onClick={() => onNavigate('/connect')}>
               Connect a client
@@ -800,7 +871,7 @@ export function PortalOverviewView({
         )}
       </section>
 
-      <section class="panel" aria-label="My recent activity">
+      <section id="recent-activity" class="panel" aria-label="My recent activity">
         <div class="panel-head">
           <h2 class="panel-title">
             My Recent Activity

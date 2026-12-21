@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks'
 
 import { apiRequest, type Status } from '../api'
+import { buildURL } from '../urlState'
 import { Popover } from './Popover'
 import { ThemeToggle } from './ThemeToggle'
 import { UpstreamChip } from './UpstreamChip'
@@ -93,6 +94,7 @@ export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser 
           fallbackModelCount={status.models.length}
           groupNames={groupNames}
           showGroups={showGroups}
+          onSelectUpstream={(id) => onNavigate(buildURL('/settings', { upstream: id }))}
         />
         {status.ui?.proxy_url && (
           <button

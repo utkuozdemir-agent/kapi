@@ -21,6 +21,7 @@ interface UpstreamChipProps {
   fallbackModelCount: number
   groupNames?: Record<string, string>
   showGroups?: boolean
+  onSelectUpstream?: (upstreamId: string) => void
 }
 
 function compactURL(raw: string): string {
@@ -37,11 +38,13 @@ export function UpstreamChip({
   fallbackModelCount,
   groupNames,
   showGroups,
+  onSelectUpstream,
 }: UpstreamChipProps) {
   const [open, setOpen] = useState(false)
 
   if (!upstreams || upstreams.length <= 1) {
     const single = upstreams && upstreams.length === 1 ? { ...primary, ...upstreams[0] } : primary
+    const singleId = single.id || 'default'
     const typeLabel = upstreamTypeLabel(single.type)
     const label = single.name ? `${typeLabel} · ${single.name}` : typeLabel
     const modelCount = single.model_count ?? fallbackModelCount
@@ -52,6 +55,21 @@ export function UpstreamChip({
         : single.url
           ? `${single.url} (${formatModelCount(modelCount)})`
           : formatModelCount(modelCount)
+
+    if (onSelectUpstream) {
+      return (
+        <button
+          type="button"
+          class="upstream-chip interactive"
+          title={title}
+          onClick={() => onSelectUpstream(singleId)}
+        >
+          <span class={`dot ${single.checked_at ? (single.healthy ? 'ok' : 'fail') : ''}`} />
+          <span>{label}</span>
+          {!single.healthy && single.checked_at && <span class="fail">down</span>}
+        </button>
+      )
+    }
 
     return (
       <span class="upstream-chip" title={title}>
@@ -122,6 +140,7 @@ export function UpstreamChip({
         <div class="upstream-popover-list">
           {upstreams.map((u, idx) => {
             const name = u.name || u.id || 'upstream'
+            const targetId = u.id || u.name || 'default'
             const modelCount = u.model_count ?? 0
             const typeLabel = u.type ? upstreamTypeLabel(u.type) : null
             const groupLabel = showGroups && u.group ? (groupNames?.[u.group] ?? u.group) : null
@@ -129,8 +148,8 @@ export function UpstreamChip({
             const subParts = [groupLabel, urlLabel].filter(Boolean) as string[]
             const rowDot = u.checked_at ? (u.healthy ? 'ok' : 'fail') : ''
 
-            return (
-              <div key={u.id ?? `${name}-${idx}`} class="upstream-popover-row">
+            const inner = (
+              <>
                 <span class={`upstream-pop-dot ${rowDot}`} />
                 <div class="upstream-popover-meta">
                   <div class="upstream-popover-main">
@@ -145,6 +164,44 @@ export function UpstreamChip({
                     <div class="upstream-popover-err fail">{u.error || 'Unavailable'}</div>
                   )}
                 </div>
+                {onSelectUpstream && (
+                  <svg
+                    class="upstream-pop-chevron"
+                    viewBox="0 0 12 12"
+                    width="12"
+                    height="12"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4.5 2.5L8 6l-3.5 3.5" />
+                  </svg>
+                )}
+              </>
+            )
+
+            if (onSelectUpstream) {
+              return (
+                <button
+                  key={u.id ?? `${name}-${idx}`}
+                  type="button"
+                  class="upstream-popover-row interactive"
+                  onClick={() => {
+                    setOpen(false)
+                    onSelectUpstream(targetId)
+                  }}
+                >
+                  {inner}
+                </button>
+              )
+            }
+
+            return (
+              <div key={u.id ?? `${name}-${idx}`} class="upstream-popover-row">
+                {inner}
               </div>
             )
           })}

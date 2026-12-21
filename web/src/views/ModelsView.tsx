@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks'
+import { useEffect, useMemo, useState } from 'preact/hooks'
 
 import {
   apiRequest,
@@ -20,10 +20,15 @@ import {
   scoreTooltip,
   upstreamDisplayName,
 } from '../format'
+import { useHashScroll } from '../router'
+import { buildURL, patchURL } from '../urlState'
 
 interface ModelsViewProps {
   status: Status
+  search?: string
+  hash?: string
   nowMs: number
+  onNavigate: (to: string, replace?: boolean) => void
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
 }
@@ -31,13 +36,40 @@ interface ModelsViewProps {
 type ModelSubView = 'catalog' | 'matrix'
 type ModelFilter = 'all' | 'members' | 'admin' | 'offline'
 
-export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewProps) {
-  const [subView, setSubView] = useState<ModelSubView>('catalog')
-  const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState<ModelFilter>('all')
+export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs, onNavigate, onRefresh, onNotify }: ModelsViewProps) {
+  const urlParams = useMemo(() => new URLSearchParams(routeSearch), [routeSearch])
+  const subView: ModelSubView = urlParams.get('view') === 'matrix' ? 'matrix' : 'catalog'
+  const rawFilter = urlParams.get('filter')
+  const filter: ModelFilter =
+    rawFilter === 'members' || rawFilter === 'admin' || rawFilter === 'offline' ? rawFilter : 'all'
+  const upstreamFilter = urlParams.get('upstream') ?? ''
+  const urlQuery = urlParams.get('q') ?? ''
+
+  const [search, setSearch] = useState(urlQuery)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [openCell, setOpenCell] = useState<string | null>(null)
   const [openUserBulk, setOpenUserBulk] = useState<string | null>(null)
+
+  useHashScroll(hash)
+
+  useEffect(() => {
+    setSearch(urlQuery)
+  }, [urlQuery])
+
+  const setSubView = (next: ModelSubView) => {
+    onNavigate(
+      patchURL('/models', routeSearch, { view: next === 'matrix' ? 'matrix' : null }, next === 'matrix' ? 'matrix' : 'models'),
+      true,
+    )
+  }
+
+  const setFilter = (next: ModelFilter) => {
+    onNavigate(patchURL('/models', routeSearch, { filter: next === 'all' ? null : next }, hash), true)
+  }
+
+  const setUpstreamFilter = (next: string) => {
+    onNavigate(patchURL('/models', routeSearch, { upstream: next || null }, hash), true)
+  }
 
   const memberCount = status.models.filter((m) => m.member_enabled).length
   const adminCount = status.models.length - memberCount
@@ -86,6 +118,13 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
           return false
         }
       }
+      if (upstreamFilter) {
+        const matchesPrimary = (m.upstream ?? 'default') === upstreamFilter
+        const matchesList = (m.upstreams ?? []).includes(upstreamFilter)
+        if (!matchesPrimary && !matchesList) {
+          return false
+        }
+      }
       if (!q) {
         return true
       }
@@ -95,7 +134,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
         (m.kind ?? '').toLowerCase().includes(q)
       )
     })
-  }, [status.models, search, filter, subView])
+  }, [status.models, search, filter, subView, upstreamFilter])
 
   const filteredStale = useMemo(() => {
     if (filter === 'members' || filter === 'admin') {
@@ -231,8 +270,32 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
             class="input sm"
             placeholder="Filter models or tags..."
             value={search}
-            onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+            onInput={(e) => {
+              const val = (e.currentTarget as HTMLInputElement).value
+              setSearch(val)
+              onNavigate(patchURL('/models', routeSearch, { q: val || null }, hash), true)
+            }}
           />
+
+          {(showUpstreamCol || upstreamFilter) && (
+            <select
+              id="models-upstream"
+              class="select sm"
+              aria-label="Filter by upstream"
+              value={upstreamFilter}
+              onChange={(e) => setUpstreamFilter((e.currentTarget as HTMLSelectElement).value)}
+            >
+              <option value="">All upstreams</option>
+              {(status.upstreams ?? []).map((u) => {
+                const id = u.id ?? 'default'
+                return (
+                  <option key={id} value={id}>
+                    {u.name || id}
+                  </option>
+                )
+              })}
+            </select>
+          )}
 
           {subView === 'catalog' && (
             <div class="seg" role="group" aria-label="Model filter">
@@ -299,7 +362,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
       </div>
 
       {subView === 'catalog' ? (
-        <section class="panel">
+        <section id="models" class="panel">
           <div class="table-wrap">
             <table class="data">
               <thead>
@@ -390,7 +453,16 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                                   : m.upstream || undefined
                               }
                             >
-                              {upstreamDisplayName(m.upstream, status.upstreams)}
+                              <a
+                                href={buildURL('/settings', { upstream: m.upstream || 'default' })}
+                                class="link-plain"
+                                onClick={(e) => {
+                                  e.preventDefault()
+                                  onNavigate(buildURL('/settings', { upstream: m.upstream || 'default' }))
+                                }}
+                              >
+                                {upstreamDisplayName(m.upstream, status.upstreams)}
+                              </a>
                               {m.upstreams && m.upstreams.length > 1 && (
                                 <span class="badge muted" style={{ marginLeft: '0.35rem' }}>
                                   +{m.upstreams.length - 1}
@@ -499,8 +571,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                                 type="button"
                                 class="btn sm"
                                 onClick={() => {
-                                  setSearch(m.id)
-                                  setSubView('matrix')
+                                  onNavigate(patchURL('/models', routeSearch, { view: 'matrix', q: m.id }, 'matrix'), true)
                                 }}
                               >
                                 {ex.allow > 0 && <span class="ok">+{ex.allow} allow</span>}
@@ -546,7 +617,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
           </div>
         </section>
       ) : (
-        <section class="panel">
+        <section id="matrix" class="panel">
           <div class="panel-head">
             <h2 class="panel-title">
               Per-User Model Access Matrix
@@ -565,7 +636,17 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
             <div class="empty-state">No matching models.</div>
           ) : (
             <div class="table-wrap">
-              <table class="data">
+              <table class="data table-fixed" style={{ minWidth: '740px' }}>
+                <colgroup>
+                  <col />
+                  <col style={{ width: '96px' }} />
+                  {showUpstreamCol && <col style={{ width: '140px' }} />}
+                  <col style={{ width: '120px' }} />
+                  <col style={{ width: '136px' }} />
+                  <col style={{ width: '118px' }} />
+                  <col style={{ width: '96px' }} />
+                  <col style={{ width: '90px' }} />
+                </colgroup>
                 <thead>
                   <tr>
                     <th>Model</th>

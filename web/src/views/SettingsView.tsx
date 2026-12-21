@@ -1,22 +1,67 @@
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 
 import { getConfig, type ConfigSummary, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
-import { formatBytes, upstreamTypeLabel } from '../format'
+import { formatAge, formatBytes, formatGiB, upstreamTypeLabel } from '../format'
+import { useHashScroll } from '../router'
+import { buildURL } from '../urlState'
 
 interface SettingsViewProps {
   status: Status
+  search?: string
+  hash?: string
+  nowMs?: number
+  onNavigate?: (to: string, replace?: boolean) => void
 }
 
-export function SettingsView({ status }: SettingsViewProps) {
+function upstreamRowKey(u: { id?: string; name?: string; url: string }, idx: number): string {
+  return u.id ?? `${u.name ?? ''}-${u.url}-${idx}`
+}
+
+export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(), onNavigate }: SettingsViewProps) {
   const [cfg, setCfg] = useState<ConfigSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copiedProxy, setCopiedProxy] = useState(false)
   const [expandedUpstreams, setExpandedUpstreams] = useState<Record<string, boolean>>({})
+  const manualToggleRef = useRef<string | null>(null)
+
+  const focusedUpstream = new URLSearchParams(search).get('upstream') ?? ''
+  useHashScroll(hash, Boolean(cfg))
+
+  useEffect(() => {
+    if (!cfg || !focusedUpstream) {
+      return
+    }
+    if (manualToggleRef.current === focusedUpstream) {
+      manualToggleRef.current = null
+      return
+    }
+    const list = cfg.upstreams && cfg.upstreams.length > 0 ? cfg.upstreams : [cfg.upstream]
+    const matchIdx = list.findIndex(
+      (u) => (u.id || u.name || 'default') === focusedUpstream || u.name === focusedUpstream,
+    )
+    if (matchIdx < 0) {
+      return
+    }
+    const key = upstreamRowKey(list[matchIdx], matchIdx)
+    if (list.length > 1) {
+      setExpandedUpstreams((prev) => (prev[key] ? prev : { ...prev, [key]: true }))
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const targetId = list.length > 1 ? `upstream-${key}` : 'upstream'
+      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [cfg, focusedUpstream])
 
   const toggleUpstream = (key: string) => {
-    setExpandedUpstreams((prev) => ({ ...prev, [key]: !prev[key] }))
+    const nextExpanded = !expandedUpstreams[key]
+    setExpandedUpstreams((prev) => ({ ...prev, [key]: nextExpanded }))
+    if (onNavigate) {
+      manualToggleRef.current = nextExpanded ? key : null
+      onNavigate(buildURL('/settings', { upstream: nextExpanded ? key : undefined }, hash), true)
+    }
   }
 
   const copyProxyURL = async (url: string) => {
@@ -70,16 +115,43 @@ export function SettingsView({ status }: SettingsViewProps) {
     upstreams.filter((u) => u.id).map((u) => [u.id!, u.name || u.id!]),
   )
   const defaultGroup = groups[0]
-  const defaultGroupCap = defaultGroup?.max_concurrent_requests ?? upstreams[0].max_concurrent_requests
-  const defaultGroupOverridden = defaultGroup ? Boolean(statusGroupsById[defaultGroup.id]?.capacity_overridden) : false
+  const defaultLiveGroup = defaultGroup ? statusGroupsById[defaultGroup.id] : undefined
+  const defaultConfiguredCap = defaultGroup?.max_concurrent_requests ?? upstreams[0].max_concurrent_requests
+  const defaultGroupCap = defaultLiveGroup ? defaultLiveGroup.concurrency.max : defaultConfiguredCap
+  const defaultGroupOverridden = Boolean(defaultLiveGroup?.capacity_overridden)
+  const defaultMaxQueued = defaultLiveGroup ? (defaultLiveGroup.max_queued_requests ?? 0) : (defaultGroup?.max_queued_requests ?? 0)
+  const defaultQueueTimeout = defaultLiveGroup ? defaultLiveGroup.queue_timeout : defaultGroup?.queue_timeout
   const formatQueueSummary = (maxQueued?: number, timeout?: string) =>
     maxQueued && maxQueued > 0
       ? `Up to ${maxQueued} waiting, ${timeout || '30s'} max`
       : 'off'
+  const liveUpstreamsById = Object.fromEntries(
+    (status.upstreams && status.upstreams.length > 0 ? status.upstreams : [status.upstream]).map((lu, idx) => [
+      lu.id || (idx === 0 ? 'default' : `upstream-${idx}`),
+      lu,
+    ]),
+  )
+  const formatLiveMemory = (rt?: { memory_used_bytes?: number; memory_limit_bytes?: number; error?: string }) => {
+    if (!rt || rt.error) {
+      return null
+    }
+    if (rt.memory_used_bytes !== undefined && rt.memory_limit_bytes !== undefined && rt.memory_limit_bytes > 0) {
+      const pct = Math.round((rt.memory_used_bytes / rt.memory_limit_bytes) * 100)
+      return `${formatGiB(rt.memory_used_bytes)} / ${formatGiB(rt.memory_limit_bytes)} (${pct}%)`
+    }
+    if (rt.memory_used_bytes !== undefined) {
+      return formatGiB(rt.memory_used_bytes)
+    }
+    return null
+  }
   const single = upstreams[0]
+  const singleId = single.id || 'default'
+  const singleLive = liveUpstreamsById[singleId] ?? status.upstream
+  const singleMem = formatLiveMemory(singleLive?.runtime)
+  const singleModelsCount = singleLive?.model_count ?? status.models.length
 
   const instancePanel = (
-    <section class="panel">
+    <section id="instance" class="panel">
       <div class="panel-head">
         <h2 class="panel-title">
           Instance &amp; Listeners
@@ -160,7 +232,7 @@ export function SettingsView({ status }: SettingsViewProps) {
   )
 
   const policyPanel = (
-    <section class="panel">
+    <section id="policy" class="panel">
       <div class="panel-head">
         <h2 class="panel-title">
           Policy Defaults
@@ -194,12 +266,17 @@ export function SettingsView({ status }: SettingsViewProps) {
               <dd class="mono num">
                 {defaultGroupCap > 0 ? defaultGroupCap : 'unlimited'}
                 {defaultGroupOverridden && (
-                  <span class="pill info" style={{ marginLeft: '6px' }}>custom limits active</span>
+                  <>
+                    <span class="pill info" style={{ marginLeft: '6px' }}>custom limits active</span>
+                    <span class="muted" style={{ marginLeft: '6px', fontSize: '11.5px' }}>
+                      (configured: {defaultConfiguredCap > 0 ? defaultConfiguredCap : 'unlimited'})
+                    </span>
+                  </>
                 )}
               </dd>
               <dt>Fair queue</dt>
               <dd class="mono">
-                {formatQueueSummary(defaultGroup?.max_queued_requests, defaultGroup?.queue_timeout)}
+                {formatQueueSummary(defaultMaxQueued, defaultQueueTimeout)}
               </dd>
             </>
           )}
@@ -233,7 +310,7 @@ export function SettingsView({ status }: SettingsViewProps) {
         <>
           <div class="settings-grid">
             {instancePanel}
-            <section class="panel">
+            <section id="upstream" class="panel">
               <div class="panel-head">
                 <h2 class="panel-title">
                   Upstream
@@ -245,6 +322,49 @@ export function SettingsView({ status }: SettingsViewProps) {
               </div>
               <div class="panel-body">
                 <dl class="dl" style={{ marginBottom: 0 }}>
+                  <dt>Health</dt>
+                  <dd>
+                    {singleLive?.checked_at ? (
+                      <span class={`pill ${singleLive.healthy ? 'ok' : 'fail'}`}>
+                        {singleLive.healthy ? 'healthy' : 'down'}
+                      </span>
+                    ) : (
+                      <span class="muted">pending</span>
+                    )}
+                    {singleLive?.checked_at && (
+                      <span class="muted num" style={{ marginLeft: '6px' }}>
+                        {formatAge(singleLive.checked_at, nowMs)}
+                      </span>
+                    )}
+                    {singleLive?.error && (
+                      <div class="fail mono" style={{ marginTop: '2px', fontSize: '11.5px' }}>
+                        {singleLive.error}
+                      </div>
+                    )}
+                  </dd>
+                  <dt>Models</dt>
+                  <dd>
+                    {onNavigate ? (
+                      <a
+                        href={buildURL('/models', { upstream: singleId })}
+                        class="link-plain num"
+                        onClick={(e) => {
+                          e.preventDefault()
+                          onNavigate(buildURL('/models', { upstream: singleId }))
+                        }}
+                      >
+                        {singleModelsCount} {singleModelsCount === 1 ? 'model' : 'models'}
+                      </a>
+                    ) : (
+                      <span class="num">{singleModelsCount}</span>
+                    )}
+                  </dd>
+                  {singleMem && (
+                    <>
+                      <dt>Memory</dt>
+                      <dd class="mono num">{singleMem}</dd>
+                    </>
+                  )}
                   <dt>ID</dt>
                   <dd class="mono">{single.id || '-'}</dd>
                   <dt>Name</dt>
@@ -275,12 +395,17 @@ export function SettingsView({ status }: SettingsViewProps) {
                   <dd class="mono num">
                     {defaultGroupCap > 0 ? defaultGroupCap : 'unlimited'}
                     {defaultGroupOverridden && (
-                      <span class="pill info" style={{ marginLeft: '6px' }}>custom limits active</span>
+                      <>
+                        <span class="pill info" style={{ marginLeft: '6px' }}>custom limits active</span>
+                        <span class="muted" style={{ marginLeft: '6px', fontSize: '11.5px' }}>
+                          (configured: {defaultConfiguredCap > 0 ? defaultConfiguredCap : 'unlimited'})
+                        </span>
+                      </>
                     )}
                   </dd>
                   <dt>Fair queue</dt>
                   <dd class="mono">
-                    {formatQueueSummary(defaultGroup?.max_queued_requests, defaultGroup?.queue_timeout)}
+                    {formatQueueSummary(defaultMaxQueued, defaultQueueTimeout)}
                   </dd>
                   <dt>Header timeout</dt>
                   <dd class="mono">{single.header_timeout}</dd>
@@ -312,7 +437,7 @@ export function SettingsView({ status }: SettingsViewProps) {
           </div>
 
           {isMultiGroup && (
-            <section class="panel">
+            <section id="groups" class="panel">
               <div class="panel-head">
                 <h2 class="panel-title">
                   Contention Groups
@@ -335,7 +460,13 @@ export function SettingsView({ status }: SettingsViewProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {groups.map((g) => (
+                    {groups.map((g) => {
+                      const liveG = statusGroupsById[g.id]
+                      const effCap = liveG ? liveG.concurrency.max : g.max_concurrent_requests
+                      const effQueued = liveG ? (liveG.max_queued_requests ?? 0) : (g.max_queued_requests ?? 0)
+                      const effTimeout = liveG ? liveG.queue_timeout : g.queue_timeout
+                      const isOv = Boolean(liveG?.capacity_overridden)
+                      return (
                       <tr key={g.id}>
                         <td>
                           <div class="cell-main">{g.name}</div>
@@ -349,40 +480,55 @@ export function SettingsView({ status }: SettingsViewProps) {
                           )}
                         </td>
                         <td>
-                          <span class={g.max_concurrent_requests > 0 ? 'mono num' : 'muted'}>
-                            {g.max_concurrent_requests > 0 ? g.max_concurrent_requests : 'unlimited'}
+                          <span class={effCap > 0 ? 'mono num' : 'muted'}>
+                            {effCap > 0 ? effCap : 'unlimited'}
                           </span>
-                          {statusGroupsById[g.id]?.capacity_overridden && (
+                          {isOv && (
                             <span class="pill info" style={{ marginLeft: '6px' }}>custom</span>
                           )}
                         </td>
                         <td>
-                          <span class={(g.max_queued_requests ?? 0) > 0 ? 'mono num' : 'muted'}>
-                            {formatQueueSummary(g.max_queued_requests, g.queue_timeout)}
+                          <span class={effQueued > 0 ? 'mono num' : 'muted'}>
+                            {formatQueueSummary(effQueued, effTimeout)}
                           </span>
                         </td>
                         <td>
                           {g.upstreams.length > 0 ? (
                             <div class="pill-list">
-                              {g.upstreams.map((uid) => (
-                                <span key={uid} class="pill mono">
-                                  {upstreamNames[uid] ?? uid}
-                                </span>
-                              ))}
+                              {g.upstreams.map((uid) =>
+                                onNavigate ? (
+                                  <a
+                                    key={uid}
+                                    href={buildURL('/settings', { upstream: uid })}
+                                    class="pill mono link-plain"
+                                    onClick={(e) => {
+                                      e.preventDefault()
+                                      onNavigate(buildURL('/settings', { upstream: uid }))
+                                    }}
+                                  >
+                                    {upstreamNames[uid] ?? uid}
+                                  </a>
+                                ) : (
+                                  <span key={uid} class="pill mono">
+                                    {upstreamNames[uid] ?? uid}
+                                  </span>
+                                ),
+                              )}
                             </div>
                           ) : (
                             <span class="muted">-</span>
                           )}
                         </td>
                       </tr>
-                    ))}
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
             </section>
           )}
 
-          <section class="panel">
+          <section id="upstreams" class="panel">
             <div class="panel-head">
               <h2 class="panel-title">
                 Upstreams
@@ -394,7 +540,15 @@ export function SettingsView({ status }: SettingsViewProps) {
               </h2>
             </div>
             <div class="table-wrap">
-              <table class="data">
+              <table class="data table-fixed" style={{ minWidth: '700px' }}>
+                <colgroup>
+                  <col style={{ width: '24%' }} />
+                  {isMultiGroup && <col style={{ width: '14%' }} />}
+                  <col style={{ width: '13%' }} />
+                  <col />
+                  <col style={{ width: '110px' }} />
+                  <col style={{ width: '48px' }} />
+                </colgroup>
                 <thead>
                   <tr>
                     <th>Upstream</th>
@@ -407,15 +561,22 @@ export function SettingsView({ status }: SettingsViewProps) {
                 </thead>
                 <tbody>
                   {upstreams.map((u, idx) => {
-                    const rowKey = u.id ?? `${u.name ?? ''}-${u.url}-${idx}`
+                    const rowKey = upstreamRowKey(u, idx)
+                    const live = liveUpstreamsById[u.id ?? '']
+                    const liveMem = formatLiveMemory(live?.runtime)
+                    const isFocused = Boolean(
+                      focusedUpstream &&
+                        (rowKey === focusedUpstream || u.name === focusedUpstream || u.id === focusedUpstream),
+                    )
                     const expanded = Boolean(expandedUpstreams[rowKey])
                     const displayLabel = u.name || u.id || u.url
                     const colCount = isMultiGroup ? 6 : 5
                     return (
                       <>
                         <tr
+                          id={`upstream-${rowKey}`}
                           key={rowKey}
-                          class="clickable"
+                          class={`clickable${isFocused ? ' row-focused' : ''}`}
                           onClick={(e) => {
                             const target = e.target as HTMLElement | null
                             if (target?.closest('button, a')) {
@@ -470,6 +631,49 @@ export function SettingsView({ status }: SettingsViewProps) {
                           <tr key={`${rowKey}:detail`} class="upstream-detail-row">
                             <td colSpan={colCount}>
                               <div class="upstream-detail-grid">
+                                <div class="upstream-detail-item">
+                                  <span class="upstream-detail-label">Health</span>
+                                  <span class="upstream-detail-value">
+                                    {live?.checked_at ? (
+                                      <span class={`pill ${live.healthy ? 'ok' : 'fail'}`}>
+                                        {live.healthy ? 'healthy' : 'down'}
+                                      </span>
+                                    ) : (
+                                      <span class="muted">pending</span>
+                                    )}
+                                    {live?.checked_at && (
+                                      <span class="muted num" style={{ marginLeft: '6px', fontSize: '11.5px' }}>
+                                        {formatAge(live.checked_at, nowMs)}
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                                <div class="upstream-detail-item">
+                                  <span class="upstream-detail-label">Models</span>
+                                  <span class="upstream-detail-value num">
+                                    {onNavigate && u.id ? (
+                                      <a
+                                        href={buildURL('/models', { upstream: u.id })}
+                                        class="link-plain"
+                                        onClick={(e) => {
+                                          e.preventDefault()
+                                          onNavigate(buildURL('/models', { upstream: u.id! }))
+                                        }}
+                                      >
+                                        {live?.model_count ?? 0}{' '}
+                                        {(live?.model_count ?? 0) === 1 ? 'model' : 'models'}
+                                      </a>
+                                    ) : (
+                                      `${live?.model_count ?? 0}`
+                                    )}
+                                  </span>
+                                </div>
+                                {liveMem && (
+                                  <div class="upstream-detail-item">
+                                    <span class="upstream-detail-label">Memory</span>
+                                    <span class="upstream-detail-value mono num">{liveMem}</span>
+                                  </div>
+                                )}
                                 <div class="upstream-detail-item">
                                   <span class="upstream-detail-label">Stream usage</span>
                                   <span class="upstream-detail-value">
@@ -528,7 +732,7 @@ export function SettingsView({ status }: SettingsViewProps) {
         </>
       )}
 
-      <section class="panel">
+      <section id="clients" class="panel">
         <div class="panel-head">
           <h2 class="panel-title">
             Configured Clients

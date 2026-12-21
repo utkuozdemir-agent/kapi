@@ -28,16 +28,19 @@ import {
 } from '../format'
 import { listMyActivity, type MemberStatus, type PortalActivityEvent } from '../portalApi'
 import { copyTextToClipboard, portalOrigin, PREVIEW_PORTAL_ORIGIN } from '../portalBaseUrl'
+import { useHashScroll } from '../router'
+import { patchURL } from '../urlState'
 
 interface ConnectViewProps {
   status?: MemberStatus
   adminStatus?: Status
   search?: string
+  hash?: string
   nowMs?: number
   previewMode?: boolean
   onRefresh?: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
-  onNavigate?: (to: string) => void
+  onNavigate?: (to: string, replace?: boolean) => void
 }
 
 type ClientTab = 'opencode' | 'other' | 'claude' | 'codex' | 'curl'
@@ -185,22 +188,61 @@ function capabilityLabels(m: ConnectModel): string[] {
 export function ConnectView({
   status,
   adminStatus,
-  search,
+  search = '',
+  hash = '',
   nowMs,
   previewMode,
   onRefresh,
   onNotify,
   onNavigate,
 }: ConnectViewProps) {
-  const [client, setClient] = useState<ClientTab>('opencode')
-  const [openCodeMode, setOpenCodeMode] = useState<'merge' | 'full'>('merge')
-  const [claudeMode, setClaudeMode] = useState<'shell' | 'settings'>('shell')
-  const [portalAuthTab, setPortalAuthTab] = useState<'trusted' | 'api_key'>('trusted')
+  const urlParams = useMemo(() => new URLSearchParams(search), [search])
+  const rawClient = urlParams.get('client')
+  const client: ClientTab =
+    rawClient === 'other' || rawClient === 'claude' || rawClient === 'codex' || rawClient === 'curl'
+      ? rawClient
+      : 'opencode'
+  const portalAuthTab: 'trusted' | 'api_key' = urlParams.get('auth') === 'api_key' ? 'api_key' : 'trusted'
+  const openCodeMode: 'merge' | 'full' = urlParams.get('opencode') === 'full' ? 'full' : 'merge'
+  const claudeMode: 'shell' | 'settings' = urlParams.get('claude') === 'settings' ? 'settings' : 'shell'
   const [selectedOpenCodeIds, setSelectedOpenCodeIds] = useState<string[] | null>(null)
   const [selectedChatModel, setSelectedChatModel] = useState<string>('')
   const [selectedAnyModel, setSelectedAnyModel] = useState<string>('')
   const [watchingSince, setWatchingSince] = useState<string | null>(null)
   const [detectedEvent, setDetectedEvent] = useState<PortalActivityEvent | null>(null)
+
+  useHashScroll(hash)
+
+  const setClient = (next: ClientTab) => {
+    if (onNavigate) {
+      onNavigate(patchURL('/connect', search, { client: next === 'opencode' ? null : next }, hash), true)
+    }
+  }
+
+  const setPortalAuthTab = (next: 'trusted' | 'api_key') => {
+    if (onNavigate) {
+      onNavigate(patchURL('/connect', search, { auth: next === 'trusted' ? null : next }, hash), true)
+    }
+  }
+
+  const setOpenCodeMode = (next: 'merge' | 'full') => {
+    if (onNavigate) {
+      onNavigate(patchURL('/connect', search, { opencode: next === 'merge' ? null : next }, hash), true)
+    }
+  }
+
+  const setClaudeMode = (next: 'shell' | 'settings') => {
+    if (onNavigate) {
+      onNavigate(patchURL('/connect', search, { claude: next === 'shell' ? null : next }, hash), true)
+    }
+  }
+
+  const updateChatModel = (next: string) => {
+    setSelectedChatModel(next)
+    if (onNavigate) {
+      onNavigate(patchURL('/connect', search, { model: next || null }, hash), true)
+    }
+  }
 
   const requestedModel = useMemo(() => {
     if (!search) {
@@ -394,13 +436,15 @@ export function ConnectView({
       )}
 
       {status && !isAdminAPIKeyMode && (
-        <APIKeysPanel
-          status={status}
-          previewMode={previewMode}
-          onRefresh={onRefresh}
-          onNotify={onNotify}
-          onNavigate={onNavigate}
-        />
+        <div id="api-keys">
+          <APIKeysPanel
+            status={status}
+            previewMode={previewMode}
+            onRefresh={onRefresh}
+            onNotify={onNotify}
+            onNavigate={onNavigate}
+          />
+        </div>
       )}
 
       {status && !isAdminAPIKeyMode && !previewMode && (
@@ -482,7 +526,7 @@ export function ConnectView({
         </section>
       )}
 
-      <section class="panel">
+      <section id="setup" class="panel">
         <div class="panel-head">
           <h2 class="panel-title">Connect a client</h2>
           {showPortalAuthToggle ? (
@@ -725,9 +769,13 @@ export function ConnectView({
                       id="connect-any-model"
                       class="select sm connect-select"
                       value={selectedAnyModel}
-                      onChange={(e) =>
-                        setSelectedAnyModel((e.currentTarget as HTMLSelectElement).value)
-                      }
+                      onChange={(e) => {
+                        const val = (e.currentTarget as HTMLSelectElement).value
+                        setSelectedAnyModel(val)
+                        if (onNavigate) {
+                          onNavigate(patchURL('/connect', search, { model: val || null }, hash), true)
+                        }
+                      }}
                     >
                       {allModels.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -813,9 +861,7 @@ export function ConnectView({
                     id="connect-claude-model"
                     class="select sm connect-select"
                     value={selectedChatModel}
-                    onChange={(e) =>
-                      setSelectedChatModel((e.currentTarget as HTMLSelectElement).value)
-                    }
+                    onChange={(e) => updateChatModel((e.currentTarget as HTMLSelectElement).value)}
                   >
                     {chatModels.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -889,9 +935,7 @@ export function ConnectView({
                     id="connect-codex-model"
                     class="select sm connect-select"
                     value={selectedChatModel}
-                    onChange={(e) =>
-                      setSelectedChatModel((e.currentTarget as HTMLSelectElement).value)
-                    }
+                    onChange={(e) => updateChatModel((e.currentTarget as HTMLSelectElement).value)}
                   >
                     {chatModels.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -979,9 +1023,7 @@ export function ConnectView({
                     id="connect-curl-model"
                     class="select sm connect-select"
                     value={selectedChatModel}
-                    onChange={(e) =>
-                      setSelectedChatModel((e.currentTarget as HTMLSelectElement).value)
-                    }
+                    onChange={(e) => updateChatModel((e.currentTarget as HTMLSelectElement).value)}
                   >
                     {chatModels.map((m) => (
                       <option key={m.id} value={m.id}>

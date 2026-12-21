@@ -2,21 +2,25 @@ import { useEffect, useState } from 'preact/hooks'
 
 import { APIError, apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
+import { LiveHoverCard } from '../components/LiveHoverCard'
 import { OverviewPulse } from '../components/OverviewPulse'
 import { ReasonPill } from '../components/ReasonPill'
 import { UpstreamRuntimePanel } from '../components/UpstreamRuntimePanel'
 import { formatAge, formatElapsedMs, formatElapsedSince, formatTokens } from '../format'
+import { useHashScroll } from '../router'
 
 interface OverviewViewProps {
   status: Status
   version: number
+  hash?: string
   nowMs: number
   onNavigate: (to: string) => void
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
 }
 
-export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, onNotify }: OverviewViewProps) {
+export function OverviewView({ status, version, hash = '', nowMs, onNavigate, onRefresh, onNotify }: OverviewViewProps) {
+  useHashScroll(hash)
   const [recent, setRecent] = useState<ActivityEvent[]>([])
   const [totalRetained, setTotalRetained] = useState(0)
   const [busyId, setBusyId] = useState<number | 'all' | null>(null)
@@ -116,7 +120,7 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
             <div class="hold-chip">
               <span class="badge warn">{status.stale_models.length} OFFLINE</span>
               <span class="muted">stale model(s) in stored state</span>
-              <button type="button" class="btn sm" onClick={() => onNavigate('/models')}>
+              <button type="button" class="btn sm" onClick={() => onNavigate('/models?filter=offline')}>
                 Review
               </button>
             </div>
@@ -124,9 +128,9 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
         </div>
       )}
 
-      <UpstreamRuntimePanel status={status} />
+      <UpstreamRuntimePanel status={status} onNavigate={onNavigate} />
 
-      <section class="panel" aria-label="Live requests">
+      <section id="live-requests" class="panel" aria-label="Live requests">
         <div class="panel-head">
           <h2 class="panel-title">
             Live Requests
@@ -154,7 +158,15 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
           <div class="empty-state">No active or queued inference requests.</div>
         ) : (
           <div class="table-wrap">
-            <table class="data">
+            <table class="data table-fixed" style={{ minWidth: '720px' }}>
+              <colgroup>
+                <col style={{ width: '15%' }} />
+                <col style={{ width: '15%' }} />
+                <col />
+                <col style={{ width: '215px' }} />
+                <col style={{ width: '136px' }} />
+                <col style={{ width: '84px' }} />
+              </colgroup>
               <thead>
                 <tr>
                   <th>User</th>
@@ -168,43 +180,77 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
               <tbody>
                 {status.requests.map((req) => {
                   const firstMs = req.first_token_at ? Date.parse(req.first_token_at) : 0
+                  const startMs = Date.parse(req.started_at)
                   const streamed = req.streamed_tokens ?? 0
                   const isStreaming = firstMs > 0 || streamed > 0
+                  const ttftMs = firstMs > 0 && Number.isFinite(startMs) ? Math.max(0, firstMs - startMs) : null
+                  const streamDurSec = firstMs > 0 ? Math.max(0, (nowMs - firstMs) / 1000) : 0
+                  const rate = streamDurSec >= 1 && streamed > 0 ? Math.round(streamed / streamDurSec) : null
                   return (
                     <tr key={req.id}>
-                      <td class="cell-main">{req.user_name}</td>
-                      <td class="mono muted">{req.client}</td>
+                      <td class="cell-main cell-ellipsis">{req.user_name}</td>
+                      <td class="mono muted cell-ellipsis">{req.client}</td>
                       <td>
-                        <div class="mono nowrap">{req.model}</div>
+                        <div class="mono cell-ellipsis" title={req.model}>{req.model}</div>
                         {isMultiGroup && req.group && (
                           <div class="cell-sub">{groupNames[req.group] ?? req.group}</div>
                         )}
                       </td>
                       <td>
-                        <span class="live-stage num">
-                          <span
-                            class={`live-pulse-dot ${isStreaming ? 'streaming' : 'waiting'}`}
-                            aria-hidden="true"
-                          />
-                          {isStreaming ? (
-                            <>
-                              <span class="ok">Streaming</span>
-                              {streamed > 0 && (
+                        <LiveHoverCard
+                          trigger={
+                            <span class="live-stage num">
+                              <span
+                                class={`live-pulse-dot ${isStreaming ? 'streaming' : 'waiting'}`}
+                                aria-hidden="true"
+                              />
+                              {isStreaming ? (
                                 <>
-                                  <span class="muted">
-                                    · {streamed.toLocaleString()} chunks
-                                  </span>
-                                  <InfoTip
-                                    text="SSE output chunks received so far. Depending on the backend and speculative decoding, one chunk is roughly 1 to 4 tokens. Exact token counts are reported when the stream finishes."
-                                    label="About streamed chunks"
-                                  />
+                                  <span class="ok">Streaming</span>
+                                  {streamed > 0 && (
+                                    <span class="muted">· {streamed.toLocaleString()} chunks</span>
+                                  )}
                                 </>
+                              ) : (
+                                <span class="warn">In progress</span>
                               )}
-                            </>
-                          ) : (
-                            <span class="warn">In progress</span>
-                          )}
-                        </span>
+                            </span>
+                          }
+                          content={
+                            <div class="live-hover-rows">
+                              <div class="live-hover-title">
+                                {isStreaming ? 'Streaming response' : 'Waiting for first token'}
+                              </div>
+                              {ttftMs !== null && (
+                                <div class="live-hover-row">
+                                  <span class="muted">TTFT</span>
+                                  <span class="num">{formatElapsedMs(ttftMs)}</span>
+                                </div>
+                              )}
+                              {isStreaming && rate !== null && (
+                                <div class="live-hover-row">
+                                  <span class="muted">Rate</span>
+                                  <span class="num">~{rate} chunks/s</span>
+                                </div>
+                              )}
+                              <div class="live-hover-row">
+                                <span class="muted">Elapsed</span>
+                                <span class="num">{formatElapsedSince(req.started_at, nowMs)}</span>
+                              </div>
+                              {req.upstream && (
+                                <div class="live-hover-row">
+                                  <span class="muted">Upstream</span>
+                                  <span class="mono">{req.upstream}</span>
+                                </div>
+                              )}
+                              {isStreaming && (
+                                <div class="live-hover-foot muted">
+                                  1 SSE chunk is roughly 1 to 4 tokens. Exact counts arrive when finished.
+                                </div>
+                              )}
+                            </div>
+                          }
+                        />
                       </td>
                       <td class="right mono num">{formatElapsedSince(req.started_at, nowMs)}</td>
                       <td class="right">
@@ -224,19 +270,44 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
                   const budget = formatWaitBudget(q.queued_at, q.timeout_at)
                   return (
                     <tr key={q.id} class="queued-row">
-                      <td class="cell-main">{q.user_name}</td>
-                      <td class="mono muted">{q.client}</td>
+                      <td class="cell-main cell-ellipsis">{q.user_name}</td>
+                      <td class="mono muted cell-ellipsis">{q.client}</td>
                       <td>
-                        <div class="mono nowrap">{q.model}</div>
+                        <div class="mono cell-ellipsis" title={q.model}>{q.model}</div>
                         {isMultiGroup && q.group && (
                           <div class="cell-sub">{groupNames[q.group] ?? q.group}</div>
                         )}
                       </td>
                       <td>
-                        <span class="live-stage num">
-                          <span class="live-pulse-dot queued" aria-hidden="true" />
-                          <span class="muted">Queued</span>
-                        </span>
+                        <LiveHoverCard
+                          trigger={
+                            <span class="live-stage num">
+                              <span class="live-pulse-dot queued" aria-hidden="true" />
+                              <span class="muted">Queued</span>
+                            </span>
+                          }
+                          content={
+                            <div class="live-hover-rows">
+                              <div class="live-hover-title">Waiting in fair queue</div>
+                              <div class="live-hover-row">
+                                <span class="muted">Waiting</span>
+                                <span class="num">
+                                  {formatElapsedSince(q.queued_at, nowMs)}
+                                  {budget ? ` of ${budget}` : ''}
+                                </span>
+                              </div>
+                              {q.group && (
+                                <div class="live-hover-row">
+                                  <span class="muted">Group</span>
+                                  <span>{groupNames[q.group] ?? q.group}</span>
+                                </div>
+                              )}
+                              <div class="live-hover-foot muted">
+                                Users with fewer running requests go first.
+                              </div>
+                            </div>
+                          }
+                        />
                       </td>
                       <td class="right mono num muted">
                         Waiting {formatElapsedSince(q.queued_at, nowMs)}
@@ -263,7 +334,7 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
 
       <OverviewPulse mode="admin" onNavigate={onNavigate} />
 
-      <section class="panel" aria-label="Recent activity">
+      <section id="recent-activity" class="panel" aria-label="Recent activity">
         <div class="panel-head">
           <h2 class="panel-title">
             Recent Activity
@@ -288,7 +359,15 @@ export function OverviewView({ status, version, nowMs, onNavigate, onRefresh, on
           <div class="empty-state">No requests recorded yet.</div>
         ) : (
           <div class="table-wrap">
-            <table class="data">
+            <table class="data table-fixed" style={{ minWidth: '680px' }}>
+              <colgroup>
+                <col style={{ width: '92px' }} />
+                <col style={{ width: '18%' }} />
+                <col />
+                <col style={{ width: '185px' }} />
+                <col style={{ width: '88px' }} />
+                <col style={{ width: '124px' }} />
+              </colgroup>
               <thead>
                 <tr>
                   <th>Time</th>

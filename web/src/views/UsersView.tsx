@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 
+import { useHashScroll } from '../router'
+import { patchURL } from '../urlState'
+
 import {
   apiRequest,
   deleteUser,
@@ -19,8 +22,10 @@ import { formatAge, formatClockWithRemaining, formatElapsedMs, formatTokens } fr
 
 interface UsersViewProps {
   status: Status
+  search?: string
+  hash?: string
   nowMs: number
-  onNavigate: (to: string) => void
+  onNavigate: (to: string, replace?: boolean) => void
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
   onPreviewUser: (userId: string) => void
@@ -56,17 +61,36 @@ function userBadgeInfo(user: User, maintenance: boolean): { tone: string; label:
   }
 }
 
-export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPreviewUser }: UsersViewProps) {
-  const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState<'all' | 'paused' | 'auto'>('all')
+export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, onNavigate, onRefresh, onNotify, onPreviewUser }: UsersViewProps) {
+  const urlParams = useMemo(() => new URLSearchParams(routeSearch), [routeSearch])
+  const urlQuery = urlParams.get('q') ?? ''
+  const rawFilter = urlParams.get('filter')
+  const filter: 'all' | 'paused' | 'auto' =
+    rawFilter === 'paused' || rawFilter === 'auto' ? rawFilter : 'all'
+  const selectedUserId = urlParams.get('user') || null
+
+  const [search, setSearch] = useState(urlQuery)
   const [openMenu, setOpenMenu] = useState<{ userId: string; kind: 'reserve' | 'pause' } | null>(null)
   const [duration, setDuration] = useState('2h')
   const [reason, setReason] = useState('')
   const [busyUser, setBusyUser] = useState<string | null>(null)
-  const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
   const [userEvents, setUserEvents] = useState<ActivityEvent[]>([])
   const [renamingUserId, setRenamingUserId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+
+  useHashScroll(hash)
+
+  useEffect(() => {
+    setSearch(urlQuery)
+  }, [urlQuery])
+
+  const setFilter = (next: 'all' | 'paused' | 'auto') => {
+    onNavigate(patchURL('/users', routeSearch, { filter: next === 'all' ? null : next }, hash), true)
+  }
+
+  const setSelectedUserId = (id: string | null, replace = false) => {
+    onNavigate(patchURL('/users', routeSearch, { user: id }, hash), replace)
+  }
 
   const defaultCooldown = status.auto_reserve_cooldown || '10m'
   const globalSelfReserveSecs = status.member_reservation_max_duration_seconds ?? 0
@@ -346,7 +370,11 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
             class="input sm"
             placeholder="Filter users or clients..."
             value={search}
-            onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+            onInput={(e) => {
+              const val = (e.currentTarget as HTMLInputElement).value
+              setSearch(val)
+              onNavigate(patchURL('/users', routeSearch, { q: val || null }, hash), true)
+            }}
           />
           <div class="seg" role="group" aria-label="User filter">
             <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
@@ -388,9 +416,9 @@ export function UsersView({ status, nowMs, onNavigate, onRefresh, onNotify, onPr
         </div>
       </div>
 
-      <section class="panel">
+      <section id="users" class="panel">
         <div class="table-wrap">
-          <table class="data users-table">
+          <table class="data users-table table-fixed">
             <colgroup>
               <col style={{ width: '22%' }} />
               <col style={{ width: '20%' }} />

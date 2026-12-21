@@ -9,9 +9,10 @@ import { StatusStrip } from './components/StatusStrip'
 import { Tabs } from './components/Tabs'
 import { ToastStack, type ToastItem } from './components/Toast'
 import type { MemberStatus } from './portalApi'
-import { normalizePath, useRoute, type RoutePath } from './router'
+import { normalizePath, useRoute } from './router'
 import { isPortalScope } from './scope'
 import { useNow, usePortalStatusPoller, useStatusPoller } from './state'
+import { buildPreviewURL, parsePreviewParams } from './urlState'
 import { ActivityView } from './views/ActivityView'
 import { ConnectView } from './views/ConnectView'
 import { ModelsView } from './views/ModelsView'
@@ -116,6 +117,8 @@ function PortalApp() {
       {route.path === '/' && (
         <PortalOverviewView
           status={status}
+          search={route.search}
+          hash={route.hash}
           nowMs={nowMs}
           onRefresh={refresh}
           onNotify={notify}
@@ -132,6 +135,7 @@ function PortalApp() {
         <ConnectView
           status={status}
           search={route.search}
+          hash={route.hash}
           nowMs={nowMs}
           onRefresh={refresh}
           onNotify={notify}
@@ -150,20 +154,31 @@ function AdminApp() {
   const { status, error, version, serverOffsetMs, refresh } = useStatusPoller()
   const nowMs = useNow(1000) + serverOffsetMs
   const { toasts, dismissToast, notify } = useToasts()
-  const [previewUserId, setPreviewUserId] = useState<string | null>(null)
   const [previewStatus, setPreviewStatus] = useState<MemberStatus | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
-  const [previewRoute, setPreviewRoute] = useState<{ path: RoutePath; search: string }>({
-    path: '/',
-    search: '',
-  })
 
-  const enterPreview = useCallback((userId: string) => {
-    setPreviewUserId(userId)
+  const { previewUser: previewUserId, previewTo } = parsePreviewParams(route.search)
+  const previewParsedURL = new URL(previewTo, window.location.origin)
+  const previewRoute = {
+    path: normalizePath(previewParsedURL.pathname, true),
+    search: previewParsedURL.search,
+    hash: previewParsedURL.hash,
+  }
+
+  const enterPreview = useCallback(
+    (userId: string) => {
+      setPreviewStatus(null)
+      setPreviewError(null)
+      navigate(buildPreviewURL(userId))
+    },
+    [navigate],
+  )
+
+  const exitPreview = useCallback(() => {
     setPreviewStatus(null)
     setPreviewError(null)
-    setPreviewRoute({ path: '/', search: '' })
-  }, [])
+    navigate('/')
+  }, [navigate])
 
   useEffect(() => {
     if (!previewUserId) {
@@ -187,13 +202,15 @@ function AdminApp() {
     return () => controller.abort()
   }, [previewUserId, version])
 
-  const previewNavigate = useCallback((to: string) => {
-    const url = new URL(to, window.location.origin)
-    setPreviewRoute({
-      path: normalizePath(url.pathname, true),
-      search: url.search,
-    })
-  }, [])
+  const previewNavigate = useCallback(
+    (to: string, replace = false) => {
+      if (!previewUserId) {
+        return
+      }
+      navigate(buildPreviewURL(previewUserId, to), replace)
+    },
+    [navigate, previewUserId],
+  )
 
   if (!status) {
     return (
@@ -220,7 +237,7 @@ function AdminApp() {
               <span class="badge purple">PREVIEW</span>
               <span class="cell-main">Viewing portal as {previewUserId}</span>
             </div>
-            <button type="button" class="btn sm" onClick={() => setPreviewUserId(null)}>
+            <button type="button" class="btn sm" onClick={exitPreview}>
               Back to Admin
             </button>
           </div>
@@ -250,10 +267,9 @@ function AdminApp() {
               onChange={(e) => {
                 const next = (e.currentTarget as HTMLSelectElement).value
                 if (next) {
-                  setPreviewUserId(next)
                   setPreviewStatus(null)
                   setPreviewError(null)
-                  setPreviewRoute((prev) => ({ path: prev.path, search: '' }))
+                  navigate(buildPreviewURL(next, previewTo), true)
                 }
               }}
             >
@@ -266,7 +282,7 @@ function AdminApp() {
             </select>
             <span class="muted">Read-only preview</span>
           </div>
-          <button type="button" class="btn sm" onClick={() => setPreviewUserId(null)}>
+          <button type="button" class="btn sm" onClick={exitPreview}>
             Back to Admin
           </button>
         </div>
@@ -293,6 +309,8 @@ function AdminApp() {
         {previewRoute.path === '/' && (
           <PortalOverviewView
             status={previewStatus}
+            search={previewRoute.search}
+            hash={previewRoute.hash}
             nowMs={nowMs}
             previewMode
             onRefresh={refresh}
@@ -321,6 +339,7 @@ function AdminApp() {
           <ConnectView
             status={previewStatus}
             search={previewRoute.search}
+            hash={previewRoute.hash}
             nowMs={nowMs}
             previewMode
             onNotify={notify}
@@ -343,7 +362,7 @@ function AdminApp() {
         onNotify={notify}
         onPreviewUser={enterPreview}
       />
-      <StatusStrip status={status} nowMs={nowMs} onRefresh={refresh} onNotify={notify} />
+      <StatusStrip status={status} nowMs={nowMs} onRefresh={refresh} onNotify={notify} onNavigate={navigate} />
       <Tabs
         active={route.path}
         userCount={status.users.length}
@@ -366,6 +385,7 @@ function AdminApp() {
         <OverviewView
           status={status}
           version={version}
+          hash={route.hash}
           nowMs={nowMs}
           onNavigate={navigate}
           onRefresh={refresh}
@@ -375,6 +395,8 @@ function AdminApp() {
       {route.path === '/users' && (
         <UsersView
           status={status}
+          search={route.search}
+          hash={route.hash}
           nowMs={nowMs}
           onNavigate={navigate}
           onRefresh={refresh}
@@ -383,7 +405,15 @@ function AdminApp() {
         />
       )}
       {route.path === '/models' && (
-        <ModelsView status={status} nowMs={nowMs} onRefresh={refresh} onNotify={notify} />
+        <ModelsView
+          status={status}
+          search={route.search}
+          hash={route.hash}
+          nowMs={nowMs}
+          onNavigate={navigate}
+          onRefresh={refresh}
+          onNotify={notify}
+        />
       )}
       {route.path === '/activity' && (
         <ActivityView status={status} search={route.search} nowMs={nowMs} onNavigate={navigate} />
@@ -392,9 +422,24 @@ function AdminApp() {
         <LazyUsageView status={status} search={route.search} onNavigate={navigate} />
       )}
       {route.path === '/connect' && (
-        <ConnectView adminStatus={status} search={route.search} nowMs={nowMs} onNotify={notify} onNavigate={navigate} />
+        <ConnectView
+          adminStatus={status}
+          search={route.search}
+          hash={route.hash}
+          nowMs={nowMs}
+          onNotify={notify}
+          onNavigate={navigate}
+        />
       )}
-      {route.path === '/settings' && <SettingsView status={status} />}
+      {route.path === '/settings' && (
+        <SettingsView
+          status={status}
+          search={route.search}
+          hash={route.hash}
+          nowMs={nowMs}
+          onNavigate={navigate}
+        />
+      )}
 
       <footer class="footer">kapi {status.version}</footer>
       <ToastStack items={toasts} onDismiss={dismissToast} />

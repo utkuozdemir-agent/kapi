@@ -1,12 +1,19 @@
+import { useState } from 'preact/hooks'
+
 import type { Status } from '../api'
 import { formatGiB, upstreamTypeLabel } from '../format'
+import { buildMemorySegments } from '../memorySegments'
+import { buildURL } from '../urlState'
 import { InfoTip } from './InfoTip'
+import { LiveHoverCard } from './LiveHoverCard'
 
 interface UpstreamRuntimePanelProps {
   status: Status
+  onNavigate?: (to: string) => void
 }
 
-export function UpstreamRuntimePanel({ status }: UpstreamRuntimePanelProps) {
+export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePanelProps) {
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null)
   const list =
     status.upstreams && status.upstreams.length > 0 ? status.upstreams : [status.upstream]
   const reporting = list.filter((u) => Boolean(u.runtime))
@@ -15,7 +22,7 @@ export function UpstreamRuntimePanel({ status }: UpstreamRuntimePanelProps) {
   }
 
   return (
-    <section class="panel" aria-label="Upstream runtime">
+    <section id="runtime" class="panel" aria-label="Upstream runtime">
       <div class="panel-head">
         <h2 class="panel-title">
           Upstream Runtime
@@ -43,54 +50,240 @@ export function UpstreamRuntimePanel({ status }: UpstreamRuntimePanelProps) {
           const barPct = hasLimit ? Math.max(0, Math.min(100, rawPct)) : 0
           const memUnit = u.type === 'ollama' ? 'VRAM' : 'memory'
 
+          const segLayout = hasLimit
+            ? buildMemorySegments(
+                used,
+                limit,
+                knownModels.map((m) => ({
+                  id: m.id,
+                  state: m.runtime!.state,
+                  memoryBytes: m.runtime!.memory_bytes,
+                })),
+              )
+            : null
+          const useSegmented = Boolean(segLayout && segLayout.segments.length > 0)
+
           return (
             <div key={id} class="upstream-runtime-row">
               <div class="upstream-runtime-meta">
                 <div class="upstream-runtime-name">
-                  <span class="cell-main">{label}</span>
+                  {onNavigate ? (
+                    <a
+                      href={buildURL('/settings', { upstream: id })}
+                      class="cell-main link-plain"
+                      onClick={(e) => {
+                        e.preventDefault()
+                        onNavigate(buildURL('/settings', { upstream: id }))
+                      }}
+                    >
+                      {label}
+                    </a>
+                  ) : (
+                    <span class="cell-main">{label}</span>
+                  )}
                   {u.type && <span class="pill">{upstreamTypeLabel(u.type)}</span>}
                 </div>
                 {!rt.error && knownModels.length > 0 ? (
-                  <span class="muted upstream-runtime-sub num">
-                    {allKnown
-                      ? `${loadedCount} / ${modelsForUpstream.length} loaded`
-                      : `${loadedCount} reported loaded`}
-                    {loadingCount > 0 ? ` · ${loadingCount} loading` : ''}
-                  </span>
-                ) : null}
-              </div>
-
-              <div class="upstream-runtime-meter">
-                {rt.error ? (
-                  <span class="muted mono upstream-runtime-err" title={rt.error}>
-                    {rt.error}
-                  </span>
-                ) : hasLimit ? (
-                  <>
-                    <div
-                      class="memory-track"
-                      role="progressbar"
-                      aria-label={`${label} memory`}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round(barPct)}
+                  onNavigate ? (
+                    <a
+                      href={buildURL('/models', { upstream: id })}
+                      class="muted upstream-runtime-sub num link-plain"
+                      onClick={(e) => {
+                        e.preventDefault()
+                        onNavigate(buildURL('/models', { upstream: id }))
+                      }}
                     >
-                      <div class="memory-fill" style={{ width: `${barPct}%` }} />
-                    </div>
-                    <span class="upstream-runtime-mem num">
-                      {formatGiB(used)} / {formatGiB(limit)}{' '}
-                      <span class="muted">({Math.round(rawPct)}%)</span>
-                    </span>
-                  </>
-                ) : used !== undefined ? (
-                  used === 0 && loadedCount > 0 && u.type === 'ollama' ? (
-                    <span class="upstream-runtime-mem muted">CPU only</span>
+                      {allKnown
+                        ? `${loadedCount} / ${modelsForUpstream.length} loaded`
+                        : `${loadedCount} reported loaded`}
+                      {loadingCount > 0 ? ` · ${loadingCount} loading` : ''}
+                    </a>
                   ) : (
-                    <span class="upstream-runtime-mem num">
-                      {formatGiB(used)} <span class="muted">{memUnit}</span>
+                    <span class="muted upstream-runtime-sub num">
+                      {allKnown
+                        ? `${loadedCount} / ${modelsForUpstream.length} loaded`
+                        : `${loadedCount} reported loaded`}
+                      {loadingCount > 0 ? ` · ${loadingCount} loading` : ''}
                     </span>
                   )
                 ) : null}
+              </div>
+
+              <div class="upstream-runtime-meter-wrap">
+                <div class="upstream-runtime-meter">
+                  {rt.error ? (
+                    <span class="muted mono upstream-runtime-err" title={rt.error}>
+                      {rt.error}
+                    </span>
+                  ) : hasLimit ? (
+                    <>
+                      {useSegmented && segLayout ? (
+                        <div
+                          class="memory-track segmented"
+                          role="progressbar"
+                          aria-label={`${label} memory breakdown`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(barPct)}
+                        >
+                          {segLayout.segments.map((seg) => {
+                            const segKey = `${id}:${seg.key}`
+                            const dimmed = hoveredKey !== null && hoveredKey !== segKey
+                            const active = hoveredKey === segKey
+                            const targetURL =
+                              seg.kind === 'model' && seg.modelId
+                                ? buildURL('/models', { q: seg.modelId })
+                                : null
+                            const segEl = (
+                              <div
+                                class={`memory-seg${dimmed ? ' dimmed' : ''}${active ? ' active' : ''}${targetURL && onNavigate ? ' clickable' : ''}`}
+                                style={{
+                                  width: `${seg.widthPct}%`,
+                                  background: seg.colorVar,
+                                }}
+                                onMouseEnter={() => setHoveredKey(segKey)}
+                                onMouseLeave={() => setHoveredKey((prev) => (prev === segKey ? null : prev))}
+                                onClick={
+                                  targetURL && onNavigate
+                                    ? () => onNavigate(targetURL)
+                                    : undefined
+                                }
+                              />
+                            )
+                            return (
+                              <LiveHoverCard
+                                key={segKey}
+                                triggerClass="memory-seg-wrap"
+                                trigger={segEl}
+                                content={
+                                  <div class="live-hover-rows">
+                                    <div class="live-hover-title">
+                                      <span class="memory-dot" style={{ background: seg.colorVar }} />
+                                      <span class={seg.kind === 'model' ? 'mono' : ''}>
+                                        {seg.modelId ?? seg.label}
+                                      </span>
+                                    </div>
+                                    <div class="live-hover-row">
+                                      <span class="muted">Memory</span>
+                                      <span class="num">
+                                        {formatGiB(seg.bytes)} ({seg.shareOfLimitPct.toFixed(1)}%)
+                                      </span>
+                                    </div>
+                                    {seg.state && (
+                                      <div class="live-hover-row">
+                                        <span class="muted">State</span>
+                                        <span>{seg.state === 'loading' ? 'Loading' : 'Loaded'}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                }
+                              />
+                            )
+                          })}
+                          {segLayout.freeBytes > 0 && (
+                            <LiveHoverCard
+                              triggerClass="memory-seg-free-wrap"
+                              trigger={<div class="memory-seg-free" />}
+                              content={
+                                <div class="live-hover-rows">
+                                  <div class="live-hover-title">Free memory</div>
+                                  <div class="live-hover-row">
+                                    <span class="muted">Available</span>
+                                    <span class="num">
+                                      {formatGiB(segLayout.freeBytes)} ({segLayout.freePct.toFixed(1)}%)
+                                    </span>
+                                  </div>
+                                </div>
+                              }
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <LiveHoverCard
+                          triggerClass="memory-track-hover"
+                          trigger={
+                            <div
+                              class="memory-track"
+                              role="progressbar"
+                              aria-label={`${label} memory`}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-valuenow={Math.round(barPct)}
+                            >
+                              <div class="memory-fill" style={{ width: `${barPct}%` }} />
+                            </div>
+                          }
+                          content={
+                            <div class="live-hover-rows">
+                              <div class="live-hover-title">{label} memory</div>
+                              <div class="live-hover-row">
+                                <span class="muted">Used</span>
+                                <span class="num">{formatGiB(used)}</span>
+                              </div>
+                              <div class="live-hover-row">
+                                <span class="muted">Free</span>
+                                <span class="num">{formatGiB(Math.max(0, limit - used))}</span>
+                              </div>
+                            </div>
+                          }
+                        />
+                      )}
+                      <span class="upstream-runtime-mem num">
+                        {formatGiB(used)} / {formatGiB(limit)}{' '}
+                        <span class="muted">({Math.round(rawPct)}%)</span>
+                      </span>
+                    </>
+                  ) : used !== undefined ? (
+                    used === 0 && loadedCount > 0 && u.type === 'ollama' ? (
+                      <span class="upstream-runtime-mem muted">CPU only</span>
+                    ) : (
+                      <span class="upstream-runtime-mem num">
+                        {formatGiB(used)} <span class="muted">{memUnit}</span>
+                      </span>
+                    )
+                  ) : null}
+                </div>
+
+                {useSegmented && segLayout && (
+                  <div class="memory-legend">
+                    {segLayout.segments.map((seg) => {
+                      const segKey = `${id}:${seg.key}`
+                      const dimmed = hoveredKey !== null && hoveredKey !== segKey
+                      const targetURL =
+                        seg.kind === 'model' && seg.modelId
+                          ? buildURL('/models', { q: seg.modelId })
+                          : null
+                      if (targetURL && onNavigate) {
+                        return (
+                          <button
+                            key={segKey}
+                            type="button"
+                            class={`memory-legend-item clickable num${dimmed ? ' dimmed' : ''}`}
+                            onMouseEnter={() => setHoveredKey(segKey)}
+                            onMouseLeave={() => setHoveredKey((prev) => (prev === segKey ? null : prev))}
+                            onClick={() => onNavigate(targetURL)}
+                          >
+                            <span class="memory-dot" style={{ background: seg.colorVar }} />
+                            <span>{seg.label}</span>
+                            <span class="muted">{formatGiB(seg.bytes)}</span>
+                          </button>
+                        )
+                      }
+                      return (
+                        <span
+                          key={segKey}
+                          class={`memory-legend-item num${dimmed ? ' dimmed' : ''}`}
+                          onMouseEnter={() => setHoveredKey(segKey)}
+                          onMouseLeave={() => setHoveredKey((prev) => (prev === segKey ? null : prev))}
+                        >
+                          <span class="memory-dot" style={{ background: seg.colorVar }} />
+                          <span>{seg.label}</span>
+                          <span class="muted">{formatGiB(seg.bytes)}</span>
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )

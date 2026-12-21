@@ -101,6 +101,9 @@ interface ParsedUsageParams {
   stream: '' | 'true' | 'false'
   shared: boolean
   previewUser: string
+  timelineMetric: TimelineMetric
+  leaderMetric: LeaderboardMetric
+  modelMetric: ModelChartMetric
 }
 
 function parseParams(search: string, isPortal: boolean): ParsedUsageParams {
@@ -119,6 +122,22 @@ function parseParams(search: string, isPortal: boolean): ParsedUsageParams {
   const rawStream = p.get('stream')
   const stream: '' | 'true' | 'false' =
     rawStream === 'true' || rawStream === 'false' ? rawStream : ''
+  const rawTimeline = p.get('timeline')
+  const timelineMetric: TimelineMetric =
+    rawTimeline === 'requests' ||
+    rawTimeline === 'cache' ||
+    rawTimeline === 'active' ||
+    rawTimeline === 'ttft' ||
+    rawTimeline === 'decode' ||
+    rawTimeline === 'issues'
+      ? rawTimeline
+      : 'tokens'
+  const rawLeader = p.get('leader')
+  const leaderMetric: LeaderboardMetric =
+    rawLeader === 'requests' || rawLeader === 'active' ? rawLeader : 'tokens'
+  const rawModelMetric = p.get('models_metric')
+  const modelMetric: ModelChartMetric =
+    rawModelMetric === 'ttft' || rawModelMetric === 'tokens' ? rawModelMetric : 'decode'
   return {
     range,
     groupBy,
@@ -130,6 +149,9 @@ function parseParams(search: string, isPortal: boolean): ParsedUsageParams {
     stream,
     shared: p.get('shared') === '1',
     previewUser: isPortal ? '' : (p.get('as') ?? ''),
+    timelineMetric,
+    leaderMetric,
+    modelMetric,
   }
 }
 
@@ -146,6 +168,9 @@ function buildUsageSearch(params: ParsedUsageParams, isPortal: boolean): string 
   if (params.stream) p.set('stream', params.stream)
   if (params.shared) p.set('shared', '1')
   if (!isPortal && params.shared && params.previewUser) p.set('as', params.previewUser)
+  if (params.timelineMetric !== 'tokens') p.set('timeline', params.timelineMetric)
+  if (params.leaderMetric !== 'tokens') p.set('leader', params.leaderMetric)
+  if (params.modelMetric !== 'decode') p.set('models_metric', params.modelMetric)
   const qs = p.toString()
   return qs ? `?${qs}` : ''
 }
@@ -199,9 +224,20 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const [timelineMetric, setTimelineMetric] = useState<TimelineMetric>('tokens')
-  const [leaderMetric, setLeaderMetric] = useState<LeaderboardMetric>('tokens')
-  const [modelMetric, setModelMetric] = useState<ModelChartMetric>('decode')
+  const updateParams = useCallback(
+    (patch: Partial<ParsedUsageParams>) => {
+      const next = { ...params, ...patch }
+      onNavigate(`/usage${buildUsageSearch(next, isPortal)}`, true)
+    },
+    [params, onNavigate, isPortal],
+  )
+
+  const timelineMetric = params.timelineMetric
+  const leaderMetric = params.leaderMetric
+  const modelMetric = params.modelMetric
+  const setTimelineMetric = (next: TimelineMetric) => updateParams({ timelineMetric: next })
+  const setLeaderMetric = (next: LeaderboardMetric) => updateParams({ leaderMetric: next })
+  const setModelMetric = (next: ModelChartMetric) => updateParams({ modelMetric: next })
   const refreshCtrlRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
@@ -211,17 +247,9 @@ export function UsageView({ status, portalStatus, previewMode = false, search, o
       timelineMetric !== 'requests' &&
       timelineMetric !== 'cache'
     ) {
-      setTimelineMetric('tokens')
+      updateParams({ timelineMetric: 'tokens' })
     }
-  }, [params.shared, timelineMetric])
-
-  const updateParams = useCallback(
-    (patch: Partial<ParsedUsageParams>) => {
-      const next = { ...params, ...patch }
-      onNavigate(`/usage${buildUsageSearch(next, isPortal)}`, true)
-    },
-    [params, onNavigate, isPortal],
-  )
+  }, [params.shared, timelineMetric, updateParams])
 
   const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), [])
 

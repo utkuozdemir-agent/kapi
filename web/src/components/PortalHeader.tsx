@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks'
 
 import type { MemberStatus } from '../portalApi'
 import { copyTextToClipboard, portalBaseURL } from '../portalBaseUrl'
+import { buildURL } from '../urlState'
 import { ThemeToggle } from './ThemeToggle'
 import { UpstreamChip } from './UpstreamChip'
 
@@ -60,6 +61,7 @@ export function PortalHeader({ status, previewMode, onNavigate, onNotify }: Port
           fallbackModelCount={status.models.filter((m) => m.enabled).length}
           groupNames={groupNames}
           showGroups={showGroups}
+          onSelectUpstream={(id) => onNavigate(buildURL('/', { upstream: id }, 'models'))}
         />
         {proxyURL && (
           <button
