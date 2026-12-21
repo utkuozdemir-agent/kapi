@@ -1151,6 +1151,10 @@ func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.G
 			Max:      g.MaxConcurrentRequests,
 		},
 	}
+	if g.QueuedRequests > 0 {
+		q := g.QueuedRequests
+		gs.QueuedRequests = &q
+	}
 
 	gs.Reservation = apiGroupReservation(g, defaultCooldown)
 
@@ -1187,6 +1191,7 @@ func apiGroupReservation(g policy.GroupSnapshot, defaultCooldown time.Duration) 
 			t := time.Unix(g.ReservationUntil, 0).UTC()
 			r.Until = &t
 		}
+		r.MaxUntil = g.AutoReserveMaxUntil
 	} else if g.ReservationUntil > 0 {
 		t := time.Unix(g.ReservationUntil, 0).UTC()
 		r.Until = &t

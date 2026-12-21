@@ -1326,9 +1326,10 @@ func (s *Server) handleInference(
 	}
 
 	target := s.upstreamForModel(meta.Model)
-	forwardBody := s.rewriteInferenceBody(target, spec, body, &meta)
-
-	deadline := time.Now().Add(s.cfg.Policy.DrainRetryTimeout)
+	var (
+		rewrittenBody []byte
+		deadline      time.Time
+	)
 
 	for attempt := range 2 {
 		retry := s.runInferenceAttempt(
@@ -1340,10 +1341,12 @@ func (s *Server) handleInference(
 			spec,
 			meta.Model,
 			meta.Stream,
-			forwardBody,
+			body,
+			&meta,
+			&rewrittenBody,
 			forwardContentType,
 			startedAt,
-			deadline,
+			&deadline,
 			attempt == 0,
 		)
 		if !retry {
@@ -1421,10 +1424,12 @@ func (s *Server) runInferenceAttempt(
 	spec routeSpec,
 	model string,
 	stream bool,
-	forwardBody []byte,
+	rawBody []byte,
+	meta *usage.RequestMeta,
+	rewrittenBody *[]byte,
 	forwardContentType string,
 	startedAt time.Time,
-	deadline time.Time,
+	deadline *time.Time,
 	canRetry bool,
 ) bool {
 	endpoint := spec.Endpoint
@@ -1436,22 +1441,30 @@ func (s *Server) runInferenceAttempt(
 		return false
 	}
 
-	dec, lease := s.engine.AdmitWithOptions(
-		cl.userID,
-		cl.id,
-		model,
-		cancel,
-		policy.AdmitOptions{
-			ExemptConcurrency: spec.ExemptConcurrency,
-			Group:             target.groupID,
-			Upstream:          target.id,
-			Kind:              string(spec.Kind),
-		},
+	opts := policy.AdmitOptions{
+		ExemptConcurrency: spec.ExemptConcurrency,
+		Group:             target.groupID,
+		Upstream:          target.id,
+		Kind:              string(spec.Kind),
+		BodyBytes:         len(rawBody),
+	}
+	var (
+		dec   policy.Decision
+		lease *policy.Lease
 	)
+	if canRetry {
+		dec, lease = s.engine.AdmitWait(r.Context(), cl.userID, cl.id, model, cancel, opts)
+	} else {
+		dec, lease = s.engine.AdmitWithOptions(cl.userID, cl.id, model, cancel, opts)
+	}
 	if !dec.Allowed {
 		reasonDetail := dec.AdminMessage
 		if reasonDetail == "" {
 			reasonDetail = dec.Message
+		}
+		var waitDur time.Duration
+		if dec.Reason == "client_canceled" {
+			waitDur = time.Since(startedAt)
 		}
 		s.recordRequest(cl, activity.Record{
 			Upstream:     target.id,
@@ -1467,6 +1480,7 @@ func (s *Server) runInferenceAttempt(
 			Denied:       true,
 			Reason:       dec.Reason,
 			ReasonDetail: reasonDetail,
+			Duration:     waitDur,
 		})
 		s.logger.Info("request denied",
 			"user", cl.userName,
@@ -1476,6 +1490,9 @@ func (s *Server) runInferenceAttempt(
 			"status", dec.HTTPStatus,
 			"reason", dec.Reason,
 		)
+		if dec.Reason == "client_canceled" {
+			return false
+		}
 		writeRateLimitHeaders(w, dec.ConcurrencyLimit, dec.ConcurrencyAvailable)
 		if dec.RetryAfterSeconds > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(dec.RetryAfterSeconds))
@@ -1492,6 +1509,13 @@ func (s *Server) runInferenceAttempt(
 		return false
 	}
 	defer lease.Release()
+	if deadline.IsZero() {
+		*deadline = time.Now().Add(s.cfg.Policy.DrainRetryTimeout)
+	}
+	if *rewrittenBody == nil {
+		*rewrittenBody = s.rewriteInferenceBody(target, spec, rawBody, meta)
+	}
+	forwardBody := *rewrittenBody
 	runtimeState := string(s.engine.ModelRuntimeStateForUpstream(target.id, model))
 	admittedAt := lease.StartedAt()
 
@@ -1520,11 +1544,11 @@ func (s *Server) runInferenceAttempt(
 		lease.AutoReserved() &&
 		slices.Contains(target.retryOnStatus, resp.StatusCode) &&
 		s.engine.HasOtherActiveRequestsInGroup(target.groupID, cl.userID) &&
-		time.Now().Before(deadline) {
+		time.Now().Before(*deadline) {
 		_ = resp.Body.Close()
 		lease.Release()
 
-		return s.waitForDrainRetry(w, r, target, cl, listener, spec, model, startedAt, deadline)
+		return s.waitForDrainRetry(w, r, target, cl, listener, spec, model, startedAt, *deadline)
 	}
 
 	s.relayResponse(
@@ -2109,9 +2133,13 @@ func (s *Server) relaySSE(
 	}
 
 	sum := obs.Finish()
+	ttftStart := lease.StartedAt()
+	if ttftStart.IsZero() {
+		ttftStart = startedAt
+	}
 	var ttft time.Duration
-	if !sum.FirstTokenAt.IsZero() && sum.FirstTokenAt.After(startedAt) {
-		ttft = sum.FirstTokenAt.Sub(startedAt)
+	if !sum.FirstTokenAt.IsZero() && sum.FirstTokenAt.After(ttftStart) {
+		ttft = sum.FirstTokenAt.Sub(ttftStart)
 	}
 	ttftSec := ttft.Seconds()
 

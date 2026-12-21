@@ -270,6 +270,8 @@ export interface components {
             available_at?: string;
             indefinite?: boolean;
             concurrency: components["schemas"]["Concurrency"];
+            /** @description Number of inference requests currently waiting in this group's fair queue. */
+            queued_requests?: number;
             reservation?: components["schemas"]["MemberReservation"];
         };
         MemberUpstream: {
@@ -298,6 +300,11 @@ export interface components {
             in_use?: boolean;
             /** @description Auto-Reserve only. How long it is held after the holder's last triggering request ends. */
             cooldown?: components["schemas"]["Duration"];
+            /**
+             * Format: date-time
+             * @description Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+             */
+            max_until?: string;
         };
         MemberModel: {
             id: string;

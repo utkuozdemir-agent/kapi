@@ -132,6 +132,7 @@ type AdmitOptions struct {
 	Group             string
 	Upstream          string
 	Kind              string
+	BodyBytes         int
 }
 
 // ActiveKey identifies a (user, client, model) tuple for active metrics.
@@ -338,6 +339,8 @@ type GroupSnapshot struct {
 	MaxConcurrentRequests     int
 	CountedActiveInFlight     int
 	TotalActiveInFlight       int
+	QueuedRequests            int
+	AutoReserveMaxUntil       *time.Time
 	ReservationState          ReservationState
 	ReservationHolderID       string
 	ReservationHolder         string
@@ -427,6 +430,10 @@ type Engine struct {
 	active                  map[uint64]*activeReq
 	completedSeconds        map[ActiveKey]float64
 	drainCh                 chan struct{}
+	waiters                 map[string][]*queueWaiter
+	nextWaiterSeq           uint64
+	queuedBodyBytes         int64
+	groupEWMA               map[string]*ewmaDuration
 
 	userLastActive      map[string]time.Time
 	userSessionReqs     map[string]int64
@@ -487,6 +494,8 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		active:                  make(map[uint64]*activeReq),
 		completedSeconds:        make(map[ActiveKey]float64),
 		drainCh:                 make(chan struct{}),
+		waiters:                 make(map[string][]*queueWaiter),
+		groupEWMA:               make(map[string]*ewmaDuration),
 		userLastActive:          make(map[string]time.Time),
 		userSessionReqs:         make(map[string]int64),
 		userSessionToks:         make(map[string]int64),
@@ -1121,7 +1130,16 @@ func (e *Engine) AdmitWithOptions(
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	now := e.now()
+	return e.admitLocked(userID, clientID, model, cancel, opts, e.now(), false)
+}
+
+func (e *Engine) admitLocked(
+	userID, clientID, model string,
+	cancel context.CancelFunc,
+	opts AdmitOptions,
+	now time.Time,
+	fromQueue bool,
+) (Decision, *Lease) {
 	e.expireLocked(now)
 
 	groupID := e.resolveAdmitGroupLocked(model, opts)
@@ -1225,16 +1243,9 @@ func (e *Engine) AdmitWithOptions(
 
 	// Step 4.5: Group concurrency cap (checked before mutating Auto-Reserve).
 	maxConc := e.groupMaxConcurrentLocked(groupID)
-	if !opts.ExemptConcurrency && maxConc > 0 && e.countedActiveInGroupLocked(groupID) >= maxConc {
-		secs := nextCapacityRetryAfterSecs()
-
-		return Decision{
-			HTTPStatus:        http.StatusServiceUnavailable,
-			Reason:            "server_busy",
-			Message:           fmt.Sprintf("%s is at capacity, retry in %ds", targetLabel, secs),
-			RetryAfterSeconds: secs,
-			ConcurrencyLimit:  maxConc,
-		}, nil
+	if !opts.ExemptConcurrency && maxConc > 0 &&
+		(e.countedActiveInGroupLocked(groupID) >= maxConc || (!fromQueue && len(e.waiters[groupID]) > 0)) {
+		return e.capacityDeniedLocked(groupID, targetLabel, maxConc, now), nil
 	}
 
 	if preemptMemberAuto {
@@ -1372,6 +1383,9 @@ func (e *Engine) release(reqID uint64) {
 		}
 		e.completedSeconds[key] += elapsed
 		e.recordBudgetUsageLocked(req.userID, now, elapsedDur)
+		if !req.exemptConcurrency {
+			e.recordGroupDurationLocked(req.groupID, elapsed)
+		}
 	}
 
 	e.releaseAutoReserveLocked(req, now)
@@ -1390,6 +1404,7 @@ func (e *Engine) release(reqID uint64) {
 		}
 	}
 
+	e.dispatchLocked(req.groupID, now)
 	e.notifyDrainLocked()
 }
 
@@ -3164,6 +3179,7 @@ func (e *Engine) buildGroupSnapshotLocked(g config.NamedGroup, now time.Time) Gr
 		MaxConcurrentRequests: g.MaxConcurrentRequests,
 		CountedActiveInFlight: e.countedActiveInGroupLocked(g.ID),
 		TotalActiveInFlight:   e.totalActiveInGroupLocked(g.ID),
+		QueuedRequests:        len(e.waiters[g.ID]),
 		ReservationState:      ReservationOpen,
 	}
 
@@ -3191,6 +3207,10 @@ func (e *Engine) buildGroupSnapshotLocked(g config.NamedGroup, now time.Time) Gr
 		gs.AutoReserveActive = ar.activeClients > 0
 		gs.AutoReserveHolderCooldown = e.userAutoReserveCooldownLocked(ar.userID)
 		gs.ReservationUntil = e.autoReserveUntilInGroupLocked(g.ID, now).Unix()
+		if !ar.maxUntil.IsZero() {
+			mu := ar.maxUntil
+			gs.AutoReserveMaxUntil = &mu
+		}
 	}
 
 	return gs

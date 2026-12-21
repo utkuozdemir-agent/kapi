@@ -500,9 +500,12 @@ type MemberGroupStatus struct {
 	Id          ID                      `json:"id"`
 	Indefinite  *bool                   `json:"indefinite,omitempty"`
 	Name        string                  `json:"name"`
-	Reason      *string                 `json:"reason,omitempty"`
-	Reservation *MemberReservation      `json:"reservation,omitempty"`
-	Status      *string                 `json:"status,omitempty"`
+
+	// QueuedRequests Number of inference requests currently waiting in this group's fair queue.
+	QueuedRequests *int               `json:"queued_requests,omitempty"`
+	Reason         *string            `json:"reason,omitempty"`
+	Reservation    *MemberReservation `json:"reservation,omitempty"`
+	Status         *string            `json:"status,omitempty"`
 }
 
 // MemberGroupStatusAccess defines model for MemberGroupStatus.Access.
@@ -543,13 +546,16 @@ type MemberReservation struct {
 	Cooldown *Duration `json:"cooldown,omitempty"`
 
 	// InUse Auto-Reserve only. True while a triggering request of the holder is running.
-	InUse        *bool                 `json:"in_use,omitempty"`
-	IsMine       bool                  `json:"is_mine"`
-	Kind         MemberReservationKind `json:"kind"`
-	Reason       *string               `json:"reason,omitempty"`
-	SelfReserved bool                  `json:"self_reserved"`
-	StartAt      *time.Time            `json:"start_at,omitempty"`
-	Until        *time.Time            `json:"until,omitempty"`
+	InUse  *bool                 `json:"in_use,omitempty"`
+	IsMine bool                  `json:"is_mine"`
+	Kind   MemberReservationKind `json:"kind"`
+
+	// MaxUntil Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+	MaxUntil     *time.Time `json:"max_until,omitempty"`
+	Reason       *string    `json:"reason,omitempty"`
+	SelfReserved bool       `json:"self_reserved"`
+	StartAt      *time.Time `json:"start_at,omitempty"`
+	Until        *time.Time `json:"until,omitempty"`
 
 	// UserName Holder display name. Omitted for non-admin callers when another user holds the reservation.
 	UserName *string `json:"user_name,omitempty"`

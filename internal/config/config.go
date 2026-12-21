@@ -30,6 +30,7 @@ const (
 	defaultStreamWriteTimeout         = 15 * time.Minute
 	defaultAutoReserveCool            = 10 * time.Minute
 	defaultDrainRetryTimeout          = 60 * time.Second
+	defaultQueueTimeout               = 30 * time.Second
 	defaultMemberAutoReserveMax       = time.Hour
 	defaultMemberAutoReserveReacquire = 15 * time.Minute
 	defaultActivityBufferSize         = 1000
@@ -212,6 +213,19 @@ func (c Config) ResolvedGroups() []NamedGroup {
 			maxConc = *gc.MaxConcurrentRequests
 		}
 
+		maxQueued := c.Upstream.MaxQueuedRequests
+		if gc.MaxQueuedRequests != nil {
+			maxQueued = *gc.MaxQueuedRequests
+		}
+
+		queueTimeout := c.Upstream.QueueTimeout
+		if gc.QueueTimeout != nil {
+			queueTimeout = *gc.QueueTimeout
+		}
+		if queueTimeout <= 0 {
+			queueTimeout = defaultQueueTimeout
+		}
+
 		autoReserve := true
 		if gc.AutoReserve != nil {
 			autoReserve = *gc.AutoReserve
@@ -221,6 +235,8 @@ func (c Config) ResolvedGroups() []NamedGroup {
 			ID:                    id,
 			Name:                  name,
 			MaxConcurrentRequests: maxConc,
+			MaxQueuedRequests:     maxQueued,
+			QueueTimeout:          queueTimeout,
 			AutoReserve:           autoReserve,
 			Upstreams:             members[id],
 		})
@@ -248,9 +264,11 @@ type ModelConfig struct {
 
 // GroupConfig configures a shared hardware contention boundary for one or more upstreams.
 type GroupConfig struct {
-	Name                  string `koanf:"name"`
-	MaxConcurrentRequests *int   `koanf:"max_concurrent_requests"`
-	AutoReserve           *bool  `koanf:"auto_reserve"`
+	Name                  string         `koanf:"name"`
+	MaxConcurrentRequests *int           `koanf:"max_concurrent_requests"`
+	MaxQueuedRequests     *int           `koanf:"max_queued_requests"`
+	QueueTimeout          *time.Duration `koanf:"queue_timeout"`
+	AutoReserve           *bool          `koanf:"auto_reserve"`
 }
 
 // NamedGroup is a resolved contention group with its effective limits and member upstream IDs.
@@ -258,6 +276,8 @@ type NamedGroup struct {
 	ID                    string
 	Name                  string
 	MaxConcurrentRequests int
+	MaxQueuedRequests     int
+	QueueTimeout          time.Duration
 	AutoReserve           bool
 	Upstreams             []string
 }
@@ -299,6 +319,8 @@ type UpstreamConfig struct {
 	StreamWriteTimeout    time.Duration `koanf:"stream_write_timeout"`
 	MaxBodyBytes          int64         `koanf:"max_body_bytes"`
 	MaxConcurrentRequests int           `koanf:"max_concurrent_requests"`
+	MaxQueuedRequests     int           `koanf:"max_queued_requests"`
+	QueueTimeout          time.Duration `koanf:"queue_timeout"`
 }
 
 // StorageConfig configures embedded SQLite storage for request events.
@@ -452,6 +474,7 @@ func Default() Config {
 			HeaderTimeout:      defaultHeaderTimeout,
 			StreamWriteTimeout: defaultStreamWriteTimeout,
 			MaxBodyBytes:       defaultMaxBodyBytes,
+			QueueTimeout:       defaultQueueTimeout,
 		},
 		Policy: PolicyConfig{
 			DefaultMemberAccess:                MemberAccessDeny,
@@ -1078,6 +1101,14 @@ func (c Config) validateUpstream() error {
 		return errors.New("upstream.max_concurrent_requests must not be negative")
 	}
 
+	if c.Upstream.MaxQueuedRequests < 0 {
+		return errors.New("upstream.max_queued_requests must not be negative")
+	}
+
+	if c.Upstream.QueueTimeout < 0 {
+		return errors.New("upstream.queue_timeout must not be negative")
+	}
+
 	if err := c.validateGroups(); err != nil {
 		return err
 	}
@@ -1085,16 +1116,31 @@ func (c Config) validateUpstream() error {
 	return nil
 }
 
+func validateGroupEntry(id string, gc GroupConfig) (GroupConfig, error) {
+	if !idPattern.MatchString(id) {
+		return gc, fmt.Errorf("groups.%s: id must match %s", id, idPattern.String())
+	}
+	gc.Name = strings.TrimSpace(gc.Name)
+	if gc.MaxConcurrentRequests != nil && *gc.MaxConcurrentRequests < 0 {
+		return gc, fmt.Errorf("groups.%s.max_concurrent_requests must not be negative", id)
+	}
+	if gc.MaxQueuedRequests != nil && *gc.MaxQueuedRequests < 0 {
+		return gc, fmt.Errorf("groups.%s.max_queued_requests must not be negative", id)
+	}
+	if gc.QueueTimeout != nil && *gc.QueueTimeout < 0 {
+		return gc, fmt.Errorf("groups.%s.queue_timeout must not be negative", id)
+	}
+
+	return gc, nil
+}
+
 func (c Config) validateGroups() error {
 	for id, gc := range c.Groups {
-		if !idPattern.MatchString(id) {
-			return fmt.Errorf("groups.%s: id must match %s", id, idPattern.String())
+		validated, err := validateGroupEntry(id, gc)
+		if err != nil {
+			return err
 		}
-		gc.Name = strings.TrimSpace(gc.Name)
-		if gc.MaxConcurrentRequests != nil && *gc.MaxConcurrentRequests < 0 {
-			return fmt.Errorf("groups.%s.max_concurrent_requests must not be negative", id)
-		}
-		c.Groups[id] = gc
+		c.Groups[id] = validated
 	}
 
 	referenced := make(map[string]bool)
@@ -1129,6 +1175,12 @@ func (c Config) validateGroups() error {
 	for id := range c.Groups {
 		if !referenced[id] {
 			return fmt.Errorf("groups.%s is not referenced by any upstream", id)
+		}
+	}
+
+	for _, g := range c.ResolvedGroups() {
+		if g.MaxQueuedRequests > 0 && g.MaxConcurrentRequests <= 0 {
+			return fmt.Errorf("group %q: max_queued_requests requires a positive max_concurrent_requests", g.ID)
 		}
 	}
 

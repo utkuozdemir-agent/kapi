@@ -586,6 +586,9 @@ components:
           type: boolean
         concurrency:
           $ref: "#/components/schemas/Concurrency"
+        queued_requests:
+          type: integer
+          description: Number of inference requests currently waiting in this group's fair queue.
         reservation:
           $ref: "#/components/schemas/MemberReservation"
     MemberUpstream:
@@ -636,6 +639,10 @@ components:
           allOf:
             - $ref: "#/components/schemas/Duration"
           description: Auto-Reserve only. How long it is held after the holder's last triggering request ends.
+        max_until:
+          type: string
+          format: date-time
+          description: Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
     MemberModel:
       type: object
       required: [id, enabled]

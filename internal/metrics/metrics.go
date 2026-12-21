@@ -50,6 +50,7 @@ type Collector struct {
 	groupReservationUntilDesc *prometheus.Desc
 	groupMaxConcurrentDesc    *prometheus.Desc
 	groupActiveRequestsDesc   *prometheus.Desc
+	groupQueuedRequestsDesc   *prometheus.Desc
 	groupUserAccessStateDesc  *prometheus.Desc
 }
 
@@ -203,6 +204,11 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			"Counted in-flight inference requests in a group (emitted when multiple groups are configured).",
 			[]string{"group"}, nil,
 		),
+		groupQueuedRequestsDesc: prometheus.NewDesc(
+			"kapi_group_queued_requests",
+			"Number of inference requests currently waiting in the group concurrency queue.",
+			[]string{"group"}, nil,
+		),
 		groupUserAccessStateDesc: prometheus.NewDesc(
 			"kapi_group_user_access_state",
 			"Per-group per-user access state: 0=allowed, 1=holding_reservation, 2=holding_auto_reserve, 3=denied_reservation, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef (emitted when multiple groups are configured).",
@@ -252,6 +258,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.groupReservationUntilDesc
 	ch <- c.groupMaxConcurrentDesc
 	ch <- c.groupActiveRequestsDesc
+	ch <- c.groupQueuedRequestsDesc
 	ch <- c.groupUserAccessStateDesc
 }
 
@@ -350,6 +357,9 @@ func (c *Collector) collectGroups(ch chan<- prometheus.Metric, snap policy.Snaps
 		)
 		ch <- prometheus.MustNewConstMetric(
 			c.groupActiveRequestsDesc, prometheus.GaugeValue, float64(g.CountedActiveInFlight), g.ID,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.groupQueuedRequestsDesc, prometheus.GaugeValue, float64(g.QueuedRequests), g.ID,
 		)
 		groupAccess := snap.GroupUserAccess[g.ID]
 		if len(groupAccess) == 0 {

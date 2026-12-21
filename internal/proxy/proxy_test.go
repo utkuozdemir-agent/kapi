@@ -1556,3 +1556,140 @@ func TestModelsServedFromCacheWithLiveFallback(t *testing.T) {
 	require.Contains(t, rec3.Body.String(), `"m1"`)
 	require.Equal(t, int32(1), hits.Load())
 }
+
+func TestFairQueueProxyTTFTExcludesWaitAndCancelNotBilled(t *testing.T) {
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var reqNum atomic.Int32
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1","object":"model"}]}`))
+			return
+		}
+		n := reqNum.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		if n == 1 {
+			close(firstStarted)
+			<-releaseFirst
+		}
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer up.Close()
+
+	cfg := config.Default()
+	cfg.Upstream.URL = up.URL
+	cfg.Upstream.MaxConcurrentRequests = 1
+	cfg.Upstream.MaxQueuedRequests = 2
+	cfg.Upstream.QueueTimeout = 5 * time.Second
+	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleMember},
+		"bob":   {Name: "Bob", Role: config.RoleMember},
+		"carol": {Name: "Carol", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice"},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
+		"carol_cli": {User: "carol", Key: "sk-carol"},
+	}
+
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	actStore, err := activity.Open(activity.Options{Path: ":memory:"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = actStore.Close() })
+	srv, err := proxy.New(cfg, eng, nil, actStore, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	_, err = srv.RefreshModels(t.Context())
+	require.NoError(t, err)
+	h := srv.Handler()
+
+	// Alice occupies the sole slot.
+	firstDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/v1/chat/completions",
+			strings.NewReader(`{"model":"m1","stream":true,"messages":[]}`),
+		)
+		req.Header.Set("Authorization", "Bearer sk-alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		firstDone <- rec.Code
+	}()
+	<-firstStarted
+
+	// Bob queues and waits ~120ms before Alice releases.
+	bobDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/v1/chat/completions",
+			strings.NewReader(`{"model":"m1","stream":true,"messages":[]}`),
+		)
+		req.Header.Set("Authorization", "Bearer sk-bob")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		bobDone <- rec.Code
+	}()
+	require.Eventually(t, func() bool {
+		return eng.Snapshot().Groups[0].QueuedRequests == 1
+	}, time.Second, 2*time.Millisecond)
+
+	// Carol queues and disconnects while waiting.
+	carolCtx, carolCancel := context.WithCancel(t.Context())
+	carolDone := make(chan struct{})
+	go func() {
+		defer close(carolDone)
+		req := httptest.NewRequestWithContext(
+			carolCtx,
+			http.MethodPost,
+			"/v1/chat/completions",
+			strings.NewReader(`{"model":"m1","stream":true,"messages":[]}`),
+		)
+		req.Header.Set("Authorization", "Bearer sk-carol")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+	}()
+	require.Eventually(t, func() bool {
+		return eng.Snapshot().Groups[0].QueuedRequests == 2
+	}, time.Second, 2*time.Millisecond)
+	carolCancel()
+	<-carolDone
+
+	time.Sleep(120 * time.Millisecond)
+	close(releaseFirst)
+	require.Equal(t, http.StatusOK, <-firstDone)
+	require.Equal(t, http.StatusOK, <-bobDone)
+
+	// Verify Bob's TTFT excludes the >=120ms queue wait and Carol's 499 is marked denied (not billed).
+	actStore.Flush()
+	bobPage := actStore.Query(activity.Query{User: "bob", Limit: 5})
+	require.Len(t, bobPage.Events, 1)
+	require.GreaterOrEqual(t, bobPage.Events[0].Duration, 100*time.Millisecond)
+	require.Less(t, bobPage.Events[0].TTFT, 80*time.Millisecond)
+
+	carolPage := actStore.Query(activity.Query{User: "carol", Limit: 5})
+	require.Len(t, carolPage.Events, 1)
+	require.True(t, carolPage.Events[0].Denied)
+	require.Equal(t, 499, carolPage.Events[0].Status)
+	require.Equal(t, "client_canceled", carolPage.Events[0].Reason)
+
+	buckets, err := actStore.LoadActiveTimeBuckets(t.Context(), time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	for _, b := range buckets {
+		require.NotEqual(t, "carol", b.UserID, "queued client disconnect must not be billed")
+	}
+}

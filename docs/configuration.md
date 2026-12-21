@@ -90,6 +90,8 @@ The OpenAI-compatible server `kapi` proxies to.
 | `default_model_kind` | empty | Fallback workload kind (`chat`, `embedding`, `image`, `audio`, `rerank`, `decision`) for models discovered from this upstream when neither `/v1/models` nor a backend adapter reports a kind. |
 | `group` | `default` | Contention group ID for the primary upstream. Non-default groups must be declared under `groups`. |
 | `max_concurrent_requests` | `0` | Default per-group cap on concurrent inference requests, `0` for no limit. Overridden by `groups.<id>.max_concurrent_requests`. `/v1/embeddings` is exempt. |
+| `max_queued_requests` | `0` | Default per-group bounded fair-queue depth when `max_concurrent_requests` is saturated (`0` disables queueing). Overridden by `groups.<id>.max_queued_requests`. Requires a positive `max_concurrent_requests`. |
+| `queue_timeout` | `30s` | Default maximum time a request waits in a group queue before returning `503 server_busy`. Overridden by `groups.<id>.queue_timeout`. |
 | `inject_stream_usage` | `true` | Adds `"stream_options": {"include_usage": true}` to streaming `/v1/chat/completions` and `/v1/completions` requests that do not set `stream_options`, so token usage can be counted. The rest of the request body is forwarded untouched. |
 | `strip_model_prefixes` | `[]` | Prefixes removed from the requested `model` before forwarding, for clients that insist on a provider prefix such as `openai/`. The first matching prefix is removed and metrics use the stripped name. |
 | `retry_on_status` | `[507]` | Upstream statuses (400 to 599) that mean memory pressure. When a request holding Auto-Reserve gets one while other users in the same group still have requests running, `kapi` waits for those to finish and retries once, within `policy.drain_retry_timeout`. |
@@ -109,6 +111,8 @@ Optional map of contention groups that isolate manual **Reservations**, **Auto-R
 |---|---|---|
 | `name` | group ID | Display name shown in the UI and denial messages. |
 | `max_concurrent_requests` | `upstream.max_concurrent_requests` | Maximum concurrent counted inference requests in this group (`0` for unlimited). `/v1/embeddings` is exempt. |
+| `max_queued_requests` | `upstream.max_queued_requests` | Maximum queued requests waiting for a slot in this group (`0` disables queueing). Dispatches fewest-active-user-first with FIFO within each user, guarded by a `64 MiB` process-wide queued body limit. |
+| `queue_timeout` | `upstream.queue_timeout` | Maximum wait duration in this group's queue before returning `503 server_busy`. |
 | `auto_reserve` | `true` | Whether eligible clients may acquire or extend **Auto-Reserve** on this group. |
 
 ## `policy`

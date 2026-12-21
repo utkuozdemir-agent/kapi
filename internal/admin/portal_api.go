@@ -626,6 +626,9 @@ func portalGroupReservation(g policy.GroupSnapshot, callerID string, isAdmin boo
 			t := time.Unix(g.ReservationUntil, 0).UTC()
 			mr.Until = &t
 		}
+		if g.AutoReserveMaxUntil != nil {
+			mr.MaxUntil = g.AutoReserveMaxUntil
+		}
 	} else if g.ReservationUntil > 0 {
 		t := time.Unix(g.ReservationUntil, 0).UTC()
 		mr.Until = &t
@@ -739,6 +742,10 @@ func (s *Server) buildMemberGroups(
 				Max:      g.MaxConcurrentRequests,
 			},
 			Reservation: portalGroupReservation(g, callerID, isAdmin),
+		}
+		if g.QueuedRequests > 0 {
+			q := g.QueuedRequests
+			item.QueuedRequests = &q
 		}
 		applyMemberGroupStatus(&item, snap, g, callerID, pauseReason, exhaustedBudget, isAdmin)
 		out = append(out, item)

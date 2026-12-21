@@ -615,11 +615,14 @@ type ErrorUsage struct {
 
 // GroupStatus defines model for GroupStatus.
 type GroupStatus struct {
-	AutoReserve bool         `json:"auto_reserve"`
-	Concurrency Concurrency  `json:"concurrency"`
-	Id          ID           `json:"id"`
-	Name        string       `json:"name"`
-	Reservation *Reservation `json:"reservation"`
+	AutoReserve bool        `json:"auto_reserve"`
+	Concurrency Concurrency `json:"concurrency"`
+	Id          ID          `json:"id"`
+	Name        string      `json:"name"`
+
+	// QueuedRequests Number of inference requests currently waiting in this group's fair queue.
+	QueuedRequests *int         `json:"queued_requests,omitempty"`
+	Reservation    *Reservation `json:"reservation"`
 }
 
 // ID defines model for ID.
@@ -778,9 +781,12 @@ type Reservation struct {
 	Cooldown *Duration `json:"cooldown,omitempty"`
 
 	// InUse Auto-Reserve only. True while a triggering request of the holder is running.
-	InUse  *bool           `json:"in_use,omitempty"`
-	Kind   ReservationKind `json:"kind"`
-	Reason *string         `json:"reason,omitempty"`
+	InUse *bool           `json:"in_use,omitempty"`
+	Kind  ReservationKind `json:"kind"`
+
+	// MaxUntil Auto-Reserve only. Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+	MaxUntil *time.Time `json:"max_until,omitempty"`
+	Reason   *string    `json:"reason,omitempty"`
 
 	// SelfReserved Manual reservations only. True when placed by the holder from the member portal.
 	SelfReserved *bool `json:"self_reserved,omitempty"`
