@@ -758,6 +758,7 @@ export interface components {
             coding?: number;
             general?: number;
             source?: string;
+            url?: string;
             rank?: number;
             scored_total?: number;
         };

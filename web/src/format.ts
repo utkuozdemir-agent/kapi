@@ -155,7 +155,57 @@ export function upstreamDisplayName(
   return found?.name?.trim() || id
 }
 
-export function scoreTone(score: number): 'ok' | 'info' | 'warn' | 'muted' {
+export interface ScoreRange {
+  min: number
+  max: number
+}
+
+export interface ScoreRanges {
+  overall?: ScoreRange
+  coding?: ScoreRange
+  general?: ScoreRange
+}
+
+function updateRange(cur: ScoreRange | undefined, v: number | undefined): ScoreRange | undefined {
+  if (v === undefined) {
+    return cur
+  }
+  if (!cur) {
+    return { min: v, max: v }
+  }
+  return { min: Math.min(cur.min, v), max: Math.max(cur.max, v) }
+}
+
+export function computeScoreRanges(models: ReadonlyArray<{ scores?: ModelScores }>): ScoreRanges {
+  const ranges: ScoreRanges = {}
+  for (const m of models) {
+    if (!m.scores) {
+      continue
+    }
+    ranges.overall = updateRange(ranges.overall, m.scores.overall)
+    ranges.coding = updateRange(ranges.coding, m.scores.coding)
+    ranges.general = updateRange(ranges.general, m.scores.general)
+  }
+  return ranges
+}
+
+export function scoreTone(score: number, range?: ScoreRange): 'ok' | 'info' | 'warn' | 'muted' {
+  if (range) {
+    if (range.max <= range.min) {
+      return 'info'
+    }
+    const ratio = (score - range.min) / (range.max - range.min)
+    if (ratio >= 0.75) {
+      return 'ok'
+    }
+    if (ratio >= 0.45) {
+      return 'info'
+    }
+    if (ratio >= 0.2) {
+      return 'warn'
+    }
+    return 'muted'
+  }
   if (score >= 80) {
     return 'ok'
   }
@@ -184,6 +234,9 @@ export function scoreTooltip(sc: ModelScores): string {
   }
   if (sc.source?.trim()) {
     parts.push(`Source: ${sc.source.trim()}`)
+  }
+  if (sc.url?.trim()) {
+    parts.push('Click to open source')
   }
   return parts.join(' · ')
 }

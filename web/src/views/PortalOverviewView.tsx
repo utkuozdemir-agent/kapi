@@ -16,6 +16,7 @@ import { OverviewPulse } from '../components/OverviewPulse'
 import { ReasonPill } from '../components/ReasonPill'
 import { exhaustedBudgetSummary, UsageLimitsCard } from '../components/UsageLimitsCard'
 import {
+  computeScoreRanges,
   formatAge,
   formatElapsedMs,
   formatTokens,
@@ -120,6 +121,7 @@ export function PortalOverviewView({
 
   const showUpstreamCol = (status.upstreams?.length ?? 0) > 1
   const badge = accessLabel(status.me.access, Boolean(exhaustedBudgetSummary(status.me.budgets)))
+  const scoreRanges = useMemo(() => computeScoreRanges(status.models), [status.models])
   const enabledModels = useMemo(() => status.models.filter((m) => m.enabled), [status.models])
   const disabledCount = status.models.length - enabledModels.length
   const adminOnlyCount = useMemo(
@@ -525,7 +527,9 @@ export function PortalOverviewView({
                   <span class="dot ok" aria-hidden="true" />
                   <span class="mono">{m.id}</span>
                   {m.scores?.overall !== undefined && (
-                    <span class={`pill ${scoreTone(m.scores.overall)} num`}>{m.scores.overall}</span>
+                    <span class={`pill ${scoreTone(m.scores.overall, scoreRanges.overall)} num`}>
+                      {m.scores.overall}
+                    </span>
                   )}
                   {perf && perf.decode_tps > 0 && (
                     <span class="muted num">{perf.decode_tps.toFixed(0)} tok/s</span>
@@ -715,23 +719,61 @@ export function PortalOverviewView({
                       </td>
                       <td class="right" title={m.scores ? scoreTooltip(m.scores) : undefined}>
                         {m.scores ? (
-                          <div class="pill-list right scores">
-                            {m.scores.overall !== undefined && (
-                              <span class={`pill ${scoreTone(m.scores.overall)} num`}>
-                                {m.scores.overall}
-                              </span>
-                            )}
-                            {m.scores.coding !== undefined && (
-                              <span class={`pill ${scoreTone(m.scores.coding)} num`}>
-                                C {m.scores.coding}
-                              </span>
-                            )}
-                            {m.scores.general !== undefined && (
-                              <span class={`pill ${scoreTone(m.scores.general)} num`}>
-                                G {m.scores.general}
-                              </span>
-                            )}
-                          </div>
+                          m.scores.url ? (
+                            <a
+                              class="pill-list right scores"
+                              href={m.scores.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {m.scores.overall !== undefined && (
+                                <span
+                                  class={`pill ${scoreTone(m.scores.overall, scoreRanges.overall)} num`}
+                                >
+                                  {m.scores.overall}
+                                </span>
+                              )}
+                              {m.scores.coding !== undefined && (
+                                <span
+                                  class={`pill ${scoreTone(m.scores.coding, scoreRanges.coding)} num`}
+                                >
+                                  C {m.scores.coding}
+                                </span>
+                              )}
+                              {m.scores.general !== undefined && (
+                                <span
+                                  class={`pill ${scoreTone(m.scores.general, scoreRanges.general)} num`}
+                                >
+                                  G {m.scores.general}
+                                </span>
+                              )}
+                            </a>
+                          ) : (
+                            <div class="pill-list right scores">
+                              {m.scores.overall !== undefined && (
+                                <span
+                                  class={`pill ${scoreTone(m.scores.overall, scoreRanges.overall)} num`}
+                                >
+                                  {m.scores.overall}
+                                </span>
+                              )}
+                              {m.scores.coding !== undefined && (
+                                <span
+                                  class={`pill ${scoreTone(m.scores.coding, scoreRanges.coding)} num`}
+                                >
+                                  C {m.scores.coding}
+                                </span>
+                              )}
+                              {m.scores.general !== undefined && (
+                                <span
+                                  class={`pill ${scoreTone(m.scores.general, scoreRanges.general)} num`}
+                                >
+                                  G {m.scores.general}
+                                </span>
+                              )}
+                            </div>
+                          )
                         ) : (
                           <span class="muted">-</span>
                         )}
@@ -813,6 +855,7 @@ export function PortalOverviewView({
       <ModelDetailDrawer
         model={selectedModel}
         status={status}
+        scoreRanges={scoreRanges}
         myStats={selectedModel ? myModelPerf.get(selectedModel.id) : undefined}
         serverStats={selectedModel ? serverModelPerf.get(selectedModel.id) : undefined}
         onClose={() => setSelectedModel(null)}

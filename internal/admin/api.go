@@ -1025,6 +1025,7 @@ func (s *Server) buildAdminModel(snap policy.Snapshot, m string, ranks map[strin
 			Coding:  mc.Scores.Coding,
 			General: mc.Scores.General,
 			Source:  optional(strings.TrimSpace(mc.Scores.Source)),
+			Url:     optional(strings.TrimSpace(mc.Scores.URL)),
 		}
 		if r := ranks[m]; r > 0 && scoredTotal >= 2 {
 			sc.Rank = &r

@@ -507,12 +507,20 @@ func TestModelScoresAndTagsValidation(t *testing.T) {
       coding: 88
       general: 80
       source: Artificial Analysis
+      url: https://artificialanalysis.ai/models/m1
 `
 	cfg, err := config.LoadBytes([]byte(valid))
 	require.NoError(t, err)
 	require.Equal(t, []string{"coding", "128k"}, cfg.Models["m1"].Tags)
 	require.NotNil(t, cfg.Models["m1"].Scores.Overall)
 	require.Equal(t, 84, *cfg.Models["m1"].Scores.Overall)
+	require.Equal(t, "https://artificialanalysis.ai/models/m1", cfg.Models["m1"].Scores.URL)
+
+	// Non-HTTP score URL rejected.
+	_, err = config.LoadBytes([]byte(base + "models:\n  m1:\n    scores:\n      url: javascript:alert(1)\n"))
+	require.Error(t, err)
+	_, err = config.LoadBytes([]byte(base + "models:\n  m1:\n    scores:\n      url: ftp://example.com/m1\n"))
+	require.Error(t, err)
 
 	// Out-of-range score rejected.
 	_, err = config.LoadBytes([]byte(base + "models:\n  m1:\n    scores:\n      overall: 101\n"))

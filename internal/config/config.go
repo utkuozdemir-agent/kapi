@@ -89,6 +89,7 @@ type ModelScores struct {
 	Coding  *int   `json:"coding,omitempty"  koanf:"coding"`
 	General *int   `json:"general,omitempty" koanf:"general"`
 	Source  string `json:"source,omitempty"  koanf:"source"`
+	URL     string `json:"url,omitempty"     koanf:"url"`
 }
 
 // HasAny reports whether at least one numeric score is configured.
@@ -780,6 +781,11 @@ func validateModelMetadata(id string, mc *ModelConfig) error {
 	mc.Scores.Source = strings.TrimSpace(mc.Scores.Source)
 	if len([]rune(mc.Scores.Source)) > maxScoreSource {
 		return fmt.Errorf("models.%s.scores.source must be at most %d characters", id, maxScoreSource)
+	}
+
+	mc.Scores.URL = strings.TrimSpace(mc.Scores.URL)
+	if err := validateOptionalHTTPURL(fmt.Sprintf("models.%s.scores.url", id), mc.Scores.URL); err != nil {
+		return err
 	}
 
 	if len(mc.Tags) > maxModelTags {

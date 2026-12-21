@@ -60,6 +60,11 @@ models:
     capabilities:
       tools: true
       reasoning: true
+    scores:
+      overall: 72
+      coding: 81
+      source: Example leaderboard
+      url: https://example.com/benchmarks/qwen3-coder
 
 ui:
   proxy_url: http://ai.example.com:8080/v1

@@ -12,7 +12,7 @@ import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { ModelRuntimeBadge } from '../components/ModelRuntimeBadge'
 import { Popover } from '../components/Popover'
-import { formatAge, scoreTone, scoreTooltip, upstreamDisplayName } from '../format'
+import { computeScoreRanges, formatAge, scoreTone, scoreTooltip, upstreamDisplayName } from '../format'
 
 interface ModelsViewProps {
   status: Status
@@ -62,6 +62,7 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
     return map
   }, [status.user_model_access])
 
+  const scoreRanges = useMemo(() => computeScoreRanges(status.models), [status.models])
   const totalExceptions = status.user_model_access.length
 
   const filteredModels = useMemo(() => {
@@ -405,23 +406,61 @@ export function ModelsView({ status, nowMs, onRefresh, onNotify }: ModelsViewPro
                           </td>
                           <td title={tip || undefined}>
                             {m.scores ? (
-                              <div class="pill-list scores">
-                                {m.scores.overall !== undefined && (
-                                  <span class={`pill ${scoreTone(m.scores.overall)} num`}>
-                                    {m.scores.overall}
-                                  </span>
-                                )}
-                                {m.scores.coding !== undefined && (
-                                  <span class={`pill ${scoreTone(m.scores.coding)} num`}>
-                                    C {m.scores.coding}
-                                  </span>
-                                )}
-                                {m.scores.general !== undefined && (
-                                  <span class={`pill ${scoreTone(m.scores.general)} num`}>
-                                    G {m.scores.general}
-                                  </span>
-                                )}
-                              </div>
+                              m.scores.url ? (
+                                <a
+                                  class="pill-list scores"
+                                  href={m.scores.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {m.scores.overall !== undefined && (
+                                    <span
+                                      class={`pill ${scoreTone(m.scores.overall, scoreRanges.overall)} num`}
+                                    >
+                                      {m.scores.overall}
+                                    </span>
+                                  )}
+                                  {m.scores.coding !== undefined && (
+                                    <span
+                                      class={`pill ${scoreTone(m.scores.coding, scoreRanges.coding)} num`}
+                                    >
+                                      C {m.scores.coding}
+                                    </span>
+                                  )}
+                                  {m.scores.general !== undefined && (
+                                    <span
+                                      class={`pill ${scoreTone(m.scores.general, scoreRanges.general)} num`}
+                                    >
+                                      G {m.scores.general}
+                                    </span>
+                                  )}
+                                </a>
+                              ) : (
+                                <div class="pill-list scores">
+                                  {m.scores.overall !== undefined && (
+                                    <span
+                                      class={`pill ${scoreTone(m.scores.overall, scoreRanges.overall)} num`}
+                                    >
+                                      {m.scores.overall}
+                                    </span>
+                                  )}
+                                  {m.scores.coding !== undefined && (
+                                    <span
+                                      class={`pill ${scoreTone(m.scores.coding, scoreRanges.coding)} num`}
+                                    >
+                                      C {m.scores.coding}
+                                    </span>
+                                  )}
+                                  {m.scores.general !== undefined && (
+                                    <span
+                                      class={`pill ${scoreTone(m.scores.general, scoreRanges.general)} num`}
+                                    >
+                                      G {m.scores.general}
+                                    </span>
+                                  )}
+                                </div>
+                              )
                             ) : (
                               <span class="muted">-</span>
                             )}

@@ -18,7 +18,12 @@ import {
   reconcileSelectedIds,
   type ConnectModel,
 } from '../connectTemplates'
-import { denialReasonDescription, formatElapsedMs, scoreTone } from '../format'
+import {
+  computeScoreRanges,
+  denialReasonDescription,
+  formatElapsedMs,
+  scoreTone,
+} from '../format'
 import { listMyActivity, type MemberStatus, type PortalActivityEvent } from '../portalApi'
 import { copyTextToClipboard, portalOrigin, PREVIEW_PORTAL_ORIGIN } from '../portalBaseUrl'
 
@@ -232,6 +237,7 @@ export function ConnectView({
     () => (adminStatus ? adminStatus.models : (status?.models.filter((m) => m.enabled) ?? [])),
     [adminStatus, status],
   )
+  const scoreRanges = useMemo(() => computeScoreRanges(allModels), [allModels])
   const chatModels = useMemo(() => eligibleChatModels(allModels), [allModels])
   const nonChatRows = useMemo(() => nonChatEndpointRows(allModels), [allModels])
 
@@ -615,7 +621,9 @@ export function ConnectView({
                           <span class="muted connect-model-hint">OCR, unchecked by default</span>
                         )}
                         {m.scores?.overall !== undefined && (
-                          <span class={`pill ${scoreTone(m.scores.overall)} num connect-score`}>
+                          <span
+                            class={`pill ${scoreTone(m.scores.overall, scoreRanges.overall)} num connect-score`}
+                          >
                             {m.scores.overall}
                           </span>
                         )}

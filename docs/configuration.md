@@ -170,6 +170,7 @@ Optional display metadata for the control UI, keyed by model ID exactly as the u
 | `scores.coding` | none | Score from 0 to 100. |
 | `scores.general` | none | Score from 0 to 100. |
 | `scores.source` | empty | Where the scores come from, at most 60 characters, shown in the tooltip. |
+| `scores.url` | empty | Optional HTTP or HTTPS link to the model's benchmark page, opened when clicking the score pills. |
 | `context_window` | discovered | Optional positive token limit override used by the `Connect` tab client configs. When omitted, `kapi` uses only served context lengths from `/v1/models` (`context_window`, `max_model_len`, `context_length`, `meta.n_ctx`) and backend adapters (Ollama `/api/ps` `context_length` or Modelfile `num_ctx`, LM Studio `loaded_context_length`), never training or maximum limits. |
 | `max_output_tokens` | none | Optional positive output token cap emitted in generated OpenCode configs. Must not exceed `context_window` when both are set. |
 | `capabilities.tools` | auto-detected | Optional boolean indicating tool-calling support for generated OpenCode configs. Auto-detected from Ollama `/api/show` and LM Studio `/api/v0/models` when omitted. Explicit `true` or `false` overrides detection. |
@@ -190,6 +191,7 @@ models:
       overall: 72
       coding: 81
       source: Example leaderboard, May 2026
+      url: https://example.com/benchmarks/qwen3-coder
 ```
 
 ## `ui`

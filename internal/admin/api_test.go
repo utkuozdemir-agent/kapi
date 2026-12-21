@@ -43,7 +43,11 @@ func newAPIFixture(t *testing.T) *apiFixture {
 	cfg.UI.ProxyURL = "https://proxy.example.com/v1"
 	overall := 88
 	cfg.Models = map[string]config.ModelConfig{
-		"m1": {URL: "https://example.com/m1", Tags: []string{"fast"}, Scores: config.ModelScores{Overall: &overall}},
+		"m1": {
+			URL:    "https://example.com/m1",
+			Tags:   []string{"fast"},
+			Scores: config.ModelScores{Overall: &overall, URL: "https://example.com/scores/m1"},
+		},
 	}
 	cfg.Users = map[string]config.UserConfig{
 		"alice": {Name: "Alice", Role: config.RoleAdmin},
@@ -500,6 +504,8 @@ func TestAPIActivity(t *testing.T) {
 	require.Equal(t, api.Chat, *st.Models[0].Kind)
 	require.Equal(t, "https://example.com/m1", *st.Models[0].Url)
 	require.Equal(t, 88, *st.Models[0].Scores.Overall)
+	require.NotNil(t, st.Models[0].Scores.Url)
+	require.Equal(t, "https://example.com/scores/m1", *st.Models[0].Scores.Url)
 
 	// Denied filter.
 	var page api.ActivityPage

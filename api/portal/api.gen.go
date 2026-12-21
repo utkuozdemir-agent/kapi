@@ -611,6 +611,7 @@ type ModelScores struct {
 	Rank        *int    `json:"rank,omitempty"`
 	ScoredTotal *int    `json:"scored_total,omitempty"`
 	Source      *string `json:"source,omitempty"`
+	Url         *string `json:"url,omitempty"`
 }
 
 // ModelUsage defines model for ModelUsage.

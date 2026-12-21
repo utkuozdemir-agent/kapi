@@ -1034,6 +1034,7 @@ func (s *Server) buildMemberModel(
 			Coding:  mc.Scores.Coding,
 			General: mc.Scores.General,
 			Source:  optional(strings.TrimSpace(mc.Scores.Source)),
+			Url:     optional(strings.TrimSpace(mc.Scores.URL)),
 		}
 		if allowed && rank > 0 && scoredTotal >= 2 {
 			ps.Rank = &rank

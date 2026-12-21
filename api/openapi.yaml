@@ -1232,6 +1232,8 @@ components:
           type: integer
         source:
           type: string
+        url:
+          type: string
         rank:
           type: integer
         scored_total:

@@ -4,6 +4,7 @@ import {
   scoreTone,
   scoreTooltip,
   upstreamDisplayName,
+  type ScoreRanges,
 } from '../format'
 import type { MemberModel, MemberStatus } from '../portalApi'
 import { Drawer } from './Drawer'
@@ -29,6 +30,7 @@ export interface ModelPerfSummary {
 interface ModelDetailDrawerProps {
   model: MemberModel | null
   status: MemberStatus
+  scoreRanges?: ScoreRanges
   myStats?: ModelPerfSummary
   serverStats?: ModelPerfSummary
   onClose: () => void
@@ -61,6 +63,7 @@ function formatMs(ms?: number): string {
 export function ModelDetailDrawer({
   model,
   status,
+  scoreRanges,
   myStats,
   serverStats,
   onClose,
@@ -178,17 +181,23 @@ export function ModelDetailDrawer({
                 <dd title={scoreTooltip(model.scores)}>
                   <div class="pill-list">
                     {model.scores.overall !== undefined && (
-                      <span class={`pill ${scoreTone(model.scores.overall)} num`}>
+                      <span
+                        class={`pill ${scoreTone(model.scores.overall, scoreRanges?.overall)} num`}
+                      >
                         Overall {model.scores.overall}
                       </span>
                     )}
                     {model.scores.coding !== undefined && (
-                      <span class={`pill ${scoreTone(model.scores.coding)} num`}>
+                      <span
+                        class={`pill ${scoreTone(model.scores.coding, scoreRanges?.coding)} num`}
+                      >
                         Coding {model.scores.coding}
                       </span>
                     )}
                     {model.scores.general !== undefined && (
-                      <span class={`pill ${scoreTone(model.scores.general)} num`}>
+                      <span
+                        class={`pill ${scoreTone(model.scores.general, scoreRanges?.general)} num`}
+                      >
                         General {model.scores.general}
                       </span>
                     )}
@@ -196,6 +205,16 @@ export function ModelDetailDrawer({
                       <span class="pill num">
                         #{model.scores.rank} of {model.scores.scored_total}
                       </span>
+                    )}
+                    {model.scores.url && (
+                      <a
+                        class="link-inline"
+                        href={model.scores.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {model.scores.source || 'Source'} ↗
+                      </a>
                     )}
                   </div>
                 </dd>

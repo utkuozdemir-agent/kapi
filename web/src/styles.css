@@ -832,6 +832,19 @@ input[type="search"].input {
   cursor: help;
 }
 
+a.pill-list.scores {
+  text-decoration: none;
+  color: inherit;
+}
+
+a.pill-list.scores .pill {
+  cursor: pointer;
+}
+
+a.pill-list.scores:hover .pill {
+  border-color: currentColor;
+}
+
 /* Panels & tables */
 .panel {
   background: var(--card);
