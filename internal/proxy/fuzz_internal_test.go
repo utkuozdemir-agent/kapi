@@ -78,6 +78,8 @@ func FuzzModelsFilterByKind(f *testing.F) {
 	f.Add("no-kind", "chat", "", true)
 	f.Add("no-kind", "", "", false)
 	f.Add("audio-1", "audio,chat", "audio_tts", true)
+	f.Add(" ", "chat", "embedding", true)
+	f.Add("padded ", "chat", "embedding", true)
 
 	f.Fuzz(func(t *testing.T, modelID, clientKindsCSV, discoveredKind string, isAdmin bool) {
 		if modelID == "" {

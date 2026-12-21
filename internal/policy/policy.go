@@ -614,7 +614,7 @@ func normalizeUserModelAccess(rules []UserModelAccessRule) []UserModelAccessRule
 	dedup := make(map[userModelKey]ModelAccess, len(rules))
 	for _, r := range rules {
 		user := strings.TrimSpace(r.User)
-		model := strings.TrimSpace(r.Model)
+		model := r.Model
 		if user == "" || model == "" {
 			continue
 		}
@@ -2283,7 +2283,7 @@ func (e *Engine) SetUserModelAccessBatch(rules []UserModelAccessRule) error {
 
 	for _, r := range rules {
 		user := strings.TrimSpace(r.User)
-		model := strings.TrimSpace(r.Model)
+		model := r.Model
 		if _, ok := e.cfg.Users[user]; !ok {
 			return fmt.Errorf("%w %q", ErrUnknownUser, user)
 		}
@@ -2329,7 +2329,7 @@ func (e *Engine) PruneModel(model string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if strings.TrimSpace(model) == "" {
+	if model == "" {
 		return errors.New("model must not be empty")
 	}
 
@@ -2397,7 +2397,7 @@ func (e *Engine) UpdateDiscoveredModelsWithRoutes(models []DiscoveredModel, rout
 	capabilities := make(map[string]config.ModelCapabilities)
 
 	for _, dm := range models {
-		id := strings.TrimSpace(dm.ID)
+		id := dm.ID // Kept exactly as reported, since clients and the proxy look models up by this name.
 		if id == "" {
 			continue
 		}
