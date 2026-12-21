@@ -156,7 +156,7 @@ export function PortalOverviewView({
       ctrl = new AbortController()
 
       const recentPromise: Promise<{ events: AnyActivityEvent[]; matched: number }> = previewMode
-        ? listActivity({ user: userId, limit: 8, sort: 'newest' }, ctrl.signal)
+        ? listActivity({ user: userId, limit: 8, sort: 'newest', portal_view: true }, ctrl.signal)
         : listMyActivity({ limit: 8, sort: 'newest' }, ctrl.signal)
 
       recentPromise

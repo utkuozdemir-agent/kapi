@@ -1237,6 +1237,9 @@ type ListActivityParams struct {
 	Before   *int64                    `form:"before,omitempty" json:"before,omitempty"`
 	After    *int64                    `form:"after,omitempty" json:"after,omitempty"`
 	Limit    *int                      `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// PortalView When true, apply member portal redaction and user-scoped summary behavior for the event user so admin preview matches /api/v1/me/activity.
+	PortalView *bool `form:"portal_view,omitempty" json:"portal_view,omitempty"`
 }
 
 // ListActivityParamsResult defines parameters for ListActivity.
@@ -1244,6 +1247,12 @@ type ListActivityParamsResult string
 
 // ListActivityParamsSort defines parameters for ListActivity.
 type ListActivityParamsSort string
+
+// GetActivityParams defines parameters for GetActivity.
+type GetActivityParams struct {
+	// PortalView When true, apply member portal redaction for the event user so admin preview matches /api/v1/me/activity/{id}.
+	PortalView *bool `form:"portal_view,omitempty" json:"portal_view,omitempty"`
+}
 
 // PruneModelParams defines parameters for PruneModel.
 type PruneModelParams struct {
@@ -1397,7 +1406,7 @@ type ClientInterface interface {
 	// GetActivity Return one retained request record by ID.
 	//
 	// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
-	GetActivity(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+	GetActivity(ctx context.Context, id int64, params *GetActivityParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 	//
@@ -1716,8 +1725,8 @@ func (c *ControlClient) ListActivity(ctx context.Context, params *ListActivityPa
 // GetActivity Return one retained request record by ID.
 //
 // Corresponds with GET /activity/{id} (the `GetActivity` operationId).
-func (c *ControlClient) GetActivity(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetActivityRequest(c.Server, id)
+func (c *ControlClient) GetActivity(ctx context.Context, id int64, params *GetActivityParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetActivityRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2590,6 +2599,18 @@ func NewListActivityRequest(server string, params *ListActivityParams) (*http.Re
 
 		}
 
+		if params.PortalView != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "portal_view", *params.PortalView, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -2605,7 +2626,7 @@ func NewListActivityRequest(server string, params *ListActivityParams) (*http.Re
 }
 
 // NewGetActivityRequest constructs an http.Request for the GetActivity method
-func NewGetActivityRequest(server string, id int64) (*http.Request, error) {
+func NewGetActivityRequest(server string, id int64, params *GetActivityParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -2628,6 +2649,33 @@ func NewGetActivityRequest(server string, id int64) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.PortalView != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "portal_view", *params.PortalView, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -3920,7 +3968,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
-	GetActivityWithResponse(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*GetActivityHTTPResponse, error)
+	GetActivityWithResponse(ctx context.Context, id int64, params *GetActivityParams, reqEditors ...RequestEditorFn) (*GetActivityHTTPResponse, error)
 
 	// RevokeClientKeyWithResponse Revoke a runtime-created API key client belonging to any user.
 	//
@@ -5701,8 +5749,8 @@ func (c *ClientWithResponses) ListActivityWithResponse(ctx context.Context, para
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /activity/{id} (the `GetActivity` operationId).
-func (c *ClientWithResponses) GetActivityWithResponse(ctx context.Context, id int64, reqEditors ...RequestEditorFn) (*GetActivityHTTPResponse, error) {
-	rsp, err := c.GetActivity(ctx, id, reqEditors...)
+func (c *ClientWithResponses) GetActivityWithResponse(ctx context.Context, id int64, params *GetActivityParams, reqEditors ...RequestEditorFn) (*GetActivityHTTPResponse, error) {
+	rsp, err := c.GetActivity(ctx, id, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -7299,7 +7347,7 @@ type ServerInterface interface {
 	ListActivity(w http.ResponseWriter, r *http.Request, params ListActivityParams)
 	// GetActivity Return one retained request record by ID.
 	// (GET /activity/{id})
-	GetActivity(w http.ResponseWriter, r *http.Request, id int64)
+	GetActivity(w http.ResponseWriter, r *http.Request, id int64, params GetActivityParams)
 	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 	// (DELETE /clients/{id})
 	RevokeClientKey(w http.ResponseWriter, r *http.Request, id ID)
@@ -7573,6 +7621,19 @@ func (siw *ServerInterfaceWrapper) ListActivity(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// ------------- Optional query parameter "portal_view" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "portal_view", r.URL.Query(), &params.PortalView, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "portal_view"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "portal_view", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListActivity(w, r, params)
 	}))
@@ -7599,8 +7660,24 @@ func (siw *ServerInterfaceWrapper) GetActivity(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetActivityParams
+
+	// ------------- Optional query parameter "portal_view" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "portal_view", r.URL.Query(), &params.PortalView, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "portal_view"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "portal_view", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetActivity(w, r, id)
+		siw.Handler.GetActivity(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8571,7 +8648,8 @@ func (response ListActivity400JSONResponse) VisitListActivityResponse(w http.Res
 }
 
 type GetActivityRequestObject struct {
-	Id int64 `json:"id"`
+	Id     int64 `json:"id"`
+	Params GetActivityParams
 }
 
 type GetActivityResponseObject interface {
@@ -9905,10 +9983,11 @@ func (sh *strictHandler) ListActivity(w http.ResponseWriter, r *http.Request, pa
 }
 
 // GetActivity operation middleware
-func (sh *strictHandler) GetActivity(w http.ResponseWriter, r *http.Request, id int64) {
+func (sh *strictHandler) GetActivity(w http.ResponseWriter, r *http.Request, id int64, params GetActivityParams) {
 	var request GetActivityRequestObject
 
 	request.Id = id
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.GetActivity(ctx, request.(GetActivityRequestObject))

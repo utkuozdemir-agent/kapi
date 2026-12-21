@@ -125,6 +125,11 @@ paths:
             minimum: 1
             maximum: 500
             default: 50
+        - name: portal_view
+          in: query
+          description: When true, apply member portal redaction and user-scoped summary behavior for the event user so admin preview matches /api/v1/me/activity.
+          schema:
+            type: boolean
       responses:
         "200":
           description: Filtered page of request records.
@@ -147,6 +152,11 @@ paths:
             type: integer
             format: int64
             minimum: 1
+        - name: portal_view
+          in: query
+          description: When true, apply member portal redaction for the event user so admin preview matches /api/v1/me/activity/{id}.
+          schema:
+            type: boolean
       responses:
         "200":
           description: Request record.

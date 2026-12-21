@@ -395,6 +395,11 @@ func (c controlAPI) ListActivity(
 		q.Limit = *req.Params.Limit
 	}
 
+	portalView := req.Params.PortalView != nil && *req.Params.PortalView
+	if portalView && q.User != "" {
+		q.ScopeSummaryToUser = true
+	}
+
 	var page activity.Page
 	if c.s.activity != nil {
 		page = c.s.activity.Query(q)
@@ -402,11 +407,18 @@ func (c controlAPI) ListActivity(
 		page.Events = []activity.Record{}
 	}
 
+	capacity := page.Capacity
+	var admins map[string]bool
+	if portalView {
+		capacity = 0
+		admins = c.s.adminUserSet()
+	}
+
 	out := api.ActivityPage{
 		Total:    page.Total,
 		Denied:   page.Denied,
 		Matched:  page.Matched,
-		Capacity: page.Capacity,
+		Capacity: capacity,
 		OldestAt: optional(page.OldestAt),
 		Events:   make([]api.ActivityEvent, 0, len(page.Events)),
 	}
@@ -416,7 +428,11 @@ func (c controlAPI) ListActivity(
 	}
 
 	for _, ev := range page.Events {
-		out.Events = append(out.Events, apiActivityEvent(ev))
+		e := apiActivityEvent(ev)
+		if portalView {
+			e.ReasonDetail = redactActivityReasonDetail(ev.Reason, ev.ReasonDetail, admins[ev.UserID])
+		}
+		out.Events = append(out.Events, e)
 	}
 
 	return api.ListActivity200JSONResponse(out), nil
@@ -434,7 +450,12 @@ func (c controlAPI) GetActivity(
 		return nil, &apiError{status: http.StatusNotFound, code: "not_found", msg: "activity event not found"}
 	}
 
-	return api.GetActivity200JSONResponse(apiActivityEvent(rec)), nil
+	ev := apiActivityEvent(rec)
+	if req.Params.PortalView != nil && *req.Params.PortalView {
+		ev.ReasonDetail = redactActivityReasonDetail(rec.Reason, rec.ReasonDetail, c.s.adminUserSet()[rec.UserID])
+	}
+
+	return api.GetActivity200JSONResponse(ev), nil
 }
 
 func (c controlAPI) GetConfig(

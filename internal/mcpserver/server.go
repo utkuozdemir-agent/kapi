@@ -177,7 +177,7 @@ func registerReadTools(srv *mcp.Server, client *api.ClientWithResponses) {
 		Description: "Get full details for a single activity event by ID.",
 		Annotations: readAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in idInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.GetActivityWithResponse(ctx, in.ID)
+		resp, err := client.GetActivityWithResponse(ctx, in.ID, nil)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -835,7 +835,7 @@ func (r runner) cmdActivity(ctx context.Context, args []string) error {
 		if err != nil || id < 1 {
 			return errUsage("activity id must be a positive integer")
 		}
-		resp, err := r.client.GetActivityWithResponse(ctx, id)
+		resp, err := r.client.GetActivityWithResponse(ctx, id, nil)
 		if err != nil {
 			return err
 		}

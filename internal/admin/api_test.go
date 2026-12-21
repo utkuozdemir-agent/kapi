@@ -934,3 +934,171 @@ func TestControlAPIUserModelAccess(t *testing.T) {
 	)
 	require.False(t, f.eng.IsModelAllowedForUser("bob", "m1"))
 }
+
+func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
+	f := newAPIFixture(t)
+
+	autoRes := f.activity.Record(activity.Record{
+		Upstream:     "studio",
+		Listener:     activity.ListenerProxy,
+		UserID:       "bob",
+		UserName:     "Bob",
+		ClientID:     "bob_cli",
+		Model:        "m1",
+		Endpoint:     "/v1/chat/completions",
+		Kind:         activity.KindChat,
+		Status:       503,
+		Denied:       true,
+		Reason:       "auto_reserve",
+		ReasonDetail: "Server is currently in use by Alice (auto-reserved)",
+	})
+	manualRes := f.activity.Record(activity.Record{
+		Upstream:     "studio",
+		Listener:     activity.ListenerProxy,
+		UserID:       "bob",
+		UserName:     "Bob",
+		ClientID:     "bob_cli",
+		Model:        "m1",
+		Endpoint:     "/v1/chat/completions",
+		Kind:         activity.KindChat,
+		Status:       503,
+		Denied:       true,
+		Reason:       "reservation",
+		ReasonDetail: "Reserved by Alice",
+	})
+	budgetDenied := f.activity.Record(activity.Record{
+		Upstream:     "studio",
+		Listener:     activity.ListenerProxy,
+		UserID:       "bob",
+		UserName:     "Bob",
+		ClientID:     "bob_cli",
+		Model:        "m1",
+		Endpoint:     "/v1/chat/completions",
+		Kind:         activity.KindChat,
+		Status:       429,
+		Denied:       true,
+		Reason:       "budget_exceeded",
+		ReasonDetail: "Rolling active-time budget reached",
+	})
+	adminRes := f.activity.Record(activity.Record{
+		Upstream:     "studio",
+		Listener:     activity.ListenerProxy,
+		UserID:       "alice",
+		UserName:     "Alice",
+		ClientID:     "alice_cli",
+		Model:        "m1",
+		Endpoint:     "/v1/chat/completions",
+		Kind:         activity.KindChat,
+		Status:       503,
+		Denied:       true,
+		Reason:       "reservation",
+		ReasonDetail: "Reserved by Bob",
+	})
+
+	// Default admin view keeps reason_detail and non-zero capacity.
+	var adminPage api.ActivityPage
+	adminBody := f.do(t, http.MethodGet, "/api/v1/activity?user=bob", "", http.StatusOK)
+	require.NoError(t, json.Unmarshal(adminBody, &adminPage))
+	require.Contains(t, string(adminBody), "Alice")
+	require.Positive(t, adminPage.Capacity)
+	require.Equal(t, 4, adminPage.Total)
+
+	var adminDetail api.ActivityEvent
+	adminDetailBody := f.do(t, http.MethodGet, fmt.Sprintf("/api/v1/activity/%d", autoRes.ID), "", http.StatusOK)
+	require.NoError(t, json.Unmarshal(adminDetailBody, &adminDetail))
+	require.NotNil(t, adminDetail.ReasonDetail)
+	require.Contains(t, *adminDetail.ReasonDetail, "Alice")
+
+	// Member preview with portal_view=true omits reservation holder detail, keeps other reasons, and scopes summary.
+	var portalPage api.ActivityPage
+	portalBody := f.do(t, http.MethodGet, "/api/v1/activity?user=bob&portal_view=true", "", http.StatusOK)
+	require.NoError(t, json.Unmarshal(portalBody, &portalPage))
+	require.NotContains(t, string(portalBody), "Alice")
+	require.Equal(t, 0, portalPage.Capacity)
+	require.Equal(t, 3, portalPage.Total)
+	for _, ev := range portalPage.Events {
+		require.NotNil(t, ev.Reason)
+		switch *ev.Reason {
+		case "auto_reserve", "reservation":
+			require.Nil(t, ev.ReasonDetail)
+		case "budget_exceeded":
+			require.NotNil(t, ev.ReasonDetail)
+			require.Equal(t, "Rolling active-time budget reached", *ev.ReasonDetail)
+		}
+	}
+
+	var portalAuto api.ActivityEvent
+	portalAutoBody := f.do(
+		t,
+		http.MethodGet,
+		fmt.Sprintf("/api/v1/activity/%d?portal_view=true", autoRes.ID),
+		"",
+		http.StatusOK,
+	)
+	require.NoError(t, json.Unmarshal(portalAutoBody, &portalAuto))
+	require.Nil(t, portalAuto.ReasonDetail)
+	require.NotContains(t, string(portalAutoBody), "Alice")
+
+	var portalManual api.ActivityEvent
+	require.NoError(
+		t,
+		json.Unmarshal(
+			f.do(
+				t,
+				http.MethodGet,
+				fmt.Sprintf("/api/v1/activity/%d?portal_view=true", manualRes.ID),
+				"",
+				http.StatusOK,
+			),
+			&portalManual,
+		),
+	)
+	require.Nil(t, portalManual.ReasonDetail)
+
+	var portalBudget api.ActivityEvent
+	require.NoError(
+		t,
+		json.Unmarshal(
+			f.do(
+				t,
+				http.MethodGet,
+				fmt.Sprintf("/api/v1/activity/%d?portal_view=true", budgetDenied.ID),
+				"",
+				http.StatusOK,
+			),
+			&portalBudget,
+		),
+	)
+	require.NotNil(t, portalBudget.ReasonDetail)
+	require.Equal(t, "Rolling active-time budget reached", *portalBudget.ReasonDetail)
+
+	// Admin user keeps reason_detail even with portal_view=true.
+	var alicePage api.ActivityPage
+	require.NoError(
+		t,
+		json.Unmarshal(
+			f.do(t, http.MethodGet, "/api/v1/activity?user=alice&portal_view=true", "", http.StatusOK),
+			&alicePage,
+		),
+	)
+	require.Len(t, alicePage.Events, 1)
+	require.NotNil(t, alicePage.Events[0].ReasonDetail)
+	require.Equal(t, "Reserved by Bob", *alicePage.Events[0].ReasonDetail)
+
+	var aliceDetail api.ActivityEvent
+	require.NoError(
+		t,
+		json.Unmarshal(
+			f.do(
+				t,
+				http.MethodGet,
+				fmt.Sprintf("/api/v1/activity/%d?portal_view=true", adminRes.ID),
+				"",
+				http.StatusOK,
+			),
+			&aliceDetail,
+		),
+	)
+	require.NotNil(t, aliceDetail.ReasonDetail)
+	require.Equal(t, "Reserved by Bob", *aliceDetail.ReasonDetail)
+}

@@ -119,6 +119,7 @@ export interface ActivityQuery {
   before?: number
   after?: number
   limit?: number
+  portal_view?: boolean
 }
 
 export function listActivity(query: ActivityQuery, signal?: AbortSignal): Promise<ActivityPage> {
@@ -132,8 +133,9 @@ export function listActivity(query: ActivityQuery, signal?: AbortSignal): Promis
   return apiRequest<ActivityPage>('GET', qs ? `/activity?${qs}` : '/activity', undefined, signal)
 }
 
-export function getActivity(id: number, signal?: AbortSignal): Promise<ActivityEvent> {
-  return apiRequest<ActivityEvent>('GET', `/activity/${encodeURIComponent(String(id))}`, undefined, signal)
+export function getActivity(id: number, signal?: AbortSignal, portalView?: boolean): Promise<ActivityEvent> {
+  const qs = portalView ? '?portal_view=true' : ''
+  return apiRequest<ActivityEvent>('GET', `/activity/${encodeURIComponent(String(id))}${qs}`, undefined, signal)
 }
 
 export interface UsageQueryParams {

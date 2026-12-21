@@ -254,7 +254,7 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
         const { user: _ignoredUser, ...portalQ } = q
         const res = isPortal
           ? previewMode
-            ? await listActivity({ ...portalQ, user: portalUserId })
+            ? await listActivity({ ...portalQ, user: portalUserId, portal_view: true })
             : await listMyActivity(portalQ)
           : await listActivity(q)
         if (gen !== reqGenRef.current) {
@@ -317,7 +317,7 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
         const { user: _ignoredUser, ...portalProbe } = probeQuery
         const probePromise = isPortal
           ? previewMode
-            ? listActivity({ ...portalProbe, user: portalUserId })
+            ? listActivity({ ...portalProbe, user: portalUserId, portal_view: true })
             : listMyActivity(portalProbe)
           : listActivity(probeQuery)
         probePromise
@@ -365,7 +365,7 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
     const detailPromise =
       isPortal && !previewMode
         ? getMyActivity(filters.selectedId, controller.signal)
-        : getActivity(filters.selectedId, controller.signal)
+        : getActivity(filters.selectedId, controller.signal, isPortal && previewMode)
     detailPromise
       .then((ev) => {
         if (isPortal && previewMode && ev.user !== portalUserId) {
@@ -442,11 +442,9 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
   const canGoNewer = beforeStack.length > 1
 
   const coverageText = page
-    ? isPortal && previewMode
-      ? `Showing ${page.events.length} of ${page.matched} matched`
-      : `Showing ${page.events.length} of ${page.matched} matched (${page.total} retained${
-          page.capacity > 0 ? ` / ${page.capacity} capacity` : ''
-        }${page.oldest_at ? `, oldest ${formatAge(page.oldest_at, nowMs)}` : ''})`
+    ? `Showing ${page.events.length} of ${page.matched} matched (${page.total} retained${
+        page.capacity > 0 ? ` / ${page.capacity} capacity` : ''
+      }${page.oldest_at ? `, oldest ${formatAge(page.oldest_at, nowMs)}` : ''})`
     : ''
 
   return (

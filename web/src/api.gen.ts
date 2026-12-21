@@ -1443,6 +1443,8 @@ export interface operations {
                 before?: number;
                 after?: number;
                 limit?: number;
+                /** @description When true, apply member portal redaction and user-scoped summary behavior for the event user so admin preview matches /api/v1/me/activity. */
+                portal_view?: boolean;
             };
             header?: never;
             path?: never;
@@ -1464,7 +1466,10 @@ export interface operations {
     };
     getActivity: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description When true, apply member portal redaction for the event user so admin preview matches /api/v1/me/activity/{id}. */
+                portal_view?: boolean;
+            };
             header?: never;
             path: {
                 id: number;

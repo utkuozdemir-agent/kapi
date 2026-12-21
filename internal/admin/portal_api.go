@@ -361,6 +361,26 @@ func remarshal(src, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
+func redactActivityReasonDetail(reason, detail string, isAdmin bool) *string {
+	if !isAdmin && (reason == "reservation" || reason == "auto_reserve") {
+		return nil
+	}
+
+	return optional(detail)
+}
+
+func (s *Server) adminUserSet() map[string]bool {
+	snap := s.engine.Snapshot()
+	admins := make(map[string]bool, len(snap.Users))
+	for _, u := range snap.Users {
+		if u.Role == config.RoleAdmin {
+			admins[u.ID] = true
+		}
+	}
+
+	return admins
+}
+
 func toPortalActivityEvent(rec activity.Record, isAdmin bool) portalapi.ActivityEvent {
 	var listener *portalapi.ActivityEventListener
 	if rec.Listener != "" {
@@ -371,11 +391,6 @@ func toPortalActivityEvent(rec activity.Record, isAdmin bool) portalapi.Activity
 	kind := portalapi.Chat
 	if rec.Kind != "" {
 		kind = portalapi.ModelKind(rec.Kind)
-	}
-
-	var reasonDetail *string
-	if isAdmin || (rec.Reason != "reservation" && rec.Reason != "auto_reserve") {
-		reasonDetail = optional(rec.ReasonDetail)
 	}
 
 	ev := portalapi.ActivityEvent{
@@ -393,7 +408,7 @@ func toPortalActivityEvent(rec activity.Record, isAdmin bool) portalapi.Activity
 		Status:       rec.Status,
 		Denied:       rec.Denied,
 		Reason:       optional(rec.Reason),
-		ReasonDetail: reasonDetail,
+		ReasonDetail: redactActivityReasonDetail(rec.Reason, rec.ReasonDetail, isAdmin),
 	}
 	if rec.RuntimeState != "" {
 		rs := portalapi.ModelLoadState(rec.RuntimeState)
