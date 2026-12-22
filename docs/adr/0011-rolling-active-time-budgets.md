@@ -4,7 +4,7 @@
 
 ## Rationale
 
-Summed active request time (approximately matching the Usage tab's `Active Compute` metric, since lease elapsed duration is charged on release while SQLite stores proxy `duration_ns`) covers every inference route uniformly, including workloads where five of eleven routes do not require token usage (image generation, speech-to-text, text-to-speech, reranking, and decision models), and avoids token-weighting double-counting bugs where cached prompt reads are already included in `input_tokens`. Rolling windows recover cleanly from retained request timestamps without storing per-window start anchors in `state.yaml` or introducing calendar boundary cliffs.
+Summed active request time (matching the Usage tab's `Active Compute` metric, which also uses `lease_duration_ns` and so leaves out the time in the queue) covers every inference route uniformly, including workloads where five of eleven routes do not require token usage (image generation, speech-to-text, text-to-speech, reranking, and decision models), and avoids token-weighting double-counting bugs where cached prompt reads are already included in `input_tokens`. Rolling windows recover cleanly from retained request timestamps without storing per-window start anchors in `state.yaml` or introducing calendar boundary cliffs.
 
 ## Design Invariants
 

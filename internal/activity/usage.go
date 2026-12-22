@@ -203,16 +203,16 @@ func (s *Store) Usage(q UsageQuery) UsageReport {
 	}
 
 	// Align bucket grid covering [since, until].
-	startAligned := since.Truncate(bucket)
-	endAligned := until.Truncate(bucket)
+	startAligned := truncateLocal(since, bucket, tzOffset)
+	endAligned := truncateLocal(until, bucket, tzOffset)
 	numBuckets := max(1, int(endAligned.Sub(startAligned)/bucket)+1)
 
 	// Cap runaway bucket counts if a caller requests a huge span with a tiny bucket.
 	const maxBuckets = 120
 	if numBuckets > maxBuckets {
 		bucket = max(time.Second, until.Sub(since)/(maxBuckets-1))
-		startAligned = since.Truncate(bucket)
-		endAligned = until.Truncate(bucket)
+		startAligned = truncateLocal(since, bucket, tzOffset)
+		endAligned = truncateLocal(until, bucket, tzOffset)
 		numBuckets = max(1, int(endAligned.Sub(startAligned)/bucket)+1)
 	}
 
@@ -334,7 +334,7 @@ type usageRow struct {
 	denied          bool
 	reason          string
 	runtimeState    string
-	durationNs      int64
+	durationNs      int64 // without the time in the queue
 	ttftNs          int64
 	decodeSeconds   float64
 	inputTokens     int64
@@ -390,7 +390,7 @@ func (s *Store) scanUsageEvents(
 	where, args := buildUsageWhere(since, until, q, false)
 	//nolint:gosec // predicates are constant strings, all values are bound parameters
 	query := `SELECT id, at_unix_ns, upstream, user_id, user_name, client_id, model, endpoint, kind, stream, status, denied, reason, runtime_state,
-		duration_ns, ttft_ns, decode_seconds, input_tokens, cache_read_tokens, output_tokens
+		CASE WHEN lease_duration_ns > 0 THEN lease_duration_ns ELSE duration_ns END, ttft_ns, decode_seconds, input_tokens, cache_read_tokens, output_tokens
 		FROM request_events` + where
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -462,7 +462,7 @@ func (s *Store) loadPrevSummary(ctx context.Context, since, until time.Time, q U
 	query := `SELECT
 		COALESCE(SUM(CASE WHEN denied = 0 THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN denied = 0 THEN input_tokens + output_tokens ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN denied = 0 THEN duration_ns ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN denied = 0 THEN CASE WHEN lease_duration_ns > 0 THEN lease_duration_ns ELSE duration_ns END ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN denied = 0 THEN input_tokens ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN denied = 0 THEN cache_read_tokens ELSE 0 END), 0)
 		FROM request_events` + where
@@ -497,6 +497,7 @@ type groupAccum struct {
 
 type userAccum struct {
 	u            UserUsage
+	nameAtNs     int64
 	modelCounts  map[string]int64
 	modelFavName string
 	modelFavCnt  int64
@@ -653,7 +654,7 @@ func (a *usageAccumulator) recordStreamTimings(ma *modelAccum, r usageRow, bIdx 
 }
 
 func (a *usageAccumulator) recordRow(report *UsageReport, r usageRow) {
-	ua := ensureUserAccum(a.users, r.userID, r.userName)
+	ua := ensureUserAccum(a.users, r)
 	if r.denied {
 		a.recordDenied(report, ua, r)
 		return
@@ -747,6 +748,13 @@ func (a *usageAccumulator) finalize(report *UsageReport) {
 	}
 
 	a.finalizeBucketPerf(&report.Timeseries)
+	if a.groupBy == GroupByUser {
+		for id, ua := range a.users {
+			if ga, ok := a.groups[id]; ok {
+				ga.label, ga.series.Label = ua.u.UserName, ua.u.UserName
+			}
+		}
+	}
 	report.Timeseries.Series = finalizeSeries(a.groups, a.numBuckets)
 	report.Users = finalizeUsers(a.users, a.totalActiveSecs)
 	report.Models = finalizeModels(a.models)
@@ -767,19 +775,21 @@ func (a *usageAccumulator) finalize(report *UsageReport) {
 	report.Summary.ActiveModels = len(report.Models)
 }
 
-func ensureUserAccum(users map[string]*userAccum, id, name string) *userAccum {
-	ua, ok := users[id]
+// ensureUserAccum shows a renamed user with the name of their latest request.
+func ensureUserAccum(users map[string]*userAccum, r usageRow) *userAccum {
+	ua, ok := users[r.userID]
 	if !ok {
-		display := name
-		if display == "" {
-			display = id
-		}
 		ua = &userAccum{
-			u:           UserUsage{UserID: id, UserName: display},
+			u:           UserUsage{UserID: r.userID, UserName: r.userID},
 			modelCounts: map[string]int64{},
 		}
-		users[id] = ua
+		users[r.userID] = ua
 	}
+	if r.userName != "" && r.atNs >= ua.nameAtNs {
+		ua.u.UserName = r.userName
+		ua.nameAtNs = r.atNs
+	}
+
 	return ua
 }
 
@@ -1043,4 +1053,11 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+// truncateLocal rounds t down to a bucket boundary in the time zone of the viewer, so that a day starts at midnight.
+func truncateLocal(t time.Time, bucket time.Duration, tzOffsetMinutes int) time.Time {
+	offset := time.Duration(tzOffsetMinutes) * time.Minute
+
+	return t.Add(offset).Truncate(bucket).Add(-offset)
 }

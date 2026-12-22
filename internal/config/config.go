@@ -373,7 +373,16 @@ func ParseDuration(raw string) (time.Duration, error) {
 func stringToDurationWithDaysHook() mapstructure.DecodeHookFuncType {
 	durType := reflect.TypeFor[time.Duration]()
 	return func(from, to reflect.Type, data any) (any, error) {
-		if from.Kind() != reflect.String || to != durType {
+		if to != durType || from == durType {
+			return data, nil
+		}
+
+		// Without a unit, a number would be read as nanoseconds.
+		if v := reflect.ValueOf(data); (v.CanInt() || v.CanUint() || v.CanFloat()) && !v.IsZero() {
+			return nil, fmt.Errorf("duration %v has no unit, use for example \"30s\" or \"5m\"", data)
+		}
+
+		if from.Kind() != reflect.String {
 			return data, nil
 		}
 
@@ -466,6 +475,53 @@ func Default() Config {
 	}
 }
 
+// yamlParser ignores known keys without a value, such as a section with only comments in it. As null, they would
+// replace the defaults below them.
+type yamlParser struct {
+	*yaml.YAML
+
+	defaults map[string]any
+}
+
+func newYAMLParser() yamlParser {
+	k := koanf.New(".")
+	_ = k.Load(structs.Provider(Default(), "koanf"), nil)
+
+	return yamlParser{YAML: yaml.Parser(), defaults: k.Raw()}
+}
+
+// Unmarshal parses YAML bytes into a nested map.
+func (p yamlParser) Unmarshal(raw []byte) (map[string]any, error) {
+	parsed, err := p.YAML.Unmarshal(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	dropEmptyKeys(parsed, p.defaults)
+
+	return parsed, nil
+}
+
+func dropEmptyKeys(parsed, defaults map[string]any) {
+	for key, def := range defaults {
+		value, ok := parsed[key]
+		if !ok {
+			continue
+		}
+
+		if value == nil {
+			delete(parsed, key)
+
+			continue
+		}
+
+		section, isSection := value.(map[string]any)
+		if defSection, ok := def.(map[string]any); ok && isSection {
+			dropEmptyKeys(section, defSection)
+		}
+	}
+}
+
 // Load merges defaults, repeatable YAML config files, KAPI_* environment variables,
 // and explicitly set CLI flags via koanf/v2, then validates the result.
 func Load(configFiles []string, flags *pflag.FlagSet) (Config, error) {
@@ -476,7 +532,7 @@ func Load(configFiles []string, flags *pflag.FlagSet) (Config, error) {
 	}
 
 	for _, path := range configFiles {
-		if err := k.Load(file.Provider(path), yaml.Parser()); err != nil {
+		if err := k.Load(file.Provider(path), newYAMLParser()); err != nil {
 			return Config{}, fmt.Errorf("load config file %q: %w", path, err)
 		}
 	}
@@ -523,7 +579,7 @@ func LoadBytes(raw []byte) (Config, error) {
 		return Config{}, fmt.Errorf("load defaults: %w", err)
 	}
 
-	if err := k.Load(rawbytes.Provider(raw), yaml.Parser()); err != nil {
+	if err := k.Load(rawbytes.Provider(raw), newYAMLParser()); err != nil {
 		return Config{}, fmt.Errorf("parse yaml: %w", err)
 	}
 

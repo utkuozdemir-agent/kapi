@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/utkuozdemir/kapi/api"
 	portalapi "github.com/utkuozdemir/kapi/api/portal"
 	"github.com/utkuozdemir/kapi/internal/config"
@@ -261,4 +263,23 @@ func TestPortalPreviewUsesLatestExhaustedBudgetRecovery(t *testing.T) {
 	if !g.AvailableAt.Equal(wantLater) {
 		t.Fatalf("expected latest recovery %s, got %s", wantLater, *g.AvailableAt)
 	}
+}
+
+func TestMemberStatusLeavesOutHiddenGroups(t *testing.T) {
+	srv, eng, _ := newMultiGroupTestServers(t)
+	// Alice (admin) runs a request on host_b, which bob cannot see.
+	dec, lease := eng.AdmitWithOptions(
+		"alice",
+		"alice_cli",
+		"model-b",
+		func() {},
+		policy.AdmitOptions{Upstream: "b_llm"},
+	)
+	require.True(t, dec.Allowed)
+	defer lease.Release()
+	st := srv.buildMemberStatus(PortalCaller{UserID: "bob", UserName: "Bob", ClientID: "bob_cli", Role: "member"})
+	require.Len(t, *st.Groups, 1)
+	require.Equal(t, "host_a", (*st.Groups)[0].Id)
+	t.Logf("active_users=%v concurrency=%+v group=%+v", st.ActiveUsers, st.Concurrency, (*st.Groups)[0].Concurrency)
+	require.Equal(t, (*st.Groups)[0].Concurrency.InFlight, st.Concurrency.InFlight)
 }

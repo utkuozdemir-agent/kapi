@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"slices"
 	"strings"
 	"time"
 )
@@ -238,27 +239,38 @@ func ReplaceMultipartModel(contentType string, body []byte, newModel string) (st
 	return writer.FormDataContentType(), out.Bytes(), nil
 }
 
-// ReplaceModel rewrites the top-level "model" field of a JSON request body.
-// If body is not a valid JSON object, body is returned unchanged.
+// ReplaceModel rewrites the top-level "model" field of a JSON request body and keeps all other bytes.
+// If body is not a JSON object with that field, body is returned unchanged.
 func ReplaceModel(body []byte, newModel string) []byte {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(body, &obj); err != nil {
-		return body
-	}
-
 	encoded, err := json.Marshal(newModel)
-	if err != nil {
+	if err != nil || !json.Valid(body) {
 		return body
 	}
 
-	obj["model"] = encoded
-
-	out, err := json.Marshal(obj)
-	if err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, tokErr := dec.Token(); tokErr != nil || tok != json.Delim('{') {
 		return body
 	}
 
-	return out
+	for dec.More() {
+		key, keyErr := dec.Token()
+		if keyErr != nil {
+			return body
+		}
+
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return body
+		}
+
+		if key == "model" {
+			end := int(dec.InputOffset())
+
+			return slices.Concat(body[:end-len(value)], encoded, body[end:])
+		}
+	}
+
+	return body
 }
 
 // SpliceStreamOptions inserts "stream_options":{"include_usage":true} before the
@@ -301,6 +313,7 @@ type Summary struct {
 	FirstTokenAt    time.Time
 	LastTokenAt     time.Time
 	StreamError     bool
+	Completed       bool // the stream reached its final event
 }
 
 // DecodeSeconds returns the elapsed decode interval between first and last content deltas.
@@ -414,7 +427,13 @@ func (o *StreamObserver) processLine(line []byte) {
 	}
 
 	payload := bytes.TrimSpace(trimmed[len("data:"):])
-	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+	if len(payload) == 0 {
+		return
+	}
+
+	if bytes.Equal(payload, []byte("[DONE]")) {
+		o.summary.Completed = true
+
 		return
 	}
 
@@ -528,8 +547,12 @@ func (o *StreamObserver) parseResponsesStreamEvent(payload []byte) {
 		o.markToken()
 	}
 
-	if (ev.Type == "response.completed" || ev.Type == "response.incomplete") &&
-		ev.Response != nil && ev.Response.Usage != nil {
+	final := ev.Type == "response.completed" || ev.Type == "response.incomplete"
+	if final {
+		o.summary.Completed = true
+	}
+
+	if final && ev.Response != nil && ev.Response.Usage != nil {
 		u := ev.Response.Usage
 		o.summary.HasUsage = true
 		o.summary.InputTokens = u.InputTokens
@@ -606,6 +629,8 @@ func (o *StreamObserver) parseAnthropicStreamEvent(payload []byte) {
 		}
 	case "message_delta":
 		o.mergeAnthropicUsage(ev.Usage)
+	case "message_stop":
+		o.summary.Completed = true
 	}
 }
 

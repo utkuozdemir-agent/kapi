@@ -1,0 +1,222 @@
+package proxy_test
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/utkuozdemir/kapi/internal/activity"
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/policy"
+	"github.com/utkuozdemir/kapi/internal/proxy"
+)
+
+func relaySetup(
+	t *testing.T,
+	up http.HandlerFunc,
+	mod func(*config.Config),
+) (*httptest.Server, *proxy.Server, *policy.Engine, *activity.Store) {
+	t.Helper()
+	us := httptest.NewServer(up)
+	t.Cleanup(us.Close)
+	cfg := config.Default()
+	cfg.Upstream.URL = us.URL
+	cfg.Users = map[string]config.UserConfig{
+		"alice": {Name: "Alice", Role: config.RoleAdmin}, "bob": {Name: "Bob", Role: config.RoleMember},
+	}
+	cfg.Clients = map[string]config.ClientConfig{
+		"alice_cli": {User: "alice", Key: "sk-alice"},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
+	}
+	if mod != nil {
+		mod(&cfg)
+	}
+	eng, err := policy.New(cfg, "", time.Now)
+	require.NoError(t, err)
+	st := activity.NewStore(100, time.Now)
+	srv, err := proxy.New(cfg, eng, nil, st, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.CloseClientConnections)
+	return ts, srv, eng, st
+}
+
+func postChat(ctx context.Context, url, key, body string) (*http.Response, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url+"/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+key)
+	return http.DefaultClient.Do(req)
+}
+
+func firstEvent(t *testing.T, st *activity.Store) activity.Record {
+	t.Helper()
+	var ev []activity.Record
+	require.Eventually(t, func() bool {
+		ev = st.Recent()
+		return len(ev) > 0
+	}, 3*time.Second, 10*time.Millisecond)
+	return ev[0]
+}
+
+func TestClientCancelBeforeHeadersReason(t *testing.T) {
+	started := make(chan struct{})
+	ts, _, _, st := relaySetup(t, func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		close(started)
+		<-r.Context().Done()
+	}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { <-started; cancel() }()
+	_, err := postChat(ctx, ts.URL, "sk-alice", `{"model":"m"}`)
+	require.Error(t, err)
+	ev := firstEvent(t, st)
+	require.Equal(t, 499, ev.Status)
+	require.Equal(t, "client_canceled", ev.Reason)
+}
+
+func TestBodyReadTimeoutWithContentLength(t *testing.T) {
+	ts, srv, _, _ := relaySetup(t, func(http.ResponseWriter, *http.Request) {}, nil)
+	srv.SetBodyReadTimeout(100 * time.Millisecond)
+	c, err := new(net.Dialer).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
+	require.NoError(t, err)
+	defer c.Close()
+	fmt.Fprintf(
+		c,
+		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sk-alice\r\nContent-Length: 1000\r\n\r\n{\"model\":",
+	)
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	require.NoError(t, err, "no response 3s after a 100ms body read timeout")
+	require.Equal(t, 408, resp.StatusCode)
+}
+
+func TestClientCloseAfterDoneIsSuccess(t *testing.T) {
+	ts, _, _, st := relaySetup(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(
+			w,
+			"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n",
+		)
+		w.(http.Flusher).Flush()
+		time.Sleep(20 * time.Millisecond)
+	}, nil)
+	c, err := new(net.Dialer).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
+	require.NoError(t, err)
+	body := `{"model":"m","stream":true}`
+	fmt.Fprintf(
+		c,
+		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sk-alice\r\nContent-Length: %d\r\n\r\n%s",
+		len(body),
+		body,
+	)
+	sc := bufio.NewScanner(c)
+	for sc.Scan() {
+		if sc.Text() == "data: [DONE]" {
+			break
+		}
+	}
+	_ = c.Close()
+	ev := firstEvent(t, st)
+	require.Equal(t, 200, ev.Status, ev.Reason)
+}
+
+// Ollama resolves "llama3" to "llama3:latest".
+func TestDisabledModelAppliesToNameWithoutTag(t *testing.T) {
+	ts, srv, eng, _ := relaySetup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"llama3:latest"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}, func(c *config.Config) {
+		c.Upstream.Type = "ollama"
+		c.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	})
+	_, err := srv.RefreshModels(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, eng.SetModelMemberEnabled("llama3:latest", false))
+	for _, m := range []string{"llama3:latest", "llama3"} {
+		resp, err := postChat(t.Context(), ts.URL, "sk-bob", `{"model":"`+m+`"}`)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		t.Log(m, resp.StatusCode)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: member reached a disabled model, status %d", m, resp.StatusCode)
+		}
+	}
+}
+
+func TestStripModelPrefixKeepsBody(t *testing.T) {
+	var got string
+	ts, _, _, _ := relaySetup( //nolint:dogsled // only the URL is needed
+
+		t,
+		func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			got = string(b)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+		},
+		func(c *config.Config) { c.Upstream.StripModelPrefixes = []string{"openai/"} },
+	)
+	resp, err := postChat(
+		t.Context(),
+		ts.URL,
+		"sk-alice",
+		`{"model":"openai/m","messages":[{"role":"user","content":"a<b"}],"max_tokens":5}`,
+	)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.JSONEq(t, `{"model":"m","messages":[{"role":"user","content":"a<b"}],"max_tokens":5}`, got)
+}
+
+func TestStalledClientReleasesSlot(t *testing.T) {
+	for _, ct := range []string{"application/json", "image/png"} {
+		t.Run(ct, func(t *testing.T) { testStalledClient(t, ct) })
+	}
+}
+
+func testStalledClient(t *testing.T, ct string) {
+	t.Helper()
+
+	big := `{"data":"` + strings.Repeat("x", 25<<20) + `"}`
+	ts, _, eng, _ := relaySetup(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", ct)
+		_, _ = io.WriteString(w, big)
+	}, func(c *config.Config) { c.Upstream.StreamWriteTimeout = 200 * time.Millisecond })
+	c, err := new(net.Dialer).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
+	require.NoError(t, err)
+	defer c.Close()
+	body := `{"model":"m"}`
+	fmt.Fprintf(
+		c,
+		"POST /v1/images/generations HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sk-alice\r\nContent-Length: %d\r\n\r\n%s",
+		len(body),
+		body,
+	)
+	require.Eventually(
+		t,
+		func() bool { return len(eng.Snapshot().ActiveRequests) == 1 },
+		2*time.Second,
+		time.Millisecond,
+	)
+	require.Eventually(
+		t,
+		func() bool { return len(eng.Snapshot().ActiveRequests) == 0 },
+		4*time.Second,
+		20*time.Millisecond,
+		"lease still held 4s after a 200ms stream_write_timeout",
+	)
+}

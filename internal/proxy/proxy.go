@@ -670,6 +670,26 @@ func extractKey(r *http.Request) []byte {
 	return nil
 }
 
+// discoveredModelName adds the default tag of Ollama to a name without a tag, so that the access rules of
+// "llama3:latest" also apply to "llama3".
+func (s *Server) discoveredModelName(model string) string {
+	s.routeMu.RLock()
+	defer s.routeMu.RUnlock()
+
+	if len(s.modelRoutes[model]) > 0 {
+		return model
+	}
+
+	tagged := model + ":latest"
+	for _, target := range s.modelRoutes[tagged] {
+		if target.upType == "ollama" {
+			return tagged
+		}
+	}
+
+	return model
+}
+
 func (s *Server) upstreamForModel(model string) *upstreamTarget {
 	s.routeMu.RLock()
 	candidates := s.modelRoutes[model]
@@ -951,6 +971,15 @@ func (s *Server) RefreshModels(ctx context.Context) ([]string, error) {
 	}
 
 	return ids, nil
+}
+
+// AllUpstreamsDiscovered reports whether every upstream has answered at least once since the start. Until then, the
+// models of the missing ones are unknown and get 404.
+func (s *Server) AllUpstreamsDiscovered() bool {
+	s.routeMu.RLock()
+	defer s.routeMu.RUnlock()
+
+	return len(s.lastModels) == len(s.upstreams)
 }
 
 func (s *Server) discoveredModelIDs(upstreamID string) []string {
@@ -1266,7 +1295,7 @@ func (s *Server) handleInference(
 
 	limited := http.MaxBytesReader(w, r.Body, s.cfg.Upstream.MaxBodyBytes)
 	body, err := io.ReadAll(limited)
-	if s.bodyReadTimeout > 0 {
+	if s.bodyReadTimeout > 0 && err == nil { // net/http reads the rest of the body before it sends an error
 		_ = rc.SetReadDeadline(time.Time{})
 	}
 	if err != nil {
@@ -1330,6 +1359,7 @@ func (s *Server) handleInference(
 		break
 	}
 
+	meta.Model = s.discoveredModelName(meta.Model)
 	target := s.upstreamForModel(meta.Model)
 	s.runInference(
 		w,
@@ -1580,6 +1610,7 @@ func (s *Server) handleUpstreamError(
 
 	if errors.Is(upErr, context.Canceled) && r.Context().Err() != nil {
 		status = 499
+		code = "client_canceled"
 		writeResp = false
 	} else if errors.Is(upErr, context.Canceled) {
 		status = http.StatusServiceUnavailable
@@ -1782,6 +1813,7 @@ func (s *Server) relayResponse(
 	copyHeaders(w.Header(), resp.Header)
 	w.Header().Del("Content-Length")
 	writeRateLimitHeaders(w, concLimit, concAvail)
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(target.streamWriteTimeout))
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(respBody)
 
@@ -2062,7 +2094,12 @@ func (s *Server) relaySSE(
 	}
 	ttftSec := ttft.Seconds()
 
-	status, errReason := classifySSEOutcome(resp.StatusCode, r.Context().Err(), writeErr, upstreamErr, sum.StreamError)
+	clientErr := r.Context().Err()
+	if sum.Completed && writeErr == nil && clientErr != nil {
+		clientErr, upstreamErr = nil, nil // the client had the complete answer before it disconnected
+	}
+
+	status, errReason := classifySSEOutcome(resp.StatusCode, clientErr, writeErr, upstreamErr, sum.StreamError)
 	now := time.Now()
 	dur := now.Sub(startedAt)
 	durSec := dur.Seconds()

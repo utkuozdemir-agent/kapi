@@ -2,8 +2,11 @@ package policy_test
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/utkuozdemir/kapi/internal/config"
 	"github.com/utkuozdemir/kapi/internal/policy"
@@ -129,4 +132,17 @@ func FuzzPolicyGroupTransitions(f *testing.F) {
 		}
 		_ = eng.Snapshot()
 	})
+}
+
+func TestCapacityOverrideFollowsConfigTimeout(t *testing.T) {
+	sf := filepath.Join(t.TempDir(), "state.yaml")
+	cfg := testConfig()
+	eng, err := policy.New(cfg, sf, nil)
+	require.NoError(t, err)
+	require.NoError(t, eng.SetGroupCapacity("default", 3, nil)) // only the cap
+	cfg.Upstream.QueueTimeout = 2 * time.Minute
+	eng, err = policy.New(cfg, sf, nil)
+	require.NoError(t, err)
+	t.Log(eng.StartupWarnings())
+	require.Equal(t, 2*time.Minute, eng.Snapshot().Groups[0].QueueTimeout)
 }

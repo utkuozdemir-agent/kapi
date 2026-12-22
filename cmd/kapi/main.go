@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -29,15 +30,18 @@ import (
 	"github.com/utkuozdemir/kapi/internal/proxy"
 )
 
+var shutdownTimeout = 45 * time.Second // shorter in tests
+
 const (
-	startupRefreshTimeout = 10 * time.Second
-	modelRefreshInterval  = time.Minute
-	modelRefreshTimeout   = 15 * time.Second
-	shutdownTimeout       = 45 * time.Second
-	readHeaderTimeout     = 30 * time.Second
-	idleTimeout           = 120 * time.Second
-	adminReadTimeout      = 30 * time.Second
-	adminWriteTimeout     = 30 * time.Second
+	startupRefreshTimeout  = 10 * time.Second
+	modelRefreshInterval   = time.Minute
+	modelDiscoveryInterval = 5 * time.Second // until every upstream has answered once
+	modelRefreshTimeout    = 15 * time.Second
+	handlerExitTimeout     = 5 * time.Second
+	readHeaderTimeout      = 30 * time.Second
+	idleTimeout            = 120 * time.Second
+	adminReadTimeout       = 30 * time.Second
+	adminWriteTimeout      = 30 * time.Second
 )
 
 func main() {
@@ -286,19 +290,23 @@ func run() error {
 
 	servers := buildHTTPServers(cfg, ver, proxySrv, adminSrv)
 
+	context.AfterFunc(ctx, stop) // a second signal ends the process at once
+
 	return serveAndShutdown(ctx, logger, servers)
 }
 
 func startModelRefreshLoop(ctx context.Context, proxySrv *proxy.Server, logger *slog.Logger) {
 	go func() {
-		ticker := time.NewTicker(modelRefreshInterval)
-		defer ticker.Stop()
-
 		for {
+			interval := modelRefreshInterval
+			if !proxySrv.AllUpstreamsDiscovered() {
+				interval = modelDiscoveryInterval
+			}
+
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-time.After(interval):
 				refreshCtx, cancel := context.WithTimeout(ctx, modelRefreshTimeout)
 				_, err := proxySrv.RefreshModels(refreshCtx)
 				cancel()
@@ -365,7 +373,9 @@ type namedServer struct {
 func serveAndShutdown(ctx context.Context, logger *slog.Logger, servers []namedServer) error {
 	g, gCtx := errgroup.WithContext(ctx)
 
+	var running handlerCount
 	for _, ns := range servers {
+		ns.srv.Handler = running.wrap(ns.srv.Handler)
 		g.Go(func() error {
 			logger.Info("starting "+ns.name+" listener", ns.logArgs...)
 			if err := ns.srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -395,10 +405,42 @@ func serveAndShutdown(ctx context.Context, logger *slog.Logger, servers []namedS
 			})
 		}
 
-		return sg.Wait()
+		err := sg.Wait()
+		// Close cancels the requests which are still running, but does not wait until they are recorded.
+		if !running.wait(handlerExitTimeout) {
+			logger.Warn("some requests did not finish after the shutdown timeout, they may be missing in the history")
+		}
+
+		return err
 	})
 
 	return g.Wait()
+}
+
+// handlerCount tracks the HTTP handlers which are running.
+type handlerCount struct {
+	n atomic.Int64
+}
+
+func (c *handlerCount) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.n.Add(1)
+		defer c.n.Add(-1)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// wait reports whether all handlers returned within timeout.
+func (c *handlerCount) wait(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for c.n.Load() > 0 {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	return true
 }
 
 func seedBudgets(

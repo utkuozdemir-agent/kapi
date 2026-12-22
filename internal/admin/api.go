@@ -599,7 +599,8 @@ func (c controlAPI) GetUserPortalPreview(
 
 	clientID := ""
 	for _, cl := range user.Clients {
-		if c.s.meta.Config != nil && c.s.meta.Config.Clients[cl.ID].Identity != "" {
+		if cl.ID == user.ID+"_trusted" || // the client of an auto-provisioned user
+			(c.s.meta.Config != nil && c.s.meta.Config.Clients[cl.ID].Identity != "") {
 			clientID = cl.ID
 			break
 		}

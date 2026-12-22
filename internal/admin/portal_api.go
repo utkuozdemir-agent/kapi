@@ -441,6 +441,10 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 
 	accessLevel := memberAccessLevel(snap.AccessLevels, caller.UserID)
 	if memberGroups != nil {
+		conc.InFlight = 0 // only of the groups which the member can see
+		for _, g := range *memberGroups {
+			conc.InFlight += g.Concurrency.InFlight
+		}
 		if len(*memberGroups) == 1 {
 			g0 := (*memberGroups)[0]
 			accessLevel = g0.AccessLevel

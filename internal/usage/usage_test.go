@@ -244,8 +244,9 @@ func FuzzReplaceModel(f *testing.F) {
 	f.Add([]byte(`{"model":"mac-studio/m1","stream":true}`), "m1")
 	f.Add([]byte(`{}`), `quote"and\slash`)
 	f.Add([]byte(`invalid`), "m1")
-	f.Fuzz(func(_ *testing.T, data []byte, model string) {
-		_ = usage.ReplaceModel(data, model)
+	f.Fuzz(func(t *testing.T, data []byte, model string) {
+		out := usage.ReplaceModel(data, model)
+		require.Equal(t, json.Valid(data), json.Valid(out))
 	})
 }
 

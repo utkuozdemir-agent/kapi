@@ -1004,3 +1004,45 @@ func TestPortalShowsOnlyOwnWaitingRequests(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, doReq(f.trustedH, http.MethodDelete, path, portalBobIdentity, "", nil).Code)
 	require.Equal(t, "request_aborted", (<-denied).Reason)
 }
+
+func TestPortalPreviewClientOfProvisionedUser(t *testing.T) {
+	cfg := config.Default()
+	cfg.Upstream.URL = "http://127.0.0.1:1"
+	cfg.TrustedProxyListen = "127.0.0.1:8081"
+	cfg.TrustedHeader = portalTrustedHeaderName
+	cfg.TrustedAutoProvision = config.TrustedAutoProvisionAllow
+	cfg.Policy.MaxUserAPIKeys = 2
+	cfg.Users = map[string]config.UserConfig{"alice": {Name: "Alice", Role: config.RoleAdmin}}
+	cfg.Clients = map[string]config.ClientConfig{"alice_ts": {User: "alice", Identity: "alice@example.com"}}
+	eng, err := policy.New(cfg, t.TempDir()+"/state.yaml", time.Now)
+	require.NoError(t, err)
+	log := slog.New(slog.NewTextHandler(t.Output(), nil))
+	as, err := admin.New(eng, nil, nil, nil, log)
+	require.NoError(t, err)
+	as.SetMeta(admin.Meta{Config: &cfg})
+	ps, err := proxy.New(cfg, eng, nil, nil, log)
+	require.NoError(t, err)
+	ps.SetPortalHandler(func(w http.ResponseWriter, r *http.Request, id proxy.TrustedIdentity) {
+		as.ServePortal(
+			w,
+			r,
+			admin.PortalCaller{UserID: id.UserID, UserName: id.UserName, ClientID: id.ClientID, Role: id.Role},
+		)
+	})
+	h := ps.TrustedHeaderHandler()
+	doReq(h, http.MethodGet, "/", "dave@example.com", "", nil)
+	rec := doReq(h, http.MethodPost, "/api/v1/me/keys", "dave@example.com", `{"name":"laptop"}`, nil)
+	t.Log(rec.Code, rec.Body.String())
+	me := jsonOf(t, h, "/api/v1/me/status", "dave@example.com")["me"].(map[string]any)
+	pv := jsonOf(t, as.Handler(), "/api/v1/users/"+me["id"].(string)+"/portal-preview", "")["me"].(map[string]any)
+	require.Equal(t, me["client"], pv["client"])
+}
+
+func jsonOf(t *testing.T, h http.Handler, path, ident string) map[string]any {
+	t.Helper()
+	rec := doReq(h, http.MethodGet, path, ident, "", nil)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &m))
+	return m
+}

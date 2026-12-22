@@ -1333,10 +1333,11 @@ func (e *Engine) SetGroupCapacity(groupID string, maxConc int, newTimeout *time.
 	if maxConc == cfgGroup.MaxConcurrentRequests && queueTimeout == cfgGroup.QueueTimeout {
 		delete(e.state.GroupCapacityOverrides, gid)
 	} else {
-		e.state.GroupCapacityOverrides[gid] = GroupCapacityOverride{
-			MaxConcurrentRequests: maxConc,
-			QueueTimeout:          queueTimeout.String(),
+		ov := GroupCapacityOverride{MaxConcurrentRequests: maxConc}
+		if queueTimeout != cfgGroup.QueueTimeout { // otherwise a later change in the config applies
+			ov.QueueTimeout = queueTimeout.String()
 		}
+		e.state.GroupCapacityOverrides[gid] = ov
 	}
 
 	if err := e.saveStateLocked(); err != nil {

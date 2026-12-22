@@ -207,3 +207,42 @@ func TestStoreUsageModelFilter(t *testing.T) {
 	require.Len(t, report.Users, 1)
 	require.Equal(t, "bob", report.Users[0].UserID)
 }
+
+func TestUsageShowsLatestUserName(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s := activity.NewStore(100, func() time.Time { return now })
+	defer s.Close()
+	s.Record(activity.Record{At: now.Add(-2 * time.Hour), UserID: "bob_1", UserName: "bob", Status: 200})
+	s.Record(activity.Record{At: now.Add(-time.Hour), UserID: "bob_1", UserName: "Robert", Status: 200})
+	u := s.Usage(activity.UsageQuery{Until: now})
+	require.Equal(t, "Robert", u.Users[0].UserName)
+}
+
+func TestUsageActiveSecondsExcludeQueue(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s := activity.NewStore(100, func() time.Time { return now })
+	defer s.Close()
+	s.Record(
+		activity.Record{
+			At:            now.Add(-time.Hour),
+			UserID:        "bob",
+			Status:        200,
+			Duration:      240 * time.Second,
+			LeaseDuration: 2 * time.Second,
+		},
+	)
+	b, err := s.LoadActiveTimeBuckets(t.Context(), now.Add(-3*time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Second, time.Duration(b[0].DurationNs), "budget")
+	u := s.Usage(activity.UsageQuery{Until: now})
+	require.InDelta(t, 2, u.Summary.ActiveSeconds, 0.001, "usage")
+}
+
+func TestUsageDayBucketsStartAtLocalMidnight(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s := activity.NewStore(100, func() time.Time { return now })
+	defer s.Close()
+	u := s.Usage(activity.UsageQuery{Until: now, Since: now.Add(-30 * 24 * time.Hour), TZOffsetMinutes: -480})
+	local := u.Timeseries.Timestamps[1].In(time.FixedZone("PST", -8*3600))
+	require.Equal(t, 0, local.Hour(), "day bucket starts at %s local", local)
+}

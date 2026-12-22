@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -349,6 +350,8 @@ func (s *Server) publishAndEnrichOllamaRuntime(ctx context.Context, target *upst
 	}
 
 	if s.fetchMissingOllamaShow(ctx, target, missing, now) && ctx.Err() == nil {
+		// The engine reads the published map from here on.
+		rt.Models = maps.Clone(rt.Models)
 		applyOllamaMeta(target, discoveredIDs, &rt)
 		s.engine.RecordUpstreamRuntime(target.id, rt)
 	}
