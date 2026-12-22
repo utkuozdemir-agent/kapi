@@ -26,13 +26,13 @@ export function accessLevelHint(level: AccessLevel): string {
     case 'low':
       return 'For background jobs. Requests can wait longer while the server is busy. This level stays until you change it.'
     case 'high':
-      return 'For work which should not wait long. The model stays loaded, even when others need the RAM.'
+      return 'For work which should not wait long. The model stays loaded, even when RAM is short.'
     case 'top':
-      return 'For urgent work, starts as soon as there is room. The model stays loaded, even when others need the RAM.'
+      return 'For urgent work, starts as soon as there is room. The model stays loaded, even when RAM is short.'
     case 'exclusive':
-      return 'Only this user can start requests. Running requests of other users finish, new ones wait or are rejected.'
+      return 'Blocks all other users. Their running requests can finish, new ones wait or are rejected.'
     default:
-      return 'The default. Users take turns when their models do not fit into RAM together.'
+      return 'The default. The server is shared equally when RAM is short.'
   }
 }
 

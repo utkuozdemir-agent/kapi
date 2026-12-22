@@ -140,7 +140,7 @@ function AccessLevelButton({
           <div class="popover-title" style={{ marginBottom: 0 }}>Access level of {user.name}</div>
           <InfoTip
             label="About access levels"
-            text={`Several users can have the same level, except exclusive. They take turns then. Nobody waits forever: whoever has waited for half of the longest wait${group.queue_timeout ? ` (${group.queue_timeout})` : ''} goes next, whatever their level is.`}
+            text={`Any number of users can have the same level, but only one can have exclusive. A request which has waited for half of the longest wait${group.queue_timeout ? ` (${group.queue_timeout})` : ''} goes next, at any level.`}
           />
         </div>
         {isMultiGroup && (
@@ -197,12 +197,12 @@ function AccessLevelButton({
                 </option>
               ))}
             </select>
-            <div class="capacity-hint">Ends earlier when {user.name} sends no request for 15 minutes.</div>
+            <div class="capacity-hint">Ends earlier after 15 minutes without requests.</div>
           </div>
         )}
         {otherExclusive && level === 'exclusive' && (
           <div class="capacity-note">
-            <p>{otherExclusive.user_name} has exclusive access now and goes back to normal.</p>
+            <p>Replaces the exclusive access of {otherExclusive.user_name}.</p>
           </div>
         )}
         <div class="popover-actions">

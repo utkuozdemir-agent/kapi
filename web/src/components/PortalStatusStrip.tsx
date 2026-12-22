@@ -23,7 +23,7 @@ function ownLevelEffect(level: AccessLevel): string {
     case 'top':
       return 'Your requests start as soon as there is room.'
     default:
-      return 'Your model stays loaded between requests, even when others need the RAM.'
+      return 'Your model stays loaded between requests, even when RAM is short.'
   }
 }
 
