@@ -28,6 +28,7 @@ import {
   listMyActivity,
   type MemberStatus,
 } from '../portalApi'
+import { rowKeys } from '../components/rowKeys'
 
 interface ActivityViewProps {
   status?: Status
@@ -80,6 +81,7 @@ const REASON_OPTIONS = [
   'request_aborted',
   'client_canceled',
   'upstream_error',
+  'request_error',
 ]
 
 const PAGE_SIZES = [25, 50, 100]
@@ -539,6 +541,9 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
             onChange={(e) => updateFilters({ model: (e.currentTarget as HTMLSelectElement).value })}
           >
             <option value="">All models</option>
+            {filters.model && !availableModels.some((m) => m.id === filters.model) && (
+              <option value={filters.model}>{filters.model}</option>
+            )}
             {availableModels.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.id}
@@ -825,6 +830,7 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
                     <tr
                       key={ev.id}
                       class="clickable"
+                      {...rowKeys}
                       onClick={() => updateFilters({ selectedId: ev.id }, false)}
                     >
                       <td class="muted num" title={formatTimestamp(ev.at)}>

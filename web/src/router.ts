@@ -78,6 +78,11 @@ export function useRoute(isPortal = false) {
         hash: normalizeHash(url.hash),
       }
       const target = `${next.path}${next.search}${next.hash}`
+      const { pathname, search, hash } = window.location
+      if (next.hash && target === `${pathname}${search}${hash}`) {
+        scrollToHash(next.hash) // the route stays the same, so useHashScroll does not run
+        return
+      }
       if (replace) {
         window.history.replaceState(null, '', target)
       } else {
@@ -91,21 +96,19 @@ export function useRoute(isPortal = false) {
   return { route, navigate }
 }
 
+function scrollToHash(hash: string) {
+  const id = hash.startsWith('#') ? hash.slice(1) : hash
+  if (id) {
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+}
+
 export function useHashScroll(hash: string, ready = true) {
   useEffect(() => {
     if (!ready || !hash) {
       return
     }
-    const id = hash.startsWith('#') ? hash.slice(1) : hash
-    if (!id) {
-      return
-    }
-    const raf = window.requestAnimationFrame(() => {
-      const el = document.getElementById(id)
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }
-    })
+    const raf = window.requestAnimationFrame(() => scrollToHash(hash))
     return () => window.cancelAnimationFrame(raf)
   }, [hash, ready])
 }

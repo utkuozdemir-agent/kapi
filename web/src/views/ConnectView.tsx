@@ -1085,9 +1085,9 @@ export function ConnectView({
               <span class="mono">kapi</span> does not store your prompts, responses, or API keys.
             </li>
             <li>
-              While another user holds the server or during maintenance, inference returns a temporary{' '}
-              <span class="mono">503</span> while <span class="mono">/v1/models</span> and the
-              Overview tab stay available.
+              When the server is busy, your requests wait in the queue. They fail with a{' '}
+              <span class="mono">503</span> when they wait too long, or during maintenance.{' '}
+              <span class="mono">/v1/models</span> and the Overview tab stay available.
             </li>
             <li>
               Hardware concurrency is shared, so avoid launching large bursts of parallel requests.

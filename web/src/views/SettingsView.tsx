@@ -4,8 +4,10 @@ import { getConfig, type ConfigSummary, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { formatAge, formatBytes, formatGiB, upstreamTypeLabel } from '../format'
+import { copyTextToClipboard } from '../portalBaseUrl'
 import { useHashScroll } from '../router'
 import { buildURL } from '../urlState'
+import { rowKeys } from '../components/rowKeys'
 
 interface SettingsViewProps {
   status: Status
@@ -74,12 +76,9 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
   }
 
   const copyProxyURL = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url)
+    if (await copyTextToClipboard(url)) {
       setCopiedProxy(true)
       window.setTimeout(() => setCopiedProxy(false), 1500)
-    } catch {
-      setCopiedProxy(false)
     }
   }
 
@@ -575,6 +574,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                           id={`upstream-${rowKey}`}
                           key={rowKey}
                           class={`clickable${isFocused ? ' row-focused' : ''}`}
+                          {...rowKeys}
                           onClick={(e) => {
                             const target = e.target as HTMLElement | null
                             if (target?.closest('button, a')) {

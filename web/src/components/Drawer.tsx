@@ -16,7 +16,7 @@ export function Drawer({ open, title, subtitle, onClose, children }: DrawerProps
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         onClose()
       }
     }

@@ -13,6 +13,7 @@ import type { MemberStatus } from '../portalApi'
 import { ActivityHeatmap } from './ActivityHeatmap'
 import { InfoTip } from './InfoTip'
 import { ReasonPill } from './ReasonPill'
+import { rowKeys } from './rowKeys'
 
 interface UsageInsightsPanelsProps {
   report: UsageReport | null
@@ -339,6 +340,7 @@ export function UsageInsightsPanels({
                     <tr
                       key={ep.endpoint}
                       class="clickable"
+                      {...rowKeys}
                       onClick={() => onNavigate(`/activity?endpoint=${encodeURIComponent(ep.endpoint)}`)}
                     >
                       <td class="mono">{ep.endpoint}</td>
@@ -403,6 +405,7 @@ export function UsageInsightsPanels({
                   <tr
                     key={c.client}
                     class="clickable"
+                    {...rowKeys}
                     onClick={() => onNavigate(`/activity?client=${encodeURIComponent(c.client)}`)}
                   >
                     <td class="mono">{c.client}</td>

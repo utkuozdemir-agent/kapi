@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks'
 
 import { apiRequest, type Status } from '../api'
+import { copyTextToClipboard } from '../portalBaseUrl'
 import { buildURL } from '../urlState'
 import { Popover } from './Popover'
 import { ThemeToggle } from './ThemeToggle'
@@ -34,12 +35,11 @@ export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser 
     if (!url) {
       return
     }
-    try {
-      await navigator.clipboard.writeText(url)
+    if (await copyTextToClipboard(url)) {
       setCopied(true)
       onNotify('ok', `Copied ${url}`)
       window.setTimeout(() => setCopied(false), 1500)
-    } catch {
+    } else {
       onNotify('err', 'Failed to copy proxy URL to clipboard')
     }
   }

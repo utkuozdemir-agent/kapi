@@ -98,6 +98,7 @@ export function InfoTip({
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault()
         close()
       }
     }
@@ -110,12 +111,12 @@ export function InfoTip({
 
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
-    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('mousedown', onPointerDown)
     return () => {
       window.removeEventListener('scroll', close, true)
       window.removeEventListener('resize', close)
-      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('mousedown', onPointerDown)
     }
   }, [open, clearCloseTimer])
@@ -143,7 +144,7 @@ export function InfoTip({
         onClick={(e) => {
           e.stopPropagation()
           clearCloseTimer()
-          setOpen((prev) => !prev)
+          setOpen(true) // a tap has already opened it through focus
         }}
       >
         {trigger ?? (

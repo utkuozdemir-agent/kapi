@@ -103,7 +103,7 @@ export function formatTokens(n: number | undefined): string {
   if (n === undefined || n === null) {
     return '0'
   }
-  if (n >= 1_000_000) {
+  if (n >= 999_950) {
     return `${(n / 1_000_000).toFixed(1)}M`
   }
   if (n >= 1_000) {
@@ -296,6 +296,8 @@ export function denialReasonLabel(reason: string | undefined): string {
       return 'Canceled'
     case 'upstream_error':
       return 'Upstream error'
+    case 'request_error':
+      return 'Request error'
     default:
       return reason || ''
   }

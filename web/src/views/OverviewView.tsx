@@ -9,6 +9,7 @@ import { ReasonPill } from '../components/ReasonPill'
 import { UpstreamRuntimePanel } from '../components/UpstreamRuntimePanel'
 import { formatAge, formatElapsedMs, formatElapsedSince, formatTokens, waitReasonDescription, waitReasonLabel } from '../format'
 import { useHashScroll } from '../router'
+import { rowKeys } from '../components/rowKeys'
 
 interface OverviewViewProps {
   status: Status
@@ -409,6 +410,7 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
                     <tr
                       key={ev.id}
                       class="clickable"
+                      {...rowKeys}
                       onClick={() => onNavigate(`/activity?id=${ev.id}`)}
                     >
                       <td class="muted num">{formatAge(ev.at, nowMs)}</td>

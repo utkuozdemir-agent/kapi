@@ -37,17 +37,37 @@ function LazyUsageView(props: {
   onNavigate: (to: string, replace?: boolean) => void
 }) {
   const [Comp, setComp] = useState<UsageComp | null>(null)
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
     let active = true
-    void import('./views/UsageView').then((mod) => {
-      if (active) {
-        setComp(() => mod.UsageView)
-      }
-    })
+    import('./views/UsageView')
+      .then((mod) => {
+        if (active) {
+          setComp(() => mod.UsageView)
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setFailed(true)
+        }
+      })
     return () => {
       active = false
     }
   }, [])
+  if (failed) {
+    // After an upgrade, the server no longer has the file which this page asks for.
+    return (
+      <section class="panel">
+        <div class="empty-state">
+          <p>Could not load Usage analytics. The server may have been upgraded.</p>
+          <button type="button" class="btn sm" onClick={() => window.location.reload()}>
+            Reload page
+          </button>
+        </div>
+      </section>
+    )
+  }
   if (!Comp) {
     return (
       <section class="panel">

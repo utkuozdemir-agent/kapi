@@ -4,6 +4,7 @@ import { APIError, getStatus, type Status } from './api'
 import { getMyStatus, type MemberStatus } from './portalApi'
 
 const POLL_INTERVAL_MS = 5000
+const POLL_TIMEOUT_MS = 15_000
 
 export function useNow(intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now())
@@ -33,6 +34,11 @@ export function usePoller<T extends { now: string }>(
     inflightRef.current?.abort()
     const controller = new AbortController()
     inflightRef.current = controller
+    let timedOut = false
+    const timeout = window.setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, POLL_TIMEOUT_MS)
 
     try {
       const next = await fetcher(controller.signal)
@@ -47,13 +53,22 @@ export function usePoller<T extends { now: string }>(
       setError(null)
       setVersion((v) => v + 1)
     } catch (err: unknown) {
-      if (controller.signal.aborted || gen !== genRef.current) {
+      if (gen !== genRef.current || (controller.signal.aborted && !timedOut)) {
         return
       }
       if (clearOnUnauthorized && err instanceof APIError && err.status === 401) {
         setStatus(null)
       }
+      if (timedOut) {
+        setError(`No answer from the server within ${POLL_TIMEOUT_MS / 1000} seconds`)
+        return
+      }
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      window.clearTimeout(timeout)
+      if (inflightRef.current === controller) {
+        inflightRef.current = null
+      }
     }
   }, [fetcher, clearOnUnauthorized])
 
@@ -61,7 +76,7 @@ export function usePoller<T extends { now: string }>(
     void refresh()
 
     const tick = () => {
-      if (!document.hidden || pollWhenHidden?.()) {
+      if (!inflightRef.current && (!document.hidden || pollWhenHidden?.())) {
         void refresh()
       }
     }

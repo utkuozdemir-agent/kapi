@@ -20,6 +20,7 @@ import { Popover } from '../components/Popover'
 import { ReasonPill } from '../components/ReasonPill'
 import { budgetPercentLabel, budgetTone } from '../components/UsageLimitsCard'
 import { formatAge, formatClockWithRemaining, formatElapsedMs, formatTokens } from '../format'
+import { rowKeys } from '../components/rowKeys'
 
 interface UsersViewProps {
   status: Status
@@ -346,6 +347,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                     <tr
                       key={u.id}
                       class="clickable"
+                      {...rowKeys}
                       onClick={(e) => {
                         const target = e.target as HTMLElement
                         if (target.closest('button, select, input, .popover')) {
@@ -804,6 +806,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                       <tr
                         key={ev.id}
                         class="clickable"
+                        {...rowKeys}
                         onClick={() => onNavigate(`/activity?id=${ev.id}`)}
                       >
                         <td class="muted num nowrap">{formatAge(ev.at, nowMs)}</td>

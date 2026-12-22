@@ -108,7 +108,8 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault() // a drawer behind it stays open
         onCloseRef.current()
       }
     }
@@ -123,7 +124,7 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
 
     window.addEventListener('resize', scheduleReposition)
     window.addEventListener('scroll', scheduleReposition, true)
-    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('mousedown', onPointerDown)
     return () => {
       if (rafId) {
@@ -132,7 +133,7 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
       ro?.disconnect()
       window.removeEventListener('resize', scheduleReposition)
       window.removeEventListener('scroll', scheduleReposition, true)
-      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('mousedown', onPointerDown)
     }
   }, [open, updatePosition])

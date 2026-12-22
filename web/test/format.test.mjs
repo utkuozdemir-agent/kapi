@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { formatDurationSeconds, formatElapsedMs } from '../src/format.ts'
+import { formatDurationSeconds, formatElapsedMs, formatTokens } from '../src/format.ts'
 
 test('formatDurationSeconds covers seconds through years with carry-safe rounding', () => {
   assert.equal(formatDurationSeconds(0), '0s')
@@ -21,4 +21,9 @@ test('formatElapsedMs rolls into hours after 60 minutes', () => {
   assert.equal(formatElapsedMs(45_000), '45s')
   assert.equal(formatElapsedMs(5 * 60_000 + 3_000), '5m03s')
   assert.equal(formatElapsedMs(56120_000), '15h35m')
+})
+
+test('formatTokens switches to M before it would show 1000.0K', () => {
+  assert.equal(formatTokens(999_949), '999.9K')
+  assert.equal(formatTokens(999_950), '1.0M')
 })

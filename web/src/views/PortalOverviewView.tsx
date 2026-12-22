@@ -41,6 +41,7 @@ import {
 } from '../portalApi'
 import { useHashScroll } from '../router'
 import { patchURL } from '../urlState'
+import { rowKeys } from '../components/rowKeys'
 
 interface PortalOverviewViewProps {
   status: MemberStatus
@@ -229,16 +230,18 @@ export function PortalOverviewView({
 
     load()
     const timer = window.setInterval(load, 60_000)
+    document.addEventListener('visibilitychange', load)
 
     return () => {
       active = false
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', load)
       ctrl.abort()
     }
   }, [previewMode, status.me.id])
 
   useEffect(() => {
-    if (!selectedModel) {
+    if (!selectedModelId) {
       return
     }
     let active = true
@@ -260,7 +263,7 @@ export function PortalOverviewView({
       active = false
       ctrl.abort()
     }
-  }, [selectedModel, previewMode, status.me.id])
+  }, [selectedModelId, previewMode, status.me.id])
 
   const myModelPerf = useMemo(() => {
     const map = new Map<string, ModelPerfSummary>()
@@ -738,6 +741,7 @@ export function PortalOverviewView({
                     <tr
                       key={m.id}
                       class={`clickable${m.enabled ? '' : ' row-disabled'}`}
+                      {...rowKeys}
                       onClick={() => setSelectedModel(m)}
                     >
                       <td>
@@ -924,6 +928,7 @@ export function PortalOverviewView({
                   <tr
                     key={ev.id}
                     class="clickable"
+                    {...rowKeys}
                     onClick={() => onNavigate(`/activity?id=${ev.id}`)}
                   >
                     <td class="muted num">{formatAge(ev.at, nowMs)}</td>
