@@ -2,8 +2,8 @@ apiVersion: v2
 name: kapi
 description: Self-hosted LLM access gate, reverse proxy, and Prometheus metrics exporter.
 type: application
-version: 0.14.0
-appVersion: "v0.14.0"
+version: 0.15.0
+appVersion: "v0.15.0"
 home: https://github.com/utkuozdemir/kapi
 icon: https://raw.githubusercontent.com/utkuozdemir/kapi/main/internal/admin/static/logo.png
 keywords:
