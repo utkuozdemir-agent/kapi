@@ -15,7 +15,7 @@ interface CapacityPopoverProps {
 // Same as maxQueuedRequests in internal/policy/queue.go.
 const QUEUE_PLACES = 32
 
-const TIMEOUT_PRESETS = ['15s', '30s', '60s', '2m']
+const TIMEOUT_PRESETS = ['2m', '4m', '8m']
 
 export function formatCapacityTriggerLabel(group: GroupStatus): string {
   const { in_flight: inFlight, counted, max } = group.concurrency
@@ -49,14 +49,14 @@ export function CapacityPopover({
   const [unlimited, setUnlimited] = useState(group.concurrency.max === 0)
   const [maxConc, setMaxConc] = useState(group.concurrency.max > 0 ? group.concurrency.max : 2)
   const [queueEnabled, setQueueEnabled] = useState(Boolean(group.queue_timeout))
-  const [queueTimeout, setQueueTimeout] = useState(group.queue_timeout || '30s')
+  const [queueTimeout, setQueueTimeout] = useState(group.queue_timeout || '4m')
 
   const syncDraft = () => {
     const curMax = group.concurrency.max
     setUnlimited(curMax === 0)
     setMaxConc(curMax > 0 ? curMax : 2)
-    setQueueEnabled(curMax > 0 && Boolean(group.queue_timeout))
-    setQueueTimeout(group.queue_timeout || '30s')
+    setQueueEnabled(Boolean(group.queue_timeout))
+    setQueueTimeout(group.queue_timeout || '4m')
   }
 
   const toggleOpen = () => {
@@ -75,12 +75,10 @@ export function CapacityPopover({
     const nextMax = unlimited ? 0 : draftMax
     const payload: {
       max_concurrent_requests: number
-      queue_timeout?: string
+      queue_timeout: string
     } = {
       max_concurrent_requests: nextMax,
-    }
-    if (!unlimited && queueEnabled) {
-      payload.queue_timeout = queueTimeout || '30s'
+      queue_timeout: queueEnabled ? queueTimeout : '0s',
     }
 
     setBusy(true)
@@ -159,7 +157,7 @@ export function CapacityPopover({
             <span class="capacity-label">Requests at the same time</span>
             <InfoTip
               label="About requests at the same time"
-              text="Counts requests from all users together. Embedding requests are not counted. Lowering the limit does not stop requests that are already running."
+              text="Counts requests from all users together. Embedding requests are not counted. Active users share the limit equally, and a user who is alone can use all of it. Lowering the limit does not stop requests that are already running."
             />
           </div>
           <div class="capacity-segmented" role="group" aria-label="Requests at the same time">
@@ -168,10 +166,7 @@ export function CapacityPopover({
               class={`capacity-seg-btn${unlimited ? ' selected' : ''}`}
               aria-pressed={unlimited}
               data-autofocus={unlimited ? '' : undefined}
-              onClick={() => {
-                setUnlimited(true)
-                setQueueEnabled(false)
-              }}
+              onClick={() => setUnlimited(true)}
             >
               No limit
             </button>
@@ -216,7 +211,7 @@ export function CapacityPopover({
           )}
           {unlimited && (
             <div class="capacity-hint">
-              Every request starts right away. When many run at once, they all get slower.
+              Any number of requests can run while their models fit into RAM. When many run at once, they all get slower.
             </div>
           )}
         </div>
@@ -227,32 +222,29 @@ export function CapacityPopover({
               <span class="capacity-label">Queue</span>
               <InfoTip
                 label="About the queue"
-                text={`When the limit is reached, new requests wait here instead of failing. The queue shares the server between users: the next request to run comes from the user with the fewest running requests, and users take turns when they are equal. Up to ${QUEUE_PLACES} requests can wait.`}
+                text={`A request waits here when its model does not fit into RAM beside the models in use, or when the limit is reached. Users take turns of ${group.turn_duration} while models compete for RAM. The next free slot goes to the user with the fewest running requests. Users with a higher access level go first. Up to ${QUEUE_PLACES} requests can wait. Some clients give up after five minutes.`}
               />
             </div>
             <button
               type="button"
               class="switch-btn"
               role="switch"
-              aria-checked={!unlimited && queueEnabled}
+              aria-checked={queueEnabled}
               aria-label="Queue"
-              disabled={unlimited}
               onClick={() => setQueueEnabled((v) => !v)}
             >
               <span class="switch-track">
                 <span class="switch-thumb" />
               </span>
-              <span class="switch-state">{!unlimited && queueEnabled ? 'On' : 'Off'}</span>
+              <span class="switch-state">{queueEnabled ? 'On' : 'Off'}</span>
             </button>
           </div>
           <div class="capacity-hint">
-            {unlimited
-              ? 'Not needed without a limit, because no request ever has to wait.'
-              : queueEnabled
-                ? `When ${draftMax} ${draftMax === 1 ? 'is' : 'are'} running, the next requests wait for a free place. A request that waits longer than ${queueTimeout} gets a "server busy" error (503).`
-                : `When ${draftMax} ${draftMax === 1 ? 'is' : 'are'} running, the next request gets a "server busy" error (503) right away. Turn this on to let it wait instead.`}
+            {queueEnabled
+              ? `Requests which cannot start yet wait. A request that waits longer than ${queueTimeout} gets a "server busy" error (503).`
+              : `Nothing waits, and of the access levels only exclusive has an effect. ${unlimited ? '' : `When ${draftMax} ${draftMax === 1 ? 'is' : 'are'} running, the next request gets a "server busy" error (503). `}When models do not fit into RAM together, the upstream decides, and requests can fail.`}
           </div>
-          {!unlimited && queueEnabled && (
+          {queueEnabled && (
             <div class="capacity-queue-grid">
               <div>
                 <label htmlFor={`cap-qwait-${group.id}`}>Longest wait</label>
@@ -274,13 +266,6 @@ export function CapacityPopover({
         </div>
 
         <div class="capacity-note">
-          <p>
-            Auto-Reserve is separate: it decides <em>who</em> may use the server. Capacity decides{' '}
-            <em>how many</em> requests run at once.
-          </p>
-          {group.auto_reserve_hold && (
-            <p>Only {group.auto_reserve_hold.user_name} can run while their Auto-Reserve is active.</p>
-          )}
           <p>
             {group.capacity_overridden
               ? 'These limits were changed here. They replace the ones in the config file and survive restarts.'

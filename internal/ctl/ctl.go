@@ -165,8 +165,6 @@ func (r runner) dispatch(ctx context.Context, args []string) error {
 		return r.cmdStatus(ctx, args[1:])
 	case "config":
 		return r.cmdConfig(ctx, args[1:])
-	case "auto-reserve":
-		return r.cmdAutoReserve(ctx, args[1:])
 	case "maintenance":
 		return r.cmdMaintenance(ctx, args[1:])
 	case "user":
@@ -203,17 +201,6 @@ func parseAPIDuration(raw string) (string, error) {
 	return d.String(), nil
 }
 
-func parseOnOff(raw string) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "on", "true":
-		return true, nil
-	case "off", "false":
-		return false, nil
-	default:
-		return false, errUsage("expected 'on' or 'off', got %q", raw)
-	}
-}
-
 func (r runner) cmdStatus(ctx context.Context, args []string) error {
 	if len(args) > 0 {
 		return errUsage("status takes no arguments")
@@ -245,44 +232,6 @@ func (r runner) cmdConfig(ctx context.Context, args []string) error {
 	}
 
 	return writeJSON(r.stdout, resp.Body)
-}
-
-func (r runner) cmdAutoReserve(ctx context.Context, args []string) error {
-	const usage = "usage: auto-reserve release [--group <id>] [--user <id>]"
-	if len(args) == 0 || args[0] != "release" {
-		return errUsage(usage)
-	}
-	fs := pflag.NewFlagSet("auto-reserve release", pflag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	group := fs.String("group", "", "Target contention group ID (required when multiple groups exist)")
-	user := fs.String("user", "", "Only release if held by this user ID")
-	if err := fs.Parse(args[1:]); err != nil {
-		return errUsage("%v", err)
-	}
-	if fs.NArg() != 0 {
-		return errUsage(usage)
-	}
-	var params api.ReleaseAutoReserveParams
-	if fs.Changed("user") {
-		u := strings.TrimSpace(*user)
-		if u == "" {
-			return errUsage("--user must not be empty")
-		}
-		params.User = &u
-	}
-	if fs.Changed("group") {
-		g := strings.TrimSpace(*group)
-		if g == "" {
-			return errUsage("--group must not be empty")
-		}
-		params.Group = &g
-	}
-	resp, err := r.client.ReleaseAutoReserveWithResponse(ctx, &params)
-	if err != nil {
-		return err
-	}
-
-	return r.checkStatus(resp.StatusCode(), resp.Body)
 }
 
 func (r runner) cmdMaintenance(ctx context.Context, args []string) error {
@@ -329,9 +278,11 @@ func (r runner) cmdMaintenance(ctx context.Context, args []string) error {
 
 func (r runner) cmdUser(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errUsage("user requires a subcommand: pause, resume, cooldown, reset-budgets, delete")
+		return errUsage("user requires a subcommand: access, pause, resume, reset-budgets, delete")
 	}
 	switch args[0] {
+	case "access":
+		return r.cmdUserAccess(ctx, args[1:])
 	case "pause":
 		return r.cmdUserPause(ctx, args[1:])
 	case "resume":
@@ -344,8 +295,6 @@ func (r runner) cmdUser(ctx context.Context, args []string) error {
 		}
 
 		return r.checkStatus(resp.StatusCode(), resp.Body)
-	case "cooldown":
-		return r.cmdUserCooldown(ctx, args[1:])
 	case "reset-budgets":
 		if len(args) != 2 {
 			return errUsage("usage: user reset-budgets <user>")
@@ -399,6 +348,41 @@ func (r runner) cmdUserRename(ctx context.Context, args []string) error {
 	return err
 }
 
+func (r runner) cmdUserAccess(ctx context.Context, args []string) error {
+	fs := pflag.NewFlagSet("user access", pflag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	group := fs.String("group", "", "Contention group ID")
+	duration := fs.String("duration", "", "The longest time until the level ends")
+	if err := fs.Parse(args); err != nil {
+		return errUsage("%v", err)
+	}
+	if fs.NArg() != 2 {
+		return errUsage("usage: user access <user> <low|normal|high|top|exclusive> [--group <id>] [--duration <dur>]")
+	}
+	level := api.AccessLevel(strings.ToLower(fs.Arg(1)))
+	if !level.Valid() {
+		return errUsage("level must be low, normal, high, top, or exclusive (got %q)", fs.Arg(1))
+	}
+
+	body := api.SetAccessLevelJSONRequestBody{Level: level}
+	if fs.Changed("group") {
+		body.Group = group
+	}
+	if fs.Changed("duration") {
+		dur, err := parseAPIDuration(*duration)
+		if err != nil {
+			return err
+		}
+		body.Duration = &dur
+	}
+	resp, err := r.client.SetAccessLevelWithResponse(ctx, fs.Arg(0), body)
+	if err != nil {
+		return err
+	}
+
+	return r.checkStatus(resp.StatusCode(), resp.Body)
+}
+
 func (r runner) cmdUserPause(ctx context.Context, args []string) error {
 	fs := pflag.NewFlagSet("user pause", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -433,49 +417,9 @@ func (r runner) cmdUserPause(ctx context.Context, args []string) error {
 	return r.checkStatus(resp.StatusCode(), resp.Body)
 }
 
-func (r runner) cmdUserCooldown(ctx context.Context, args []string) error {
-	if len(args) != 2 {
-		return errUsage("usage: user cooldown <user> <dur>|default")
-	}
-	if args[1] == "default" {
-		resp, err := r.client.ResetUserAutoReserveCooldownWithResponse(ctx, args[0])
-		if err != nil {
-			return err
-		}
-
-		return r.checkStatus(resp.StatusCode(), resp.Body)
-	}
-	cooldown, err := parseAPIDuration(args[1])
-	if err != nil {
-		return err
-	}
-	resp, err := r.client.SetUserAutoReserveCooldownWithResponse(
-		ctx, args[0], api.SetUserAutoReserveCooldownJSONRequestBody{Cooldown: cooldown},
-	)
-	if err != nil {
-		return err
-	}
-
-	return r.checkStatus(resp.StatusCode(), resp.Body)
-}
-
 func (r runner) cmdClient(ctx context.Context, args []string) error {
-	if len(args) == 3 && args[0] == "auto-reserve" {
-		enabled, err := parseOnOff(args[2])
-		if err != nil {
-			return err
-		}
-		resp, err := r.client.SetClientAutoReserveWithResponse(
-			ctx, args[1], api.SetClientAutoReserveJSONRequestBody{Enabled: enabled},
-		)
-		if err != nil {
-			return err
-		}
-
-		return r.checkStatus(resp.StatusCode(), resp.Body)
-	}
 	if len(args) != 2 || args[0] != "revoke" {
-		return errUsage("usage: client auto-reserve <id> on|off, or client revoke <id>")
+		return errUsage("usage: client revoke <id>")
 	}
 	resp, err := r.client.RevokeClientKeyWithResponse(ctx, args[1])
 	if err != nil {
@@ -800,15 +744,13 @@ Global flags:
 Commands:
   status
   config
-  auto-reserve release [--group <id>] [--user <id>]
   maintenance on [--reason <text>] | off
+  user access <user> <low|normal|high|top|exclusive> [--group <id>] [--duration <dur>]
   user pause <user> (--duration <dur> | --indefinite) [--reason <text>]
   user resume <user>
-  user cooldown <user> <dur>|default
   user reset-budgets <user>
   user rename <user> <name>
   user delete <user>
-  client auto-reserve <id> on|off
   client revoke <id>
   model allow|deny (<model> | --all) [--clear-overrides]
   model access <user> <model> <allow|deny|inherit>

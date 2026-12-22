@@ -155,6 +155,9 @@ func parseOMLXStatus(body []byte) (policy.UpstreamRuntime, error) {
 			Loaded     *bool  `json:"loaded"`
 			IsLoading  bool   `json:"is_loading"`
 			ActualSize *int64 `json:"actual_size"`
+			// The resident size also covers memory which the model needs beside its weights. oMLX decides with it.
+			ResidentSize *int64 `json:"resident_estimated_size"`
+			Size         *int64 `json:"estimated_size"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -194,7 +197,11 @@ func parseOMLXStatus(body []byte) (policy.UpstreamRuntime, error) {
 			continue
 		}
 
-		mr := policy.ModelRuntime{State: state}
+		size := m.Size
+		if m.ResidentSize != nil && *m.ResidentSize > 0 {
+			size = m.ResidentSize
+		}
+		mr := policy.ModelRuntime{State: state, SizeBytes: size}
 		if state == policy.ModelStateLoaded && m.ActualSize != nil && *m.ActualSize > 0 {
 			v := *m.ActualSize
 			mr.MemoryBytes = &v

@@ -1,6 +1,6 @@
 # ADR 0014: Auto-Reserve is the only exclusive hold
 
-- Status: Accepted
+- Status: Superseded by [0016](0016-fair-turns-instead-of-auto-reserve.md)
 - Date: 2026-12-21
 - Supersedes: the **Reservation** and self-reservation parts of [0003](0003-exclusive-reservations-and-policy-precedence.md)
 - Amends: [0004](0004-client-scoped-auto-reserve-and-drain-retry.md), [0006](0006-config-and-state-separation.md), [0011](0011-rolling-active-time-budgets.md), [0013](0013-group-scoped-contention-and-multi-host-routing.md)
@@ -21,3 +21,7 @@
 - A config file that still sets one of the removed keys fails to load, like any unknown key.
 - `state.yaml` keys from manual Reservations are ignored on load and dropped at the next save, so an active manual Reservation ends on upgrade.
 - To keep other users out without sending requests, an admin pauses them or turns on maintenance.
+
+## Addendum (2026-12-22, ADR 0016)
+
+[ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) supersedes this ADR. **Auto-Reserve** is removed, and an admin can give one **User** Exclusive access for a limited time instead.

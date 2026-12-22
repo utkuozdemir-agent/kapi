@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 
+import { accessLevelLabel, accessLevelTone } from '../accessLevels'
 import {
   getSharedUsage,
   getUsage,
@@ -24,6 +25,8 @@ import {
   scoreTone,
   scoreTooltip,
   upstreamDisplayName,
+  waitReasonDescription,
+  waitReasonLabel,
 } from '../format'
 import {
   cancelMyRequest,
@@ -63,13 +66,16 @@ function accessLabel(
 ): { label: string; tone: string } {
   switch (access) {
     case 'waiting':
-      return { label: 'Waiting', tone: 'warn' }
+      return { label: 'On hold', tone: 'warn' }
     case 'paused':
       return { label: 'Paused', tone: 'fail' }
-    case 'holding_auto_reserve':
+    case 'low':
+    case 'high':
+    case 'top':
+    case 'exclusive':
       return hasExhaustedBudget
         ? { label: 'Budget exhausted', tone: 'warn' }
-        : { label: 'Holding auto-reserve', tone: 'info' }
+        : { label: accessLevelLabel(access), tone: accessLevelTone(access) }
     default:
       return hasExhaustedBudget
         ? { label: 'Budget exhausted', tone: 'warn' }
@@ -159,6 +165,7 @@ export function PortalOverviewView({
     onNavigate(patchURL('/', routeSearch, { model: m?.id ?? null }, hash), replace)
   }
 
+  const queue = status.queue ?? []
   const showUpstreamCol = (status.upstreams?.length ?? 0) > 1
   const badge = accessLabel(status.me.access, Boolean(exhaustedBudgetSummary(status.me.budgets)))
   const scoreRanges = useMemo(() => computeScoreRanges(status.models), [status.models])
@@ -312,6 +319,33 @@ export function PortalOverviewView({
     }
   }
 
+  const cancelButtons = ({ id, model, client }: { id: number; model: string; client: string }) =>
+    confirmCancelId === id ? (
+      <div class="row-actions">
+        <button
+          type="button"
+          class="btn sm danger"
+          disabled={cancelingId === id}
+          aria-label={`Confirm: cancel the request of ${client} for ${model}`}
+          onClick={() => void handleCancelMyRequest(id)}
+        >
+          {cancelingId === id ? 'Stopping...' : 'Confirm'}
+        </button>
+        <button type="button" class="btn sm" onClick={() => setConfirmCancelId(null)}>
+          Keep
+        </button>
+      </div>
+    ) : (
+      <button
+        type="button"
+        class="btn sm danger"
+        aria-label={`Cancel the request of ${client} for ${model}`}
+        onClick={() => setConfirmCancelId(id)}
+      >
+        Cancel
+      </button>
+    )
+
   return (
     <div>
       <div class="kpi-grid cols-4">
@@ -319,7 +353,7 @@ export function PortalOverviewView({
           <div class="kpi-label">
             My Access
             <InfoTip
-              text="Your current access state based on Auto-Reserve, maintenance mode, and account pauses."
+              text="Whether your requests can start now. It depends on maintenance, exclusive access of another user, and pauses of your account."
               label="About my access"
             />
           </div>
@@ -327,14 +361,13 @@ export function PortalOverviewView({
             <span class={`badge ${badge.tone}`}>{badge.label}</span>
           </div>
           <div class="kpi-sub">
-            {(() => {
-              const names = status.me.clients.filter((c) => c.auto_reserve).map((c) => c.key?.name ?? c.id)
-              if (names.length === 0) {
-                return 'Your requests do not claim the server'
-              }
-              const cd = status.me.auto_reserve_cooldown ?? status.auto_reserve_cooldown ?? '-'
-              return `Requests via ${names.join(', ')} claim the server, released ${cd} after the last one`
-            })()}
+            {queue.length > 0
+              ? `${queue.length} of your requests ${queue.length === 1 ? 'is' : 'are'} waiting`
+              : status.maintenance.enabled || status.me.access === 'waiting' || status.me.access === 'paused'
+                ? 'New requests cannot start'
+                : status.access_level
+                  ? 'Level set by an admin'
+                  : 'Users share the server equally'}
           </div>
         </div>
 
@@ -426,30 +459,29 @@ export function PortalOverviewView({
         </div>
       )}
 
-      <UsageLimitsCard budgets={status.me.budgets} nowMs={nowMs} />
-
-      <OverviewPulse
-        mode={previewMode ? 'preview' : 'portal'}
-        previewUserId={previewMode ? status.me.id : undefined}
-        compact
-        onNavigate={onNavigate}
-      />
-
-      <section class="panel">
+      <section id="my-requests" class="panel">
         <div class="panel-head">
           <h2 class="panel-title">
-            My Active Requests
+            My Requests
             <span class="tab-count num">{status.requests.length}</span>
+            {queue.length > 0 && <span class="tab-count warn num">{queue.length} waiting</span>}
           </h2>
           <button type="button" class="btn sm" onClick={() => onNavigate('/activity')}>
             My Activity
           </button>
         </div>
-        {status.requests.length === 0 ? (
-          <div class="empty-state">No requests from your account are currently running.</div>
+        {status.requests.length + queue.length === 0 ? (
+          <div class="empty-state">No requests from your account are running or waiting.</div>
         ) : (
           <div class="table-wrap">
-            <table class="data">
+            <table class="data table-fixed my-requests">
+              <colgroup>
+                <col />
+                <col style={{ width: '18%' }} />
+                <col style={{ width: '220px' }} />
+                <col style={{ width: '136px' }} />
+                {!previewMode && <col style={{ width: '150px' }} />}
+              </colgroup>
               <thead>
                 <tr>
                   <th>Model</th>
@@ -467,8 +499,8 @@ export function PortalOverviewView({
                   const isStreaming = firstMs > 0 || streamed > 0
                   return (
                     <tr key={req.id}>
-                      <td class="mono nowrap">{req.model}</td>
-                      <td class="mono muted">{req.client}</td>
+                      <td class="mono cell-ellipsis" title={req.model}>{req.model}</td>
+                      <td class="mono muted cell-ellipsis">{req.client}</td>
                       <td>
                         <span class="live-stage num">
                           <span
@@ -496,45 +528,42 @@ export function PortalOverviewView({
                         </span>
                       </td>
                       <td class="right mono num">{formatElapsedMs(elapsed)}</td>
-                      {!previewMode && (
-                        <td class="right">
-                          {confirmCancelId === req.id ? (
-                            <div class="row-actions">
-                              <button
-                                type="button"
-                                class="btn sm danger"
-                                disabled={cancelingId === req.id}
-                                onClick={() => void handleCancelMyRequest(req.id)}
-                              >
-                                {cancelingId === req.id ? 'Stopping...' : 'Confirm'}
-                              </button>
-                              <button
-                                type="button"
-                                class="btn sm"
-                                onClick={() => setConfirmCancelId(null)}
-                              >
-                                Keep
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              class="btn sm danger"
-                              onClick={() => setConfirmCancelId(req.id)}
-                            >
-                              Cancel
-                            </button>
-                          )}
-                        </td>
-                      )}
+                      {!previewMode && <td class="right">{cancelButtons(req)}</td>}
                     </tr>
                   )
                 })}
+                {queue.map((q) => (
+                  <tr key={q.id} class="queued-row">
+                    <td class="mono cell-ellipsis" title={q.model}>{q.model}</td>
+                    <td class="mono muted cell-ellipsis">{q.client}</td>
+                    <td>
+                      <span class="live-stage num">
+                        <span class="live-pulse-dot queued" aria-hidden="true" />
+                        <span class="muted">{waitReasonLabel(q.reason)}</span>
+                        <InfoTip text={waitReasonDescription(q.reason, true)} label="About the wait" />
+                      </span>
+                    </td>
+                    <td class="right mono num muted">
+                      {formatElapsedMs(Math.max(0, nowMs - Date.parse(q.queued_at)))} /{' '}
+                      {formatElapsedMs(Date.parse(q.timeout_at) - Date.parse(q.queued_at))}
+                    </td>
+                    {!previewMode && <td class="right">{cancelButtons(q)}</td>}
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      <UsageLimitsCard budgets={status.me.budgets} nowMs={nowMs} />
+
+      <OverviewPulse
+        mode={previewMode ? 'preview' : 'portal'}
+        previewUserId={previewMode ? status.me.id : undefined}
+        compact
+        onNavigate={onNavigate}
+      />
 
       {loadedModels.length > 0 && (
         <section class="panel" aria-label="Warm models ready now">
@@ -543,11 +572,11 @@ export function PortalOverviewView({
               Ready Right Now
               <span class="tab-count num">{loadedModels.length}</span>
               <InfoTip
-                text="Enabled models currently resident in upstream memory for the fastest first token."
+                text="Enabled models currently resident in upstream RAM for the fastest first token."
                 label="About ready right now"
               />
             </h2>
-            <span class="muted">Resident in memory</span>
+            <span class="muted">Resident in RAM</span>
           </div>
           <div class="warm-strip">
             {loadedModels.map((m) => {

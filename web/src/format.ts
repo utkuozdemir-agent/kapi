@@ -246,10 +246,32 @@ export function scoreTooltip(sc: ModelScores): string {
   return parts.join(' · ')
 }
 
+export function waitReasonLabel(reason: 'memory' | 'slot' | 'exclusive'): string {
+  switch (reason) {
+    case 'memory':
+      return 'Waiting for RAM'
+    case 'exclusive':
+      return 'Waiting for exclusive to end'
+    default:
+      return 'Waiting for a free slot'
+  }
+}
+
+export function waitReasonDescription(reason: 'memory' | 'slot' | 'exclusive', own = false): string {
+  switch (reason) {
+    case 'memory':
+      return 'This model does not fit into RAM beside the models in use, or the model of another user is next. Users take turns, and a higher access level goes first. A request which cannot start within the longest wait fails with a "server busy" error.'
+    case 'exclusive':
+      return 'Another user has exclusive access for a while. The request starts when that ends.'
+    default:
+      return `All slots are taken, or ${own ? 'you already run as many requests as your share allows' : 'this user already runs as many requests as their share allows'}. Active users share the slots.`
+  }
+}
+
 export function denialReasonLabel(reason: string | undefined): string {
   switch (reason) {
-    case 'auto_reserve':
-      return 'Auto-reserved'
+    case 'exclusive':
+      return 'Exclusive access'
     case 'paused':
       return 'Paused'
     case 'maintenance':
@@ -281,8 +303,8 @@ export function denialReasonLabel(reason: string | undefined): string {
 
 export function denialReasonDescription(reason: string | undefined): string {
   switch (reason) {
-    case 'auto_reserve':
-      return 'Another user held the server through Auto-Reserve, triggered by one of their clients.'
+    case 'exclusive':
+      return 'Another user had exclusive access, and it was not going to end within the longest wait of the queue.'
     case 'paused':
       return 'This user account was paused by an admin or is waiting for approval.'
     case 'maintenance':
@@ -292,9 +314,9 @@ export function denialReasonDescription(reason: string | undefined): string {
     case 'budget_exceeded':
       return 'This user hit a rolling active-time budget limit.'
     case 'server_busy':
-      return 'The upstream concurrency limit was full. Safe to retry shortly.'
+      return 'The request could not start within the longest wait of the queue, or the queue was off or full. Safe to retry.'
     case 'upstream_capacity':
-      return 'The upstream rejected the request for lack of capacity or memory after retrying.'
+      return 'The upstream rejected the request for lack of RAM, also when no other request was running.'
     case 'upstream_response_too_large':
       return 'A non-streaming upstream response exceeded kapi size limits.'
     case 'upstream_stream_error':

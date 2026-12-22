@@ -23,7 +23,7 @@ upstream:
   url: http://127.0.0.1:8000
 policy:
   default_member_access: deny
-  auto_reserve_cooldown: 15m
+  activity_buffer_size: 77
 users:
   alice:
     name: Alice
@@ -34,7 +34,6 @@ users:
 clients:
   alice_cli:
     user: alice
-    auto_reserve: true
   bob_default:
     user: bob
 `
@@ -66,13 +65,12 @@ clients:
 
 	require.Equal(t, ":8080", cfg.ProxyListen)
 	require.Equal(t, ":9999", cfg.AdminListen)
-	require.Equal(t, 15*time.Minute, cfg.Policy.AutoReserveCooldown)
+	require.Equal(t, 77, cfg.Policy.ActivityBufferSize)
 	require.Equal(t, []int{507, 503}, cfg.Upstream.RetryOnStatus)
 	require.Empty(t, cfg.Upstream.APIKey)
 
 	require.Equal(t, "sk-alice-env", cfg.Clients["alice_cli"].Key)
 	require.Equal(t, "alice", cfg.Clients["alice_cli"].User)
-	require.True(t, cfg.Clients["alice_cli"].AutoReserve)
 	require.Equal(t, "sk-bob-test", cfg.Clients["bob_default"].Key)
 	require.Equal(t, []string{"alice", "bob"}, cfg.SortedUserIDs())
 }
@@ -244,13 +242,6 @@ clients:
 
 		badModelURL := strings.ReplaceAll(raw, "https://example.com/models/local", "ftp://bad.example/m")
 		_, err = config.LoadBytes([]byte(badModelURL))
-		require.Error(t, err)
-
-		require.Equal(t, time.Hour, cfg.Policy.MemberAutoReserveMaxDuration)
-		require.Equal(t, 15*time.Minute, cfg.Policy.MemberAutoReserveReacquireCooldown)
-
-		negMax := raw + "\npolicy:\n  member_auto_reserve_max_duration: -1m\n"
-		_, err = config.LoadBytes([]byte(negMax))
 		require.Error(t, err)
 	})
 
@@ -546,11 +537,19 @@ func TestMaxConcurrentRequestsValidation(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestUserAutoReserveConfigRejected(t *testing.T) {
-	raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\n    auto_reserve: true\nclients:\n  c1:\n    user: a\n    key: k1\n"
+func TestRemovedKeysAreRejected(t *testing.T) {
+	raw := "upstream:\n  url: http://127.0.0.1:8000\nusers:\n  a:\n    name: A\n    role: member\nclients:\n  c1:\n    user: a\n    key: k1\n"
 	_, err := config.LoadBytes([]byte(raw))
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "auto_reserve")
+	require.NoError(t, err)
+
+	for key, extra := range map[string]string{
+		"auto_reserve":          "    auto_reserve: true\n",
+		"auto_reserve_cooldown": "policy:\n  auto_reserve_cooldown: 10m\n",
+		"drain_retry_timeout":   "policy:\n  drain_retry_timeout: 1m\n",
+	} {
+		_, err := config.LoadBytes([]byte(raw + extra))
+		require.ErrorContains(t, err, key)
+	}
 }
 
 func FuzzLoadBytes(f *testing.F) {

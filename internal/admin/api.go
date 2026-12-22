@@ -165,8 +165,8 @@ func (s *Server) apiHandler() (http.Handler, error) {
 }
 
 // rejectUnknownQuery fails a request with a query parameter its operation does not declare. The validator
-// ignores those, and a typo such as DELETE /auto-reserve?user_id=alice would otherwise drop the filter and
-// release whoever holds the server.
+// ignores those, and a typo such as DELETE /requests?groups=host_a would otherwise drop the filter and cancel the
+// requests of every group.
 func rejectUnknownQuery(doc *openapi3.T) api.StrictMiddlewareFunc {
 	declared := declaredQueryParams(doc)
 
@@ -206,7 +206,9 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 		writeAPIError(w, ae.status, ae.code, ae.msg)
 	case errors.Is(err, policy.ErrGroupRequired):
 		writeAPIError(w, http.StatusBadRequest, "group_required", err.Error())
-	case errors.Is(err, policy.ErrInvalidDisplayName), errors.Is(err, policy.ErrInvalidCapacity):
+	case errors.Is(err, policy.ErrInvalidDisplayName),
+		errors.Is(err, policy.ErrInvalidCapacity),
+		errors.Is(err, policy.ErrInvalidAccessLevel):
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, policy.ErrUnknownUser),
 		errors.Is(err, policy.ErrGroupNotFound),
@@ -485,14 +487,21 @@ func (c controlAPI) DisableMaintenance(
 	return api.DisableMaintenance204Response{}, nil
 }
 
-func (c controlAPI) ReleaseAutoReserve(
-	_ context.Context, req api.ReleaseAutoReserveRequestObject,
-) (api.ReleaseAutoReserveResponseObject, error) {
-	if err := c.s.engine.ReleaseAutoReserve(deref(req.Params.Group), deref(req.Params.User)); err != nil {
+func (c controlAPI) SetAccessLevel(
+	_ context.Context, req api.SetAccessLevelRequestObject,
+) (api.SetAccessLevelResponseObject, error) {
+	dur, err := parseDuration("duration", req.Body.Duration)
+	if err != nil {
 		return nil, err
 	}
 
-	return api.ReleaseAutoReserve204Response{}, nil
+	if err := c.s.engine.SetAccessLevel(
+		deref(req.Body.Group), req.User, policy.AccessLevel(req.Body.Level), dur,
+	); err != nil {
+		return nil, err
+	}
+
+	return api.SetAccessLevel204Response{}, nil
 }
 
 func (c controlAPI) PauseUser(_ context.Context, req api.PauseUserRequestObject) (api.PauseUserResponseObject, error) {
@@ -526,41 +535,6 @@ func (c controlAPI) ResumeUser(
 	}
 
 	return api.ResumeUser204Response{}, nil
-}
-
-func (c controlAPI) SetUserAutoReserveCooldown(
-	_ context.Context, req api.SetUserAutoReserveCooldownRequestObject,
-) (api.SetUserAutoReserveCooldownResponseObject, error) {
-	cooldown, err := parseDuration("cooldown", &req.Body.Cooldown)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := c.s.engine.SetUserAutoReserveCooldown(req.User, cooldown); err != nil {
-		return nil, err
-	}
-
-	return api.SetUserAutoReserveCooldown204Response{}, nil
-}
-
-func (c controlAPI) ResetUserAutoReserveCooldown(
-	_ context.Context, req api.ResetUserAutoReserveCooldownRequestObject,
-) (api.ResetUserAutoReserveCooldownResponseObject, error) {
-	if err := c.s.engine.SetUserAutoReserveCooldown(req.User, 0); err != nil {
-		return nil, err
-	}
-
-	return api.ResetUserAutoReserveCooldown204Response{}, nil
-}
-
-func (c controlAPI) SetClientAutoReserve(
-	_ context.Context, req api.SetClientAutoReserveRequestObject,
-) (api.SetClientAutoReserveResponseObject, error) {
-	if err := c.s.engine.SetClientAutoReserve(req.Id, req.Body.Enabled); err != nil {
-		return nil, err
-	}
-
-	return api.SetClientAutoReserve204Response{}, nil
 }
 
 func (c controlAPI) ResetUserBudgets(
@@ -730,17 +704,17 @@ func (c controlAPI) RefreshModels(
 func (c controlAPI) SetGroupCapacity(
 	_ context.Context, req api.SetGroupCapacityRequestObject,
 ) (api.SetGroupCapacityResponseObject, error) {
-	var timeout time.Duration
-	if req.Body.QueueTimeout != nil && strings.TrimSpace(*req.Body.QueueTimeout) != "" {
+	var timeout *time.Duration
+	if req.Body.QueueTimeout != nil {
 		d, err := time.ParseDuration(strings.TrimSpace(*req.Body.QueueTimeout))
-		if err != nil || d <= 0 {
+		if err != nil || d < 0 {
 			return nil, &apiError{
 				status: http.StatusBadRequest,
 				code:   "invalid_request",
-				msg:    "queue_timeout must be a positive Go duration",
+				msg:    "queue_timeout must be a Go duration, 0s turns the queue off",
 			}
 		}
-		timeout = d
+		timeout = &d
 	}
 
 	if err := c.s.engine.SetGroupCapacity(
@@ -806,9 +780,8 @@ func (s *Server) buildStatus() api.Status {
 
 	topID := defaultUpstreamID(s.meta.UpstreamURL, snap.Upstreams)
 	st := api.Status{
-		Version:             ver,
-		Now:                 snap.Now,
-		AutoReserveCooldown: optional(formatCooldown(snap.AutoReserveCooldown)),
+		Version: ver,
+		Now:     snap.Now,
 		Maintenance: api.Maintenance{
 			Enabled: snap.Maintenance,
 			Reason:  optional(snap.MaintenanceReason),
@@ -829,7 +802,6 @@ func (s *Server) buildStatus() api.Status {
 			Counted:  snap.CountedActiveInFlight,
 			Max:      snap.MaxConcurrentRequests,
 		},
-		AutoReserveHold: apiAutoReserveHold(snap.AutoReserveHold, snap.AutoReserveCooldown),
 		Users:           make([]api.User, 0, len(snap.Users)),
 		Models:          make([]api.Model, 0, len(snap.DiscoveredModels)),
 		UserModelAccess: make([]api.UserModelAccessRule, 0, len(snap.UserModelAccess)),
@@ -885,7 +857,7 @@ func (s *Server) buildStatus() api.Status {
 	if len(snap.Groups) > 0 {
 		groups := make([]api.GroupStatus, 0, len(snap.Groups))
 		for _, g := range snap.Groups {
-			groups = append(groups, apiGroupStatus(g, snap.AutoReserveCooldown))
+			groups = append(groups, apiGroupStatus(g))
 		}
 		st.Groups = &groups
 	}
@@ -1006,6 +978,7 @@ func buildAdminQueuedRequests(list []policy.QueuedRequestSnapshot) []api.QueuedR
 			Upstream:  optional(q.Upstream),
 			QueuedAt:  q.QueuedAt,
 			TimeoutAt: q.TimeoutAt,
+			Reason:    api.WaitReason(q.Reason),
 		})
 	}
 
@@ -1052,11 +1025,11 @@ func apiUpstreamRuntime(m map[string]policy.UpstreamRuntime, upstreamID string) 
 	}
 }
 
-func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.GroupStatus {
+func apiGroupStatus(g policy.GroupSnapshot) api.GroupStatus {
 	gs := api.GroupStatus{
-		Id:          g.ID,
-		Name:        g.Name,
-		AutoReserve: g.AutoReserve,
+		Id:           g.ID,
+		Name:         g.Name,
+		TurnDuration: formatCooldown(g.TurnDuration),
 		Concurrency: api.Concurrency{
 			InFlight: g.TotalActiveInFlight,
 			Counted:  g.CountedActiveInFlight,
@@ -1075,34 +1048,20 @@ func apiGroupStatus(g policy.GroupSnapshot, defaultCooldown time.Duration) api.G
 		gs.QueuedRequests = &q
 	}
 
-	gs.AutoReserveHold = apiAutoReserveHold(g.AutoReserveHold, defaultCooldown)
+	if len(g.AccessLevels) > 0 {
+		levels := make([]api.UserAccessLevel, 0, len(g.AccessLevels))
+		for _, al := range g.AccessLevels {
+			levels = append(levels, api.UserAccessLevel{
+				User:     al.UserID,
+				UserName: al.UserName,
+				Level:    api.AccessLevel(al.Level),
+				Until:    optional(al.Until.UTC()),
+			})
+		}
+		gs.AccessLevels = &levels
+	}
 
 	return gs
-}
-
-func apiAutoReserveHold(h *policy.AutoReserveHold, defaultCooldown time.Duration) *api.AutoReserveHold {
-	if h == nil {
-		return nil
-	}
-
-	cooldown := h.Cooldown
-	if cooldown <= 0 {
-		cooldown = defaultCooldown
-	}
-
-	out := &api.AutoReserveHold{
-		User:     h.UserID,
-		UserName: h.UserName,
-		InUse:    h.InUse,
-		Cooldown: optional(formatCooldown(cooldown)),
-		MaxUntil: h.MaxUntil,
-	}
-	if !h.InUse {
-		until := h.Until.UTC()
-		out.Until = &until
-	}
-
-	return out
 }
 
 func apiModelRuntime(m map[string]policy.ModelRuntime, modelID string) *api.ModelRuntime {
@@ -1151,10 +1110,6 @@ func apiUser(u policy.UserSnapshot) api.User {
 		out.AvailableAt = &at
 	}
 
-	if u.AutoReserveCustomCooldown > 0 {
-		out.AutoReserveCooldown = optional(formatCooldown(u.AutoReserveCustomCooldown))
-	}
-
 	if u.PausePreset != "" {
 		out.Pause = &api.Pause{Until: u.PauseUntil, Reason: optional(u.PauseReason)}
 	}
@@ -1164,11 +1119,7 @@ func apiUser(u policy.UserSnapshot) api.User {
 	}
 
 	for _, cl := range u.Clients {
-		entry := api.Client{
-			Id:                    cl.ID,
-			AutoReserve:           cl.AutoReserve,
-			AutoReserveOverridden: optional(cl.AutoReserveOverridden),
-		}
+		entry := api.Client{Id: cl.ID}
 		if cl.Key != nil {
 			entry.Key = &api.APIKeyMetadata{
 				Name:      cl.Key.Name,
@@ -1240,9 +1191,15 @@ func mapUserBudgets[T any](
 
 func apiAccess(state policy.AccessState) api.UserAccess {
 	switch state {
-	case policy.AccessHoldingAutoReserve:
-		return api.UserAccessHoldingAutoReserve
-	case policy.AccessDeniedAutoReserve:
+	case policy.AccessLow:
+		return api.UserAccessLow
+	case policy.AccessHigh:
+		return api.UserAccessHigh
+	case policy.AccessTop:
+		return api.UserAccessTop
+	case policy.AccessExclusive:
+		return api.UserAccessExclusive
+	case policy.AccessDeniedExclusive:
 		return api.UserAccessWaiting
 	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
 		return api.UserAccessPaused
@@ -1376,12 +1333,11 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 	clients := make([]api.ConfigClient, 0, len(cfg.Clients))
 	for id, cl := range cfg.Clients {
 		clients = append(clients, api.ConfigClient{
-			Id:          id,
-			User:        cl.User,
-			HasKey:      strings.TrimSpace(cl.Key) != "",
-			Identity:    optional(cl.Identity),
-			AutoReserve: cl.AutoReserve,
-			ModelKinds:  toAPIModelKinds(cl.ModelKinds),
+			Id:         id,
+			User:       cl.User,
+			HasKey:     strings.TrimSpace(cl.Key) != "",
+			Identity:   optional(cl.Identity),
+			ModelKinds: toAPIModelKinds(cl.ModelKinds),
 		})
 	}
 	slices.SortFunc(clients, func(a, b api.ConfigClient) int {
@@ -1410,7 +1366,8 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 			cg := api.ConfigGroup{
 				Id:                    g.ID,
 				Name:                  g.Name,
-				AutoReserve:           g.AutoReserve,
+				TurnDuration:          formatCooldown(g.TurnDuration),
+				MemoryBytes:           optional(int64(g.Memory)),
 				MaxConcurrentRequests: g.MaxConcurrentRequests,
 				Upstreams:             slices.Clone(g.Upstreams),
 			}
@@ -1523,14 +1480,10 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 			),
 		},
 		Policy: api.ConfigPolicy{
-			DefaultMemberAccess:                string(cfg.Policy.DefaultMemberAccess),
-			AutoReserveCooldown:                cfg.Policy.AutoReserveCooldown.String(),
-			DrainRetryTimeout:                  cfg.Policy.DrainRetryTimeout.String(),
-			MemberAutoReserveMaxDuration:       cfg.Policy.MemberAutoReserveMaxDuration.String(),
-			MemberAutoReserveReacquireCooldown: cfg.Policy.MemberAutoReserveReacquireCooldown.String(),
-			MaxUserApiKeys:                     &maxKeys,
-			ActivityBufferSize:                 cfg.Policy.ActivityBufferSize,
-			Budgets:                            budgets,
+			DefaultMemberAccess: string(cfg.Policy.DefaultMemberAccess),
+			MaxUserApiKeys:      &maxKeys,
+			ActivityBufferSize:  cfg.Policy.ActivityBufferSize,
+			Budgets:             budgets,
 		},
 		Ui: api.ConfigUI{
 			DashboardUrl:     optional(config.RedactURLKeepQuery(cfg.UI.DashboardURL)),

@@ -34,12 +34,39 @@ func (e ActivityEventListener) Valid() bool {
 	}
 }
 
+// Defines values for MemberAccessLevelLevel.
+const (
+	MemberAccessLevelLevelExclusive MemberAccessLevelLevel = "exclusive"
+	MemberAccessLevelLevelHigh      MemberAccessLevelLevel = "high"
+	MemberAccessLevelLevelLow       MemberAccessLevelLevel = "low"
+	MemberAccessLevelLevelTop       MemberAccessLevelLevel = "top"
+)
+
+// Valid indicates whether the value is a known member of the MemberAccessLevelLevel enum.
+func (e MemberAccessLevelLevel) Valid() bool {
+	switch e {
+	case MemberAccessLevelLevelExclusive:
+		return true
+	case MemberAccessLevelLevelHigh:
+		return true
+	case MemberAccessLevelLevelLow:
+		return true
+	case MemberAccessLevelLevelTop:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemberCallerAccess.
 const (
-	MemberCallerAccessAllowed            MemberCallerAccess = "allowed"
-	MemberCallerAccessHoldingAutoReserve MemberCallerAccess = "holding_auto_reserve"
-	MemberCallerAccessPaused             MemberCallerAccess = "paused"
-	MemberCallerAccessWaiting            MemberCallerAccess = "waiting"
+	MemberCallerAccessAllowed   MemberCallerAccess = "allowed"
+	MemberCallerAccessExclusive MemberCallerAccess = "exclusive"
+	MemberCallerAccessHigh      MemberCallerAccess = "high"
+	MemberCallerAccessLow       MemberCallerAccess = "low"
+	MemberCallerAccessPaused    MemberCallerAccess = "paused"
+	MemberCallerAccessTop       MemberCallerAccess = "top"
+	MemberCallerAccessWaiting   MemberCallerAccess = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the MemberCallerAccess enum.
@@ -47,9 +74,15 @@ func (e MemberCallerAccess) Valid() bool {
 	switch e {
 	case MemberCallerAccessAllowed:
 		return true
-	case MemberCallerAccessHoldingAutoReserve:
+	case MemberCallerAccessExclusive:
+		return true
+	case MemberCallerAccessHigh:
+		return true
+	case MemberCallerAccessLow:
 		return true
 	case MemberCallerAccessPaused:
+		return true
+	case MemberCallerAccessTop:
 		return true
 	case MemberCallerAccessWaiting:
 		return true
@@ -78,10 +111,13 @@ func (e MemberCallerRole) Valid() bool {
 
 // Defines values for MemberGroupStatusAccess.
 const (
-	MemberGroupStatusAccessAllowed            MemberGroupStatusAccess = "allowed"
-	MemberGroupStatusAccessHoldingAutoReserve MemberGroupStatusAccess = "holding_auto_reserve"
-	MemberGroupStatusAccessPaused             MemberGroupStatusAccess = "paused"
-	MemberGroupStatusAccessWaiting            MemberGroupStatusAccess = "waiting"
+	MemberGroupStatusAccessAllowed   MemberGroupStatusAccess = "allowed"
+	MemberGroupStatusAccessExclusive MemberGroupStatusAccess = "exclusive"
+	MemberGroupStatusAccessHigh      MemberGroupStatusAccess = "high"
+	MemberGroupStatusAccessLow       MemberGroupStatusAccess = "low"
+	MemberGroupStatusAccessPaused    MemberGroupStatusAccess = "paused"
+	MemberGroupStatusAccessTop       MemberGroupStatusAccess = "top"
+	MemberGroupStatusAccessWaiting   MemberGroupStatusAccess = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the MemberGroupStatusAccess enum.
@@ -89,11 +125,38 @@ func (e MemberGroupStatusAccess) Valid() bool {
 	switch e {
 	case MemberGroupStatusAccessAllowed:
 		return true
-	case MemberGroupStatusAccessHoldingAutoReserve:
+	case MemberGroupStatusAccessExclusive:
+		return true
+	case MemberGroupStatusAccessHigh:
+		return true
+	case MemberGroupStatusAccessLow:
 		return true
 	case MemberGroupStatusAccessPaused:
 		return true
+	case MemberGroupStatusAccessTop:
+		return true
 	case MemberGroupStatusAccessWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MemberQueuedRequestReason.
+const (
+	MemberQueuedRequestReasonExclusive MemberQueuedRequestReason = "exclusive"
+	MemberQueuedRequestReasonMemory    MemberQueuedRequestReason = "memory"
+	MemberQueuedRequestReasonSlot      MemberQueuedRequestReason = "slot"
+)
+
+// Valid indicates whether the value is a known member of the MemberQueuedRequestReason enum.
+func (e MemberQueuedRequestReason) Valid() bool {
+	switch e {
+	case MemberQueuedRequestReasonExclusive:
+		return true
+	case MemberQueuedRequestReasonMemory:
+		return true
+	case MemberQueuedRequestReasonSlot:
 		return true
 	default:
 		return false
@@ -309,7 +372,7 @@ type ActivityEvent struct {
 	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
 	Reason          *string                `json:"reason,omitempty"`
 
-	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking Auto-Reserve.
+	// ReasonDetail Optional human-readable denial detail, such as that another user has exclusive access.
 	ReasonDetail *string         `json:"reason_detail,omitempty"`
 	RuntimeState *ModelLoadState `json:"runtime_state,omitempty"`
 	Status       int             `json:"status"`
@@ -345,10 +408,8 @@ type BudgetRelease struct {
 
 // Client defines model for Client.
 type Client struct {
-	// AutoReserve Whether requests of this client claim the server for its user.
-	AutoReserve bool            `json:"auto_reserve"`
-	Id          string          `json:"id"`
-	Key         *APIKeyMetadata `json:"key,omitempty"`
+	Id  string          `json:"id"`
+	Key *APIKeyMetadata `json:"key,omitempty"`
 }
 
 // ClientUsage defines model for ClientUsage.
@@ -398,9 +459,6 @@ type DenialUsage struct {
 	Share  float64 `json:"share"`
 }
 
-// Duration defines model for Duration.
-type Duration = string
-
 // EndpointUsage defines model for EndpointUsage.
 type EndpointUsage struct {
 	ActiveSeconds float64 `json:"active_seconds"`
@@ -443,42 +501,32 @@ type Maintenance struct {
 	Reason  *string `json:"reason,omitempty"`
 }
 
-// MemberAutoReserveHold defines model for MemberAutoReserveHold.
-type MemberAutoReserveHold struct {
-	// Cooldown How long the hold lasts after the holder's last triggering request ends.
-	Cooldown *Duration `json:"cooldown,omitempty"`
+// MemberAccessLevel The caller's own access level. Omitted for normal access.
+type MemberAccessLevel struct {
+	Level MemberAccessLevelLevel `json:"level"`
 
-	// InUse True while a triggering request of the holder is running.
-	InUse  bool `json:"in_use"`
-	IsMine bool `json:"is_mine"`
-
-	// MaxUntil Hard upper-bound timestamp when a member-held Auto-Reserve must end.
-	MaxUntil *time.Time `json:"max_until,omitempty"`
-
-	// Until When the hold ends. Absent while `in_use` is true.
+	// Until When the level ends at the latest. It ends earlier when the caller sends no request for 15 minutes.
+	// Omitted for `low`, which has no end.
 	Until *time.Time `json:"until,omitempty"`
-
-	// UserName Holder display name. Omitted for non-admin callers when another user is the holder.
-	UserName *string `json:"user_name,omitempty"`
 }
+
+// MemberAccessLevelLevel defines model for MemberAccessLevel.Level.
+type MemberAccessLevelLevel string
 
 // MemberCaller defines model for MemberCaller.
 type MemberCaller struct {
-	Access MemberCallerAccess `json:"access"`
-
-	// AutoReserveCooldown Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`.
-	AutoReserveCooldown *Duration        `json:"auto_reserve_cooldown,omitempty"`
-	AvailableAt         *time.Time       `json:"available_at,omitempty"`
-	Budgets             *[]UserBudget    `json:"budgets,omitempty"`
-	Client              string           `json:"client"`
-	Clients             []Client         `json:"clients"`
-	Id                  ID               `json:"id"`
-	Indefinite          *bool            `json:"indefinite,omitempty"`
-	Name                string           `json:"name"`
-	Pause               *Pause           `json:"pause,omitempty"`
-	Role                MemberCallerRole `json:"role"`
-	SessionRequests     int64            `json:"session_requests"`
-	SessionTokens       int64            `json:"session_tokens"`
+	Access          MemberCallerAccess `json:"access"`
+	AvailableAt     *time.Time         `json:"available_at,omitempty"`
+	Budgets         *[]UserBudget      `json:"budgets,omitempty"`
+	Client          string             `json:"client"`
+	Clients         []Client           `json:"clients"`
+	Id              ID                 `json:"id"`
+	Indefinite      *bool              `json:"indefinite,omitempty"`
+	Name            string             `json:"name"`
+	Pause           *Pause             `json:"pause,omitempty"`
+	Role            MemberCallerRole   `json:"role"`
+	SessionRequests int64              `json:"session_requests"`
+	SessionTokens   int64              `json:"session_tokens"`
 }
 
 // MemberCallerAccess defines model for MemberCaller.Access.
@@ -489,17 +537,19 @@ type MemberCallerRole string
 
 // MemberGroupStatus defines model for MemberGroupStatus.
 type MemberGroupStatus struct {
-	Access          MemberGroupStatusAccess `json:"access"`
-	AutoReserveHold *MemberAutoReserveHold  `json:"auto_reserve_hold,omitempty"`
-	Available       bool                    `json:"available"`
-	AvailableAt     *time.Time              `json:"available_at,omitempty"`
-	Concurrency     Concurrency             `json:"concurrency"`
-	Holder          *string                 `json:"holder,omitempty"`
-	Id              ID                      `json:"id"`
-	Indefinite      *bool                   `json:"indefinite,omitempty"`
-	Name            string                  `json:"name"`
+	Access MemberGroupStatusAccess `json:"access"`
 
-	// QueuedRequests Number of inference requests currently waiting in this group's fair queue.
+	// AccessLevel The caller's own access level. Omitted for normal access.
+	AccessLevel *MemberAccessLevel `json:"access_level,omitempty"`
+	Available   bool               `json:"available"`
+	AvailableAt *time.Time         `json:"available_at,omitempty"`
+	Concurrency Concurrency        `json:"concurrency"`
+	Holder      *string            `json:"holder,omitempty"`
+	Id          ID                 `json:"id"`
+	Indefinite  *bool              `json:"indefinite,omitempty"`
+	Name        string             `json:"name"`
+
+	// QueuedRequests Number of requests which wait in the queue of this group.
 	QueuedRequests *int    `json:"queued_requests,omitempty"`
 	Reason         *string `json:"reason,omitempty"`
 	Status         *string `json:"status,omitempty"`
@@ -537,14 +587,34 @@ type MemberModelRuntime struct {
 	State ModelLoadState `json:"state"`
 }
 
+// MemberQueuedRequest defines model for MemberQueuedRequest.
+type MemberQueuedRequest struct {
+	Client   string    `json:"client"`
+	Group    ID        `json:"group"`
+	Id       int64     `json:"id"`
+	Model    string    `json:"model"`
+	QueuedAt time.Time `json:"queued_at"`
+
+	// Reason `memory` means that the model does not fit into memory beside the models in use, `slot` that all slots for
+	// parallel requests are taken, `exclusive` that another user has exclusive access.
+	Reason MemberQueuedRequestReason `json:"reason"`
+
+	// TimeoutAt When the request is rejected if it could not start until then.
+	TimeoutAt time.Time `json:"timeout_at"`
+}
+
+// MemberQueuedRequestReason `memory` means that the model does not fit into memory beside the models in use, `slot` that all slots for
+// parallel requests are taken, `exclusive` that another user has exclusive access.
+type MemberQueuedRequestReason string
+
 // MemberStatus defines model for MemberStatus.
 type MemberStatus struct {
-	ActiveUsers         []string               `json:"active_users"`
-	AutoReserveCooldown *Duration              `json:"auto_reserve_cooldown,omitempty"`
-	AutoReserveHold     *MemberAutoReserveHold `json:"auto_reserve_hold,omitempty"`
-	Concurrency         Concurrency            `json:"concurrency"`
+	// AccessLevel The caller's own access level. Omitted for normal access.
+	AccessLevel *MemberAccessLevel `json:"access_level,omitempty"`
+	ActiveUsers []string           `json:"active_users"`
+	Concurrency Concurrency        `json:"concurrency"`
 
-	// Groups Per-group availability and Auto-Reserve status when multiple groups are configured.
+	// Groups Per-group availability and access level when multiple groups are configured.
 	Groups      *[]MemberGroupStatus `json:"groups,omitempty"`
 	Maintenance Maintenance          `json:"maintenance"`
 
@@ -555,11 +625,14 @@ type MemberStatus struct {
 	Now        time.Time     `json:"now"`
 
 	// ProxyUrl Public API-key inference proxy URL (from ui.proxy_url) when configured.
-	ProxyUrl  *string           `json:"proxy_url,omitempty"`
-	Requests  []ActiveRequest   `json:"requests"`
-	Upstream  MemberUpstream    `json:"upstream"`
-	Upstreams *[]MemberUpstream `json:"upstreams,omitempty"`
-	Version   string            `json:"version"`
+	ProxyUrl *string `json:"proxy_url,omitempty"`
+
+	// Queue The caller's own requests which wait in the queue.
+	Queue     *[]MemberQueuedRequest `json:"queue,omitempty"`
+	Requests  []ActiveRequest        `json:"requests"`
+	Upstream  MemberUpstream         `json:"upstream"`
+	Upstreams *[]MemberUpstream      `json:"upstreams,omitempty"`
+	Version   string                 `json:"version"`
 }
 
 // MemberUpstream defines model for MemberUpstream.

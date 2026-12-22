@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -75,7 +76,6 @@ func newPortalFixture(t *testing.T) *portalFixture {
 	}
 	cfg.Clients = map[string]config.ClientConfig{
 		portalAliceClientCanary: {User: "alice", Key: "sk-alice", Identity: portalAliceIdentity},
-		"alice_auto":            {User: "alice", Key: "sk-alice-auto", AutoReserve: true},
 		"bob_cli":               {User: "bob", Key: "sk-bob", Identity: portalBobIdentity},
 		"carol_cli":             {User: "carol", Key: "sk-carol", Identity: portalCarolIdentity},
 	}
@@ -135,7 +135,7 @@ func newPortalFixture(t *testing.T) *portalFixture {
 		Kind:     activity.KindChat,
 		Status:   http.StatusServiceUnavailable,
 		Denied:   true,
-		Reason:   "auto_reserve",
+		Reason:   "exclusive",
 	})
 	act.Flush()
 
@@ -224,7 +224,7 @@ func TestPortalStructuralIsolation(t *testing.T) {
 		"/api/v1/config",
 		"/api/v1/users",
 		"/api/v1/models",
-		"/api/v1/auto-reserve",
+		"/api/v1/users/alice/access-level",
 		"/api/v1/maintenance",
 		"/api/v1/requests",
 		"/api/v1/activity",
@@ -858,54 +858,50 @@ func TestPortalModelMetadataAndPrivacy(t *testing.T) {
 	}
 }
 
-func TestPortalRedactsAutoReserveHolderFromMembers(t *testing.T) {
+func TestPortalHidesUserWithExclusiveAccessFromMembers(t *testing.T) {
 	t.Parallel()
 
 	f := newPortalFixture(t)
-	dec, lease := f.eng.Admit("alice", "alice_auto", portalMemberModelID, func() {})
-	require.True(t, dec.Allowed)
-	lease.Release()
+	require.NoError(t, f.eng.SetAccessLevel("", "alice", policy.AccessLevelExclusive, 0))
 
-	// Simulate a pre-existing SQLite denial row containing Alice's name.
-	f.act.Record(activity.Record{
-		At:           time.Now().UTC(),
-		Upstream:     "default",
-		Listener:     "trusted_proxy",
-		UserID:       "bob",
-		UserName:     "Bob",
-		ClientID:     "bob_trusted",
-		Model:        portalMemberModelID,
-		Endpoint:     "/v1/chat/completions",
-		Kind:         activity.KindChat,
-		Status:       http.StatusServiceUnavailable,
-		Denied:       true,
-		Reason:       "auto_reserve",
-		ReasonDetail: "Server is auto-reserved for Alice",
-	})
+	for _, reason := range []string{"exclusive", "auto_reserve", "reservation"} {
+		f.act.Record(activity.Record{
+			At:           time.Now().UTC(),
+			Upstream:     "default",
+			Listener:     "trusted_proxy",
+			UserID:       "bob",
+			UserName:     "Bob",
+			ClientID:     "bob_trusted",
+			Model:        portalMemberModelID,
+			Endpoint:     "/v1/chat/completions",
+			Kind:         activity.KindChat,
+			Status:       http.StatusServiceUnavailable,
+			Denied:       true,
+			Reason:       reason,
+			ReasonDetail: "Server is used by Alice",
+		})
+	}
 	f.act.Flush()
 
-	// Member sees neither status holder nor persisted ReasonDetail holder name.
 	statusRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
 	require.Equal(t, http.StatusOK, statusRec.Code)
 	require.NotContains(t, statusRec.Body.String(), "Alice")
 
 	var bobSt portalapi.MemberStatus
 	require.NoError(t, json.Unmarshal(statusRec.Body.Bytes(), &bobSt))
-	require.NotNil(t, bobSt.AutoReserveHold)
-	require.Nil(t, bobSt.AutoReserveHold.UserName)
+	require.Equal(t, portalapi.MemberCallerAccessWaiting, bobSt.Me.Access)
+	require.Nil(t, bobSt.AccessLevel)
 
 	actRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/activity", portalBobIdentity, "", nil)
 	require.Equal(t, http.StatusOK, actRec.Code)
 	require.NotContains(t, actRec.Body.String(), "Alice")
 
-	// Admin still sees the holder name on their own status view.
 	adminRec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalAliceIdentity, "", nil)
 	require.Equal(t, http.StatusOK, adminRec.Code)
 	var aliceSt portalapi.MemberStatus
 	require.NoError(t, json.Unmarshal(adminRec.Body.Bytes(), &aliceSt))
-	require.NotNil(t, aliceSt.AutoReserveHold)
-	require.NotNil(t, aliceSt.AutoReserveHold.UserName)
-	require.Equal(t, "Alice", *aliceSt.AutoReserveHold.UserName)
+	require.Equal(t, portalapi.MemberAccessLevelLevelExclusive, aliceSt.AccessLevel.Level)
+	require.NotNil(t, aliceSt.AccessLevel.Until)
 }
 
 func TestPortalSharedUsageAnonymizesPeers(t *testing.T) {
@@ -959,4 +955,52 @@ func TestPortalSharedUsageAnonymizesPeers(t *testing.T) {
 	}
 	require.True(t, sawBob)
 	require.True(t, sawAnonAlice)
+}
+
+func TestPortalShowsOnlyOwnWaitingRequests(t *testing.T) {
+	t.Parallel()
+
+	f := newPortalFixture(t)
+	require.NoError(t, f.eng.SetGroupCapacity("default", 1, new(time.Minute)))
+	_, lease := f.eng.Admit("alice", portalAliceClientCanary, portalMemberModelID, func() {})
+	defer lease.Release()
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	denied := make(chan policy.Decision, 1)
+	for _, user := range []string{"bob", "carol"} {
+		wg.Go(func() {
+			dec, _ := f.eng.AdmitWait(ctx, user, user+"_cli", portalMemberModelID, func() {}, policy.AdmitOptions{})
+			if user == "bob" {
+				denied <- dec
+			}
+		})
+	}
+	require.Eventually(
+		t,
+		func() bool { return len(f.eng.Snapshot().QueuedRequests) == 2 },
+		time.Second,
+		time.Millisecond,
+	)
+
+	queueOf := func(identity string) *[]portalapi.MemberQueuedRequest {
+		rec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", identity, "", nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var st portalapi.MemberStatus
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &st))
+
+		return st.Queue
+	}
+	require.Nil(t, queueOf(portalAliceIdentity))
+	queue := *queueOf(portalBobIdentity)
+	require.Len(t, queue, 1)
+	require.Equal(t, "bob_cli", queue[0].Client)
+	require.Equal(t, portalapi.MemberQueuedRequestReason("slot"), queue[0].Reason)
+
+	path := fmt.Sprintf("/api/v1/me/requests/%d", queue[0].Id)
+	require.Equal(t, http.StatusNotFound, doReq(f.trustedH, http.MethodDelete, path, portalCarolIdentity, "", nil).Code)
+	require.Equal(t, http.StatusNoContent, doReq(f.trustedH, http.MethodDelete, path, portalBobIdentity, "", nil).Code)
+	require.Equal(t, "request_aborted", (<-denied).Reason)
 }

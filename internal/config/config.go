@@ -25,16 +25,14 @@ import (
 )
 
 const (
-	defaultMaxBodyBytes               = 32 << 20 // 32 MiB
-	defaultHeaderTimeout              = 5 * time.Minute
-	defaultStreamWriteTimeout         = 15 * time.Minute
-	defaultAutoReserveCool            = 10 * time.Minute
-	defaultDrainRetryTimeout          = 60 * time.Second
-	defaultMemberAutoReserveMax       = time.Hour
-	defaultMemberAutoReserveReacquire = 15 * time.Minute
-	defaultActivityBufferSize         = 1000
-	maxActivityBufferSize             = 10000
-	defaultStorageRetention           = 30 * 24 * time.Hour
+	defaultMaxBodyBytes       = 32 << 20 // 32 MiB
+	defaultHeaderTimeout      = 5 * time.Minute
+	defaultStreamWriteTimeout = 15 * time.Minute
+	defaultQueueTimeout       = 4 * time.Minute
+	defaultTurnDuration       = 30 * time.Second
+	defaultActivityBufferSize = 1000
+	maxActivityBufferSize     = 10000
+	defaultStorageRetention   = 30 * 24 * time.Hour
 )
 
 // Role defines a User's permission level.
@@ -217,9 +215,9 @@ func (c Config) ResolvedGroups() []NamedGroup {
 			queueTimeout = *gc.QueueTimeout
 		}
 
-		autoReserve := true
-		if gc.AutoReserve != nil {
-			autoReserve = *gc.AutoReserve
+		turnDuration := defaultTurnDuration
+		if gc.TurnDuration != nil {
+			turnDuration = *gc.TurnDuration
 		}
 
 		out = append(out, NamedGroup{
@@ -227,7 +225,8 @@ func (c Config) ResolvedGroups() []NamedGroup {
 			Name:                  name,
 			MaxConcurrentRequests: maxConc,
 			QueueTimeout:          queueTimeout,
-			AutoReserve:           autoReserve,
+			TurnDuration:          turnDuration,
+			Memory:                gc.Memory,
 			Upstreams:             members[id],
 		})
 	}
@@ -249,6 +248,7 @@ type ModelConfig struct {
 	Scores          ModelScores       `koanf:"scores"`
 	ContextWindow   *int              `koanf:"context_window"`
 	MaxOutputTokens *int              `koanf:"max_output_tokens"`
+	Memory          ByteSize          `koanf:"memory"`
 	Capabilities    ModelCapabilities `koanf:"capabilities"`
 }
 
@@ -257,7 +257,8 @@ type GroupConfig struct {
 	Name                  string         `koanf:"name"`
 	MaxConcurrentRequests *int           `koanf:"max_concurrent_requests"`
 	QueueTimeout          *time.Duration `koanf:"queue_timeout"`
-	AutoReserve           *bool          `koanf:"auto_reserve"`
+	TurnDuration          *time.Duration `koanf:"turn_duration"`
+	Memory                ByteSize       `koanf:"memory"`
 }
 
 // NamedGroup is a resolved contention group with its effective limits and member upstream IDs.
@@ -266,7 +267,8 @@ type NamedGroup struct {
 	Name                  string
 	MaxConcurrentRequests int
 	QueueTimeout          time.Duration
-	AutoReserve           bool
+	TurnDuration          time.Duration
+	Memory                ByteSize // 0 when not configured
 	Upstreams             []string
 }
 
@@ -277,7 +279,7 @@ type UIConfig struct {
 	ModelURLTemplate string `koanf:"model_url_template"`
 }
 
-// NamedUpstreamConfig describes an additional upstream sharing hardware, Auto-Reserve holds, and limits
+// NamedUpstreamConfig describes an additional upstream sharing hardware, the queue, and limits
 // within its contention group (defaulting to "default").
 type NamedUpstreamConfig struct {
 	Name               string        `koanf:"name"`
@@ -404,14 +406,10 @@ const (
 
 // PolicyConfig holds default policy timings, member model access behavior, and rolling budgets.
 type PolicyConfig struct {
-	DefaultMemberAccess                MemberAccess            `koanf:"default_member_access"`
-	AutoReserveCooldown                time.Duration           `koanf:"auto_reserve_cooldown"`
-	DrainRetryTimeout                  time.Duration           `koanf:"drain_retry_timeout"`
-	MemberAutoReserveMaxDuration       time.Duration           `koanf:"member_auto_reserve_max_duration"`
-	MemberAutoReserveReacquireCooldown time.Duration           `koanf:"member_auto_reserve_reacquire_cooldown"`
-	MaxUserAPIKeys                     int                     `koanf:"max_user_api_keys"`
-	ActivityBufferSize                 int                     `koanf:"activity_buffer_size"`
-	Budgets                            map[string]BudgetConfig `koanf:"budgets"`
+	DefaultMemberAccess MemberAccess            `koanf:"default_member_access"`
+	MaxUserAPIKeys      int                     `koanf:"max_user_api_keys"`
+	ActivityBufferSize  int                     `koanf:"activity_buffer_size"`
+	Budgets             map[string]BudgetConfig `koanf:"budgets"`
 }
 
 // MaxBudgetWindow returns the longest configured budget window, or 0 when no budgets are configured.
@@ -434,11 +432,10 @@ type UserConfig struct {
 
 // ClientConfig declares one authenticated caller belonging to a User.
 type ClientConfig struct {
-	User        string   `koanf:"user"`
-	Key         string   `koanf:"key"`
-	Identity    string   `koanf:"identity"`
-	AutoReserve bool     `koanf:"auto_reserve"`
-	ModelKinds  []string `koanf:"model_kinds"`
+	User       string   `koanf:"user"`
+	Key        string   `koanf:"key"`
+	Identity   string   `koanf:"identity"`
+	ModelKinds []string `koanf:"model_kinds"`
 }
 
 // Default returns a Config populated with production-safe defaults.
@@ -460,14 +457,11 @@ func Default() Config {
 			HeaderTimeout:      defaultHeaderTimeout,
 			StreamWriteTimeout: defaultStreamWriteTimeout,
 			MaxBodyBytes:       defaultMaxBodyBytes,
+			QueueTimeout:       defaultQueueTimeout,
 		},
 		Policy: PolicyConfig{
-			DefaultMemberAccess:                MemberAccessDeny,
-			AutoReserveCooldown:                defaultAutoReserveCool,
-			DrainRetryTimeout:                  defaultDrainRetryTimeout,
-			MemberAutoReserveMaxDuration:       defaultMemberAutoReserveMax,
-			MemberAutoReserveReacquireCooldown: defaultMemberAutoReserveReacquire,
-			ActivityBufferSize:                 defaultActivityBufferSize,
+			DefaultMemberAccess: MemberAccessDeny,
+			ActivityBufferSize:  defaultActivityBufferSize,
 		},
 	}
 }
@@ -547,6 +541,7 @@ func unmarshalAndValidate(k *koanf.Koanf) (Config, error) {
 			WeaklyTypedInput: true,
 			DecodeHook: mapstructure.ComposeDecodeHookFunc(
 				stringToDurationWithDaysHook(),
+				stringToByteSizeHook(),
 				commaStringToSliceHook(),
 			),
 		},
@@ -1108,6 +1103,9 @@ func validateGroupEntry(id string, gc GroupConfig) (GroupConfig, error) {
 	if gc.QueueTimeout != nil && *gc.QueueTimeout < 0 {
 		return gc, fmt.Errorf("groups.%s.queue_timeout must not be negative", id)
 	}
+	if gc.TurnDuration != nil && *gc.TurnDuration <= 0 {
+		return gc, fmt.Errorf("groups.%s.turn_duration must be positive", id)
+	}
 
 	return gc, nil
 }
@@ -1156,26 +1154,12 @@ func (c Config) validateGroups() error {
 		}
 	}
 
-	for _, g := range c.ResolvedGroups() {
-		if g.QueueTimeout > 0 && g.MaxConcurrentRequests <= 0 {
-			return fmt.Errorf("group %q: queue_timeout requires a positive max_concurrent_requests", g.ID)
-		}
-	}
-
 	return nil
 }
 
 func (c Config) validatePolicy() error {
 	if c.Policy.DefaultMemberAccess != MemberAccessAllow && c.Policy.DefaultMemberAccess != MemberAccessDeny {
 		return fmt.Errorf("policy.default_member_access must be %q or %q", MemberAccessAllow, MemberAccessDeny)
-	}
-
-	if c.Policy.AutoReserveCooldown <= 0 {
-		return errors.New("policy.auto_reserve_cooldown must be positive")
-	}
-
-	if c.Policy.DrainRetryTimeout <= 0 {
-		return errors.New("policy.drain_retry_timeout must be positive")
 	}
 
 	for id, b := range c.Policy.Budgets {
@@ -1200,14 +1184,6 @@ func (c Config) validatePolicy() error {
 			c.Storage.Retention,
 			maxWindow,
 		)
-	}
-
-	if c.Policy.MemberAutoReserveMaxDuration < 0 {
-		return errors.New("policy.member_auto_reserve_max_duration must not be negative")
-	}
-
-	if c.Policy.MemberAutoReserveReacquireCooldown < 0 {
-		return errors.New("policy.member_auto_reserve_reacquire_cooldown must not be negative")
 	}
 
 	if c.Policy.MaxUserAPIKeys < 0 {

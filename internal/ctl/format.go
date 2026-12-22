@@ -42,19 +42,21 @@ func formatAPIError(status int, body []byte, asJSON bool) string {
 	return fmt.Sprintf("HTTP %d", status)
 }
 
-func formatHoldSummary(hold *api.AutoReserveHold) string {
-	if hold == nil {
-		return "open"
-	}
-	if hold.Until == nil {
-		return "auto-reserved by " + hold.UserName + " (in use)"
+func formatAccessLevels(levels *[]api.UserAccessLevel) string {
+	if levels == nil {
+		return "normal for everyone"
 	}
 
-	return fmt.Sprintf(
-		"auto-reserved by %s (until %s)",
-		hold.UserName,
-		hold.Until.Local().Format("2006-01-02 15:04:05"),
-	)
+	parts := make([]string, 0, len(*levels))
+	for _, al := range *levels {
+		part := fmt.Sprintf("%s for %s", al.Level, al.UserName)
+		if al.Until != nil {
+			part += fmt.Sprintf(" (until %s)", al.Until.Local().Format("2006-01-02 15:04"))
+		}
+		parts = append(parts, part)
+	}
+
+	return strings.Join(parts, ", ")
 }
 
 func writeStatusGroups(w io.Writer, st *api.Status) {
@@ -73,13 +75,17 @@ func writeStatusGroups(w io.Writer, st *api.Status) {
 			if g.QueuedRequests != nil && *g.QueuedRequests > 0 {
 				slots = fmt.Sprintf("%s, %d queued", slots, *g.QueuedRequests)
 			}
-			_, _ = fmt.Fprintf(w, "  - %s (%s): %s, %s\n", g.Name, g.Id, formatHoldSummary(g.AutoReserveHold), slots)
+			_, _ = fmt.Fprintf(w, "  - %s (%s): %s, %s\n", g.Name, g.Id, formatAccessLevels(g.AccessLevels), slots)
 		}
 
 		return
 	}
 
-	_, _ = fmt.Fprintf(w, "Access:      %s\n", formatHoldSummary(st.AutoReserveHold))
+	var accessLevels *[]api.UserAccessLevel
+	if st.Groups != nil && len(*st.Groups) == 1 {
+		accessLevels = (*st.Groups)[0].AccessLevels
+	}
+	_, _ = fmt.Fprintf(w, "Access:      %s\n", formatAccessLevels(accessLevels))
 	_, _ = fmt.Fprintf(w, "In-flight:   %d", st.Concurrency.InFlight)
 	if st.Concurrency.Max > 0 {
 		_, _ = fmt.Fprintf(w, " (counted %d / %d)", st.Concurrency.Counted, st.Concurrency.Max)

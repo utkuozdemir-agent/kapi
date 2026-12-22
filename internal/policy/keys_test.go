@@ -56,7 +56,6 @@ func TestRuntimeAPIKeysLifecycle(t *testing.T) {
 	require.NotNil(t, cl1.Key)
 	require.Len(t, cl1.Key.Prefix, 13)
 	require.Equal(t, secret1[:13], cl1.Key.Prefix)
-	require.False(t, cl1.AutoReserve)
 
 	// Lock-free lookup succeeds for valid secret and rejects bad/non-prefixed keys.
 	id, ok := eng.AuthenticateRuntimeKey([]byte(secret1))

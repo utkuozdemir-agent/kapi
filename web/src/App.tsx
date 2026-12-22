@@ -102,7 +102,7 @@ function PortalApp() {
   return (
     <main class="shell" key={status.me.id}>
       <PortalHeader status={status} onNavigate={navigate} onNotify={notify} />
-      <PortalStatusStrip status={status} nowMs={nowMs} onNotify={notify} />
+      <PortalStatusStrip status={status} nowMs={nowMs} onNotify={notify} onNavigate={navigate} />
       <PortalTabs active={route.path} onNavigate={navigate} />
 
       {error && (
@@ -293,6 +293,7 @@ function AdminApp() {
           nowMs={nowMs}
           readOnly
           onNotify={notify}
+          onNavigate={previewNavigate}
         />
         <PortalTabs active={previewRoute.path} onNavigate={previewNavigate} />
 

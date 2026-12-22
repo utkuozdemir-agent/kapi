@@ -1,6 +1,6 @@
 # ADR 0015: Auto-Reserve is switched per client at runtime
 
-- Status: Accepted
+- Status: Superseded by [0016](0016-fair-turns-instead-of-auto-reserve.md)
 - Date: 2026-12-21
 - Amends: [0004](0004-client-scoped-auto-reserve-and-drain-retry.md), [0006](0006-config-and-state-separation.md)
 
@@ -19,3 +19,7 @@ Whether a request claims the server was decided in two places. `clients.<id>.aut
 
 - Per-user `off` values in an older `state.yaml` are dropped on load. Such a **User** claims the server again if one of their **Clients** sets `auto_reserve: true` in config, until that **Client** is switched off.
 - `PUT /api/v1/users/{user}/auto-reserve`, `kapi ctl user auto-reserve` and the `set_user_auto_reserve` MCP tool are removed.
+
+## Addendum (2026-12-22, ADR 0016)
+
+[ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) supersedes this ADR. **Auto-Reserve** and its switches are removed.

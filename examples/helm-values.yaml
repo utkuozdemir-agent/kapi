@@ -30,7 +30,6 @@ config:
   clients:
     alice_cli:
       user: alice
-      auto_reserve: true
     bob_default:
       user: bob
   ui:

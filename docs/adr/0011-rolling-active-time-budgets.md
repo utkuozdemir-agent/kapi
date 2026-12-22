@@ -24,3 +24,7 @@ Summed active request time (approximately matching the Usage tab's `Active Compu
 ## Addendum (2026-12-21, ADR 0014)
 
 [ADR 0014](0014-auto-reserve-is-the-only-exclusive-hold.md) removes manual Reservations, so the "no reservation bypass" rule now concerns only idle **Auto-Reserve** holds, which are still released when a member exhausts a budget.
+
+## Addendum (2026-12-22, ADR 0016)
+
+[ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) removes **Auto-Reserve**, so there is no hold to release when a **Budget** is exhausted. No **Access Level** exempts a **User** from **Budgets**.

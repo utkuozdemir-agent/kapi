@@ -40,7 +40,7 @@ func newQueueTestEngine(t *testing.T, maxConc int, timeout time.Duration, nowFn 
 	return eng
 }
 
-func TestFairQueueDisabledByDefault(t *testing.T) {
+func TestQueueDisabledByDefault(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	eng := newQueueTestEngine(t, 1, 0, func() time.Time { return now })
 
@@ -54,7 +54,7 @@ func TestFairQueueDisabledByDefault(t *testing.T) {
 	require.Nil(t, lease2)
 }
 
-func TestFairQueueFewestActiveFirstAndNoBarging(t *testing.T) {
+func TestQueueFewestActiveFirstAndNoBarging(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	eng := newQueueTestEngine(t, 2, 5*time.Second, func() time.Time { return now })
 
@@ -172,7 +172,7 @@ func TestQueueLengthIsBounded(t *testing.T) {
 	lease.Release()
 }
 
-func TestFairQueuePolicyRecheckCancelAndTimeout(t *testing.T) {
+func TestQueuePolicyRecheckCancelAndTimeout(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	eng := newQueueTestEngine(t, 1, 80*time.Millisecond, func() time.Time { return now })
 
@@ -229,7 +229,7 @@ func TestFairQueuePolicyRecheckCancelAndTimeout(t *testing.T) {
 	l1.Release()
 }
 
-func TestFairQueueRAMGuard(t *testing.T) {
+func TestQueueRAMGuard(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	eng := newQueueTestEngine(t, 1, 5*time.Second, func() time.Time { return now })
 
@@ -319,10 +319,9 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	eng.UpdateDiscoveredModels([]string{"m1"})
 
 	// Invalid overrides are rejected.
-	require.ErrorIs(t, eng.SetGroupCapacity("default", -1, 0), ErrInvalidCapacity)
-	require.ErrorIs(t, eng.SetGroupCapacity("default", 0, 10*time.Second), ErrInvalidCapacity)
-	require.ErrorIs(t, eng.SetGroupCapacity("default", 2, -time.Second), ErrInvalidCapacity)
-	require.ErrorIs(t, eng.SetGroupCapacity("unknown", 2, 0), ErrGroupNotFound)
+	require.ErrorIs(t, eng.SetGroupCapacity("default", -1, new(time.Duration(0))), ErrInvalidCapacity)
+	require.ErrorIs(t, eng.SetGroupCapacity("default", 2, new(-time.Second)), ErrInvalidCapacity)
+	require.ErrorIs(t, eng.SetGroupCapacity("unknown", 2, new(time.Duration(0))), ErrGroupNotFound)
 
 	// Park two waiters behind Alice's active request.
 	_, l1 := eng.AdmitWait(t.Context(), "alice", "alice_cli", "m1", func() {}, AdmitOptions{})
@@ -356,7 +355,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	require.NotZero(t, bobQueuedID)
 
 	// Raising cap to 0 (unlimited) immediately drains all parked waiters and keeps their IDs.
-	require.NoError(t, eng.SetGroupCapacity("default", 0, 0))
+	require.NoError(t, eng.SetGroupCapacity("default", 0, new(time.Duration(0))))
 	bRes := <-bobCh
 	cRes := <-carolCh
 	require.True(t, bRes.dec.Allowed)
@@ -375,7 +374,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	require.True(t, foundSameID, "waiter ID must stay stable across promotion")
 
 	// Lowering cap while requests are active lets them keep running.
-	require.NoError(t, eng.SetGroupCapacity("default", 1, 15*time.Second))
+	require.NoError(t, eng.SetGroupCapacity("default", 1, new(15*time.Second)))
 	require.Equal(t, 3, eng.Snapshot().CountedActiveInFlight)
 
 	l1.Release()
@@ -383,7 +382,7 @@ func TestGroupCapacityOverridesAndDrain(t *testing.T) {
 	cRes.lease.Release()
 
 	// Matching configured defaults removes the override automatically.
-	require.NoError(t, eng.SetGroupCapacity("default", 1, 5*time.Second))
+	require.NoError(t, eng.SetGroupCapacity("default", 1, new(5*time.Second)))
 	require.False(t, eng.Snapshot().Groups[0].CapacityOverridden)
 
 	// Reset is idempotent for known groups and 404 for unknown groups.
@@ -408,9 +407,6 @@ func TestCancelAndAbortQueuedWaiters(t *testing.T) {
 	}, time.Second, 2*time.Millisecond)
 
 	waiterID := eng.Snapshot().QueuedRequests[0].ID
-	// Portal member cancel remains active-only.
-	require.False(t, eng.CancelUserRequest("bob", waiterID))
-	// Admin cancel removes the parked waiter with 503 request_aborted.
 	require.True(t, eng.CancelRequest(waiterID))
 	bDec := <-bobDone
 	require.False(t, bDec.Allowed)
@@ -427,20 +423,18 @@ func TestCancelAndAbortQueuedWaiters(t *testing.T) {
 		return len(eng.Snapshot().QueuedRequests) == 1
 	}, time.Second, 2*time.Millisecond)
 
-	aborted := eng.AbortRequestsInGroup("default")
-	require.Equal(t, 2, aborted)
-	bDec2 := <-bobDone2
-	require.Equal(t, "request_aborted", bDec2.Reason)
+	require.Equal(t, 1, eng.AbortRequestsInGroup("default"), "waiting requests are not canceled")
 	l1.Release()
+	require.True(t, (<-bobDone2).Allowed)
 }
 
 func TestReloadDropsInvalidCapacityOverrides(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.yaml")
 	raw := `group_capacity_overrides:
   default:
-    max_concurrent_requests: 0
+    max_concurrent_requests: 3
     max_queued_requests: 3
-    queue_timeout: 10s
+    queue_timeout: soon
   ghost:
     max_concurrent_requests: 2
     max_queued_requests: 0
@@ -466,6 +460,7 @@ func TestReloadDropsInvalidCapacityOverrides(t *testing.T) {
   default:
     max_concurrent_requests: 2
     max_queued_requests: 0
+    queue_timeout: 4m
 `
 	require.NoError(t, os.WriteFile(matchStatePath, []byte(matchRaw), 0o600))
 	matchEng, err := New(cfg, matchStatePath, time.Now)
@@ -493,7 +488,7 @@ func TestGroupCapacityPersistFailureRollsBack(t *testing.T) {
 		return len(eng.Snapshot().QueuedRequests) == 1
 	}, time.Second, 2*time.Millisecond)
 
-	require.Error(t, eng.SetGroupCapacity("default", 0, 0))
+	require.Error(t, eng.SetGroupCapacity("default", 0, new(time.Duration(0))))
 	snap := eng.Snapshot()
 	require.False(t, snap.Groups[0].CapacityOverridden)
 	require.Equal(t, 1, snap.Groups[0].MaxConcurrentRequests)
@@ -523,9 +518,9 @@ func assertQueueFuzzInvariants(t *testing.T, eng *Engine) {
 func runQueueFuzzCapacityOp(eng *Engine, op byte) {
 	switch op % 3 {
 	case 0:
-		_ = eng.SetGroupCapacity("default", 0, 0)
+		_ = eng.SetGroupCapacity("default", 0, new(time.Duration(0)))
 	case 1:
-		_ = eng.SetGroupCapacity("default", 1, 20*time.Millisecond)
+		_ = eng.SetGroupCapacity("default", 1, new(20*time.Millisecond))
 	default:
 		_ = eng.ResetGroupCapacity("default")
 	}
@@ -541,7 +536,7 @@ func runQueueFuzzCancelOp(eng *Engine) {
 	_ = eng.AbortRequestsInGroup("default")
 }
 
-func FuzzFairQueueTransitions(f *testing.F) {
+func FuzzQueueTransitions(f *testing.F) {
 	f.Add([]byte{1, 2, 3, 4, 5, 6, 7, 8})
 	f.Add([]byte{0, 0, 1, 1, 2, 3, 2, 4, 5, 5, 6, 7})
 

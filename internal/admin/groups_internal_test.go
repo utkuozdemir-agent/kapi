@@ -20,8 +20,8 @@ func newMultiGroupTestServers(t *testing.T) (*Server, *policy.Engine, config.Con
 		AdminListen: ":9090",
 		StateFile:   "state.yaml",
 		Groups: map[string]config.GroupConfig{
-			"host_a": {Name: "Host A", MaxConcurrentRequests: new(2), AutoReserve: new(true)},
-			"host_b": {Name: "Host B", MaxConcurrentRequests: new(4), AutoReserve: new(false)},
+			"host_a": {Name: "Host A", MaxConcurrentRequests: new(2)},
+			"host_b": {Name: "Host B", MaxConcurrentRequests: new(4)},
 		},
 		Upstreams: map[string]config.NamedUpstreamConfig{
 			"a_llm": {
@@ -46,15 +46,14 @@ func newMultiGroupTestServers(t *testing.T) (*Server, *policy.Engine, config.Con
 		},
 		Policy: config.PolicyConfig{
 			DefaultMemberAccess: config.MemberAccessAllow,
-			AutoReserveCooldown: 10 * time.Minute,
 		},
 		Users: map[string]config.UserConfig{
 			"alice": {Name: "Alice", Role: config.RoleAdmin},
 			"bob":   {Name: "Bob", Role: config.RoleMember},
 		},
 		Clients: map[string]config.ClientConfig{
-			"alice_cli": {User: "alice", Key: "k1", AutoReserve: true},
-			"bob_cli":   {User: "bob", Key: "k2", AutoReserve: true},
+			"alice_cli": {User: "alice", Key: "k1"},
+			"bob_cli":   {User: "bob", Key: "k2"},
 		},
 	}
 	eng, err := policy.New(cfg, "", time.Now)
@@ -84,20 +83,12 @@ func newMultiGroupTestServers(t *testing.T) (*Server, *policy.Engine, config.Con
 }
 
 func TestMultiGroupAdminAndPortalAPI(t *testing.T) {
-	srv, _, cfg := newMultiGroupTestServers(t)
+	srv, eng, cfg := newMultiGroupTestServers(t)
 	h := srv.Handler()
 
-	// Missing group on DELETE /api/v1/auto-reserve -> 400.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/auto-reserve", nil)
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 missing group, got %d body=%s", rec.Code, rec.Body.String())
-	}
-
 	// Unknown group on DELETE /api/v1/requests -> 404.
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/requests?group=ghost", nil)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/requests?group=ghost", nil)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 unknown group on abort, got %d body=%s", rec.Code, rec.Body.String())
@@ -138,6 +129,22 @@ func TestMultiGroupAdminAndPortalAPI(t *testing.T) {
 	}
 	if ms.Groups == nil || len(*ms.Groups) != 1 || (*ms.Groups)[0].Id != "host_a" {
 		t.Fatalf("expected only host_a in member groups, got %+v", ms.Groups)
+	}
+
+	// The access level belongs to one group and hides the name of its user from bob.
+	if err := eng.SetAccessLevel("host_a", "alice", policy.AccessLevelExclusive, 0); err != nil {
+		t.Fatalf("SetAccessLevel: %v", err)
+	}
+	w = httptest.NewRecorder()
+	srv.ServePortal(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/me/status", nil), bobCaller)
+	ms = portalapi.MemberStatus{}
+	if err := json.Unmarshal(w.Body.Bytes(), &ms); err != nil {
+		t.Fatalf("unmarshal member status: %v", err)
+	}
+	g := (*ms.Groups)[0]
+	if g.Available || g.Access != portalapi.MemberGroupStatusAccessWaiting || g.AccessLevel != nil ||
+		g.Holder != nil || g.AvailableAt == nil {
+		t.Fatalf("unexpected group during exclusive access: %+v", g)
 	}
 }
 

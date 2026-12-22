@@ -47,9 +47,9 @@ func buildDemoConfig() config.Config {
 		"dan":   {Name: "Dan", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli":   {User: "alice", Key: "sk-demo-alice-cli", AutoReserve: true},
+		"alice_cli":   {User: "alice", Key: "sk-demo-alice-cli"},
 		"alice_webui": {User: "alice", Key: "sk-demo-alice-web"},
-		"bob_cli":     {User: "bob", Key: "sk-demo-bob", AutoReserve: true},
+		"bob_cli":     {User: "bob", Key: "sk-demo-bob"},
 		"carol_cli":   {User: "carol", Key: "sk-demo-carol"},
 		"dan_cli":     {User: "dan", Key: "sk-demo-dan"},
 	}
@@ -103,7 +103,7 @@ func seedDemoState(eng *policy.Engine, store *activity.Store, now time.Time) (*p
 		return nil, err
 	}
 
-	if err := eng.SetUserAutoReserveCooldown("alice", 20*time.Minute); err != nil {
+	if err := eng.SetAccessLevel("", "alice", policy.AccessLevelTop, 0); err != nil {
 		return nil, err
 	}
 
@@ -163,7 +163,7 @@ func seedDemoState(eng *policy.Engine, store *activity.Store, now time.Time) (*p
 			Model:    "Qwen/Qwen3-32B",
 			Status:   http.StatusServiceUnavailable,
 			Denied:   true,
-			Reason:   "auto_reserve",
+			Reason:   "server_busy",
 		},
 		{
 			At:           now.Add(-18 * time.Second),

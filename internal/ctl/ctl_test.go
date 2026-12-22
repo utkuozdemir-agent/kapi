@@ -42,7 +42,7 @@ func newTestAdminServer(t *testing.T) (*httptest.Server, *policy.Engine) {
 		"alice": {Name: "Alice", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"admin_cli": {User: "admin", Key: "k-admin", AutoReserve: true},
+		"admin_cli": {User: "admin", Key: "k-admin"},
 		"alice_cli": {User: "alice", Key: "k-alice"},
 	}
 
@@ -100,10 +100,16 @@ func TestCTLCommandsAndExitCodes(t *testing.T) {
 	require.Equal(t, 0, code, errOut)
 	require.Contains(t, out, "admin_cli")
 
-	// Auto-Reserve release.
-	code, out, errOut = runCTL(t, "auto-reserve", "release", "--user", "alice")
+	// Access levels.
+	code, out, errOut = runCTL(t, "user", "access", "alice", "exclusive", "--duration", "30m")
 	require.Equal(t, 0, code, errOut)
 	require.Empty(t, out)
+	code, out, errOut = runCTL(t, "status")
+	require.Equal(t, 0, code, errOut)
+	require.Contains(t, out, "exclusive for Alice (until ")
+	code, _, errOut = runCTL(t, "user", "access", "alice", "normal", "--group", "default")
+	require.Equal(t, 0, code, errOut)
+	require.Empty(t, eng.Snapshot().AccessLevels)
 
 	// Maintenance.
 	code, _, errOut = runCTL(t, "maintenance", "on", "--reason", "upgrade")
@@ -115,12 +121,6 @@ func TestCTLCommandsAndExitCodes(t *testing.T) {
 	code, _, errOut = runCTL(t, "user", "pause", "alice", "--duration", "1h")
 	require.Equal(t, 0, code, errOut)
 	code, _, errOut = runCTL(t, "user", "resume", "alice")
-	require.Equal(t, 0, code, errOut)
-	code, _, errOut = runCTL(t, "user", "cooldown", "admin", "2m")
-	require.Equal(t, 0, code, errOut)
-	code, _, errOut = runCTL(t, "user", "cooldown", "admin", "default")
-	require.Equal(t, 0, code, errOut)
-	code, _, errOut = runCTL(t, "client", "auto-reserve", "alice_cli", "on")
 	require.Equal(t, 0, code, errOut)
 	code, _, errOut = runCTL(t, "user", "reset-budgets", "alice")
 	require.Equal(t, 0, code, errOut)
@@ -177,9 +177,16 @@ func TestCTLCommandsAndExitCodes(t *testing.T) {
 	code, _, _ = runCTL(t, "user", "rename", "alice")
 	require.Equal(t, 2, code)
 
-	// Usage error returns exit 2 (including an empty --user filter).
-	code, _, _ = runCTL(t, "auto-reserve", "release", "--user", "")
-	require.Equal(t, 2, code)
+	// Usage error returns exit 2.
+	for _, args := range [][]string{
+		{"user", "access"},
+		{"user", "access", "alice"},
+		{"user", "access", "alice", "highest"},
+		{"user", "access", "alice", "high", "--duration", "soon"},
+	} {
+		code, _, _ = runCTL(t, args...)
+		require.Equal(t, 2, code, args)
+	}
 	code, _, _ = runCTL(t, "usage", "--shared", "--group-by", "user")
 	require.Equal(t, 2, code)
 	code, _, _ = runCTL(t, "unknown-cmd")

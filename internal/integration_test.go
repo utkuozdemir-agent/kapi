@@ -45,14 +45,12 @@ func newTestStack(t *testing.T, upstreamURL, stateFile string) *testStack {
 	cfg.Upstream.URL = upstreamURL
 	cfg.Upstream.StripModelPrefixes = []string{"mac-studio/"}
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
-	cfg.Policy.AutoReserveCooldown = 5 * time.Minute
-	cfg.Policy.DrainRetryTimeout = 2 * time.Second
 	cfg.Users = map[string]config.UserConfig{
 		"admin": {Name: "Admin", Role: config.RoleAdmin},
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"admin_cli": {User: "admin", Key: "k-admin", AutoReserve: true},
+		"admin_cli": {User: "admin", Key: "k-admin"},
 		"bob_web":   {User: "bob", Key: "k-bob"},
 	}
 
@@ -236,7 +234,7 @@ func TestIntegrationEndToEnd(t *testing.T) {
 	}
 
 	verifyStreamingAndMetrics(t, stack, st)
-	verifyDrainRetryAndCancel(t, stack, st)
+	verifyRequeueAndCancel(t, stack, st)
 	verifyModelsAndPersistence(t, stack, st, stateFile)
 }
 
@@ -289,7 +287,7 @@ func verifyStreamingAndMetrics(t *testing.T, stack *testStack, st *mockUpstreamS
 	}
 }
 
-func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamState) {
+func verifyRequeueAndCancel(t *testing.T, stack *testStack, st *mockUpstreamState) {
 	t.Helper()
 
 	bobDone := make(chan int, 1)
@@ -300,6 +298,14 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 		_ = resp.Body.Close()
 	}()
 	<-st.slowStarted
+
+	// With high access, the admin does not have to wait until the short pause after Bob's request is over.
+	doAdminAPI(
+		t,
+		http.MethodPut,
+		stack.adminTS.URL+"/api/v1/users/admin/access-level",
+		`{"level":"high"}`,
+	)
 
 	adminDone := make(chan int, 1)
 	go func() {
@@ -319,13 +325,6 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 		t.Fatalf("admin 507 retry status = %d, want 200", code)
 	}
 
-	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/auto-reserve?user=bob", "")
-	snap := stack.engine.Snapshot()
-	if snap.AutoReserveHold == nil || snap.AutoReserveHold.UserID != "admin" {
-		t.Fatalf("release for a non-holder cleared the admin Auto-Reserve: %+v", snap)
-	}
-	doAdminAPI(t, http.MethodDelete, stack.adminTS.URL+"/api/v1/auto-reserve", "")
-
 	cancelDone := make(chan struct {
 		code    int
 		noRetry string
@@ -341,7 +340,7 @@ func verifyDrainRetryAndCancel(t *testing.T, stack *testStack, st *mockUpstreamS
 	}()
 	<-st.cancelStarted
 
-	snap = stack.engine.Snapshot()
+	snap := stack.engine.Snapshot()
 	if len(snap.ActiveRequestList) != 1 {
 		t.Fatalf("expected 1 active request, got %d", len(snap.ActiveRequestList))
 	}
@@ -478,7 +477,7 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 		"carol": {Name: "Carol", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"admin_cli": {User: "admin", Key: "k-admin", AutoReserve: true},
+		"admin_cli": {User: "admin", Key: "k-admin"},
 		"carol_ts":  {User: "carol", Identity: "carol@example.com"},
 	}
 
@@ -531,13 +530,13 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 		t.Fatalf("carol trusted status = %d, want 200", resp.StatusCode)
 	}
 
-	// An admin request takes an Auto-Reserve hold, and Carol checks /v1/kapi/status.
-	doAdminAPI(t, http.MethodPut, adminTS.URL+"/api/v1/users/admin/auto-reserve-cooldown", `{"cooldown":"30m"}`)
-	holdResp := doProxyPost(t, proxyTS.URL+"/v1/chat/completions", "k-admin", `{"model":"m-alpha"}`)
-	_ = holdResp.Body.Close()
-	if holdResp.StatusCode != http.StatusOK {
-		t.Fatalf("admin post status = %d, want 200", holdResp.StatusCode)
-	}
+	// The admin gets exclusive access, and Carol checks /v1/kapi/status.
+	doAdminAPI(
+		t,
+		http.MethodPut,
+		adminTS.URL+"/api/v1/users/admin/access-level",
+		`{"level":"exclusive"}`,
+	)
 
 	statusReq, err := http.NewRequestWithContext(
 		context.Background(),
@@ -558,7 +557,7 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	if statusResp.StatusCode != http.StatusOK {
 		t.Fatalf("carol /v1/kapi/status = %d, want 200", statusResp.StatusCode)
 	}
-	if !strings.Contains(string(statusBody), `"status":"auto_reserved"`) ||
+	if !strings.Contains(string(statusBody), `"status":"exclusive_by_other"`) ||
 		!strings.Contains(string(statusBody), `"m-alpha"`) {
 		t.Fatalf("unexpected /v1/kapi/status body: %s", string(statusBody))
 	}
@@ -580,7 +579,7 @@ func TestEndToEndTrustedHeaderListener(t *testing.T) {
 	}
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("carol during Auto-Reserve status = %d, want 503", resp2.StatusCode)
+		t.Fatalf("carol during exclusive access status = %d, want 503", resp2.StatusCode)
 	}
 
 	metricsText := doGetText(t, adminTS.URL+"/metrics")
@@ -636,7 +635,7 @@ func TestEndToEndMaintenanceDrain(t *testing.T) {
 		"admin": {Name: "Admin", Role: config.RoleAdmin},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"admin_cli": {User: "admin", Key: "k-admin", AutoReserve: true},
+		"admin_cli": {User: "admin", Key: "k-admin"},
 	}
 
 	eng, err := policy.New(cfg, "", time.Now)

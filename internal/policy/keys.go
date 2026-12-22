@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -184,16 +183,15 @@ func (e *Engine) rebuildRuntimeKeyIndexLocked() {
 	e.runtimeKeyIndex.Store(&idx)
 }
 
-func (e *Engine) clientLocked(clientID string) (userID string, autoReserve bool, metricsClientID string, ok bool) {
-	autoReserve, _ = e.clientAutoReserveLocked(clientID)
+func (e *Engine) clientLocked(clientID string) (userID, metricsClientID string, ok bool) {
 	if cl, found := e.cfg.Clients[clientID]; found {
-		return cl.User, autoReserve, clientID, true
+		return cl.User, clientID, true
 	}
 	if rc, found := e.state.RuntimeClients[clientID]; found && !e.suppressedClientIDs[clientID] {
-		return rc.User, autoReserve, PortalMetricsClientLabel, true
+		return rc.User, PortalMetricsClientLabel, true
 	}
 
-	return "", false, "", false
+	return "", "", false
 }
 
 // CreateUserAPIKey mints a new runtime-created API key Client owned by userID and persists its
@@ -264,8 +262,7 @@ func (e *Engine) CreateUserAPIKey(userID, rawName string) (ClientSummary, string
 	e.rebuildRuntimeKeyIndexLocked()
 
 	return ClientSummary{
-		ID:          clientID,
-		AutoReserve: false,
+		ID: clientID,
 		Key: &ClientKeySummary{
 			Name:      name,
 			Prefix:    prefix,
@@ -286,12 +283,9 @@ func (e *Engine) RevokeAPIKey(clientID, requiredOwner string) error {
 		return ErrUnknownAPIKey
 	}
 
-	prevAutoReserve := maps.Clone(e.state.ClientAutoReserve)
 	delete(e.state.RuntimeClients, clientID)
-	delete(e.state.ClientAutoReserve, clientID)
 	if err := e.saveStateLocked(); err != nil {
 		e.state.RuntimeClients[clientID] = rc
-		e.state.ClientAutoReserve = prevAutoReserve
 		e.mu.Unlock()
 
 		return err
@@ -305,6 +299,7 @@ func (e *Engine) RevokeAPIKey(clientID, requiredOwner string) error {
 			cancels = append(cancels, req.cancel)
 		}
 	}
+	e.dispatchAllLocked() // denies the waiting requests of the key
 
 	e.mu.Unlock()
 

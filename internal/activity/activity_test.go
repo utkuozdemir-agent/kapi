@@ -99,7 +99,7 @@ func TestStoreQueryFiltersSortAndCursors(t *testing.T) {
 	})
 	store.Record(activity.Record{
 		At: base.Add(2 * time.Minute), UserID: "bob", ClientID: "bob_cli", Model: "m1",
-		Endpoint: "/v1/chat/completions", Kind: activity.KindChat, Status: 503, Denied: true, Reason: "auto_reserve",
+		Endpoint: "/v1/chat/completions", Kind: activity.KindChat, Status: 503, Denied: true, Reason: "exclusive",
 	})
 	store.Record(activity.Record{
 		At: base.Add(3 * time.Minute), UserID: "alice", ClientID: "alice_cli", Model: "m1",
@@ -143,7 +143,7 @@ func TestStoreQueryFiltersSortAndCursors(t *testing.T) {
 	require.Equal(t, 1, store.Query(activity.Query{Client: "bob_cli", Kind: activity.KindEmbedding}).Matched)
 	require.Equal(t, 1, store.Query(activity.Query{Model: "m2", Endpoint: "/v1/embeddings"}).Matched)
 	require.Equal(t, 2, store.Query(activity.Query{Result: activity.ResultOK}).Matched)
-	require.Equal(t, 1, store.Query(activity.Query{Result: activity.ResultDenied, Reason: "auto_reserve"}).Matched)
+	require.Equal(t, 1, store.Query(activity.Query{Result: activity.ResultDenied, Reason: "exclusive"}).Matched)
 	require.Equal(t, 1, store.Query(activity.Query{Result: activity.ResultError, Reason: "upstream_error"}).Matched)
 	require.Equal(
 		t,
@@ -385,7 +385,7 @@ func TestMigrationV2AndReasonDetail(t *testing.T) {
 			output_tokens INTEGER NOT NULL DEFAULT 0
 		);
 		INSERT INTO request_events (id, at_unix_ns, user_id, user_name, status, denied, reason)
-		VALUES (1, 1700000000000000000, 'bob', 'Bob', 503, 1, 'auto_reserve');
+		VALUES (1, 1700000000000000000, 'bob', 'Bob', 503, 1, 'exclusive');
 		PRAGMA user_version = 1;
 	`)
 	require.NoError(t, err)
@@ -398,7 +398,7 @@ func TestMigrationV2AndReasonDetail(t *testing.T) {
 	// Legacy v1 row stays readable with empty ReasonDetail.
 	oldRec, ok := store.Get(1)
 	require.True(t, ok)
-	require.Equal(t, "auto_reserve", oldRec.Reason)
+	require.Equal(t, "exclusive", oldRec.Reason)
 	require.Empty(t, oldRec.ReasonDetail)
 
 	// New row persists ReasonDetail and truncates to 256 runes.
@@ -408,7 +408,7 @@ func TestMigrationV2AndReasonDetail(t *testing.T) {
 		UserName:     "Bob",
 		Status:       503,
 		Denied:       true,
-		Reason:       "auto_reserve",
+		Reason:       "exclusive",
 		ReasonDetail: "  " + longDetail + "  ",
 	})
 	store.Flush()

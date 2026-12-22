@@ -9,12 +9,11 @@ groups:
   workstation:
     name: Workstation
     max_concurrent_requests: 2
-    queue_timeout: 30s
-    auto_reserve: true
+    memory: 96GiB # optional, needed when a server does not report its memory limit
+    queue_timeout: 4m
   gpu_box:
     name: GPU Box
     max_concurrent_requests: 4
-    auto_reserve: false
 
 upstreams:
   workstation_llm:
@@ -40,7 +39,6 @@ models:
 
 policy:
   default_member_access: allow
-  auto_reserve_cooldown: 30m
 
 users:
   alice:
@@ -54,7 +52,6 @@ clients:
   alice_cli:
     user: alice
     key: replace-with-alice-key
-    auto_reserve: true
   bob_cli:
     user: bob
     key: replace-with-bob-key

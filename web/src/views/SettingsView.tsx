@@ -19,6 +19,15 @@ function upstreamRowKey(u: { id?: string; name?: string; url: string }, idx: num
   return u.id ?? `${u.name ?? ''}-${u.url}-${idx}`
 }
 
+type ConfigGroup = NonNullable<ConfigSummary['groups']>[number]
+
+// Only oMLX reports how much memory it may use.
+function reportsMemoryLimit(cfg: ConfigSummary, group: ConfigGroup): boolean {
+  return (cfg.upstreams ?? [cfg.upstream]).some(
+    (u) => u.type === 'omlx' && ((u.group || 'default') === group.id || group.upstreams.includes(u.id ?? '')),
+  )
+}
+
 export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(), onNavigate }: SettingsViewProps) {
   const [cfg, setCfg] = useState<ConfigSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -242,14 +251,6 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
         <dl class="dl" style={{ marginBottom: 0 }}>
           <dt>Default access</dt>
           <dd class="mono">{cfg.policy.default_member_access}</dd>
-          <dt>Auto-Reserve</dt>
-          <dd class="mono">{cfg.policy.auto_reserve_cooldown}</dd>
-          <dt>Drain retry</dt>
-          <dd class="mono">{cfg.policy.drain_retry_timeout}</dd>
-          <dt>Member max auto</dt>
-          <dd class="mono">{cfg.policy.member_auto_reserve_max_duration}</dd>
-          <dt>Member reacquire</dt>
-          <dd class="mono">{cfg.policy.member_auto_reserve_reacquire_cooldown}</dd>
           {isMultiUpstream && !isMultiGroup && (
             <>
               <dt>Max concurrency</dt>
@@ -267,6 +268,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
               <dt>Queue</dt>
               <dd class="mono">
                 {formatQueueSummary(defaultQueueTimeout)}
+                {defaultQueueTimeout && defaultGroup ? `, turns of ${defaultGroup.turn_duration}` : ''}
               </dd>
             </>
           )}
@@ -351,7 +353,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                   </dd>
                   {singleMem && (
                     <>
-                      <dt>Memory</dt>
+                      <dt>RAM</dt>
                       <dd class="mono num">{singleMem}</dd>
                     </>
                   )}
@@ -396,6 +398,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                   <dt>Queue</dt>
                   <dd class="mono">
                     {formatQueueSummary(defaultQueueTimeout)}
+                {defaultQueueTimeout && defaultGroup ? `, turns of ${defaultGroup.turn_duration}` : ''}
                   </dd>
                   <dt>Header timeout</dt>
                   <dd class="mono">{single.header_timeout}</dd>
@@ -433,7 +436,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                   Contention Groups
                   <span class="tab-count num">{groups.length}</span>
                   <InfoTip
-                    text="Upstreams in the same contention group share Auto-Reserve and concurrency limits."
+                    text="Upstreams in the same contention group share one queue, the concurrency limit, and the RAM."
                     label="About contention groups"
                   />
                 </h2>
@@ -443,9 +446,18 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                   <thead>
                     <tr>
                       <th>Group</th>
-                      <th>Auto-Reserve</th>
                       <th>Max Concurrency</th>
                       <th>Queue</th>
+                      <th>Turn</th>
+                      <th>
+                        <span class="th-label">
+                          RAM limit
+                          <InfoTip
+                            text="Requests wait for RAM only when the limit is known: from groups.<id>.memory in the config, or reported by oMLX. When it is not set, nothing waits for RAM."
+                            label="About the RAM limit"
+                          />
+                        </span>
+                      </th>
                       <th>Upstreams</th>
                     </tr>
                   </thead>
@@ -462,13 +474,6 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                           {g.name !== g.id && <div class="muted mono cell-sub">{g.id}</div>}
                         </td>
                         <td>
-                          {g.auto_reserve ? (
-                            <span class="pill info">enabled</span>
-                          ) : (
-                            <span class="muted">disabled</span>
-                          )}
-                        </td>
-                        <td>
                           <span class={effCap > 0 ? 'mono num' : 'muted'}>
                             {effCap > 0 ? effCap : 'unlimited'}
                           </span>
@@ -480,6 +485,10 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                           <span class={effTimeout ? 'mono num' : 'muted'}>
                             {formatQueueSummary(effTimeout)}
                           </span>
+                        </td>
+                        <td class="mono num">{g.turn_duration}</td>
+                        <td class={g.memory_bytes ? 'mono num' : 'muted'}>
+                          {g.memory_bytes ? formatGiB(g.memory_bytes) : reportsMemoryLimit(cfg, g) ? 'from oMLX' : 'not set'}
                         </td>
                         <td>
                           {g.upstreams.length > 0 ? (
@@ -659,7 +668,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                                 </div>
                                 {liveMem && (
                                   <div class="upstream-detail-item">
-                                    <span class="upstream-detail-label">Memory</span>
+                                    <span class="upstream-detail-label">RAM</span>
                                     <span class="upstream-detail-value mono num">{liveMem}</span>
                                   </div>
                                 )}
@@ -741,7 +750,6 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                 <th>API Key</th>
                 <th>Identity</th>
                 <th>Model Kinds</th>
-                <th>Claims the server by default</th>
               </tr>
             </thead>
             <tbody>
@@ -766,13 +774,6 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                       </span>
                     ) : (
                       <span class="muted">all</span>
-                    )}
-                  </td>
-                  <td>
-                    {c.auto_reserve ? (
-                      <span class="pill info">yes</span>
-                    ) : (
-                      <span class="muted">no</span>
                     )}
                   </td>
                 </tr>

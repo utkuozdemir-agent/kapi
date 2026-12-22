@@ -1,6 +1,13 @@
 import { useState } from 'preact/hooks'
 
-import { apiRequest, type Status } from '../api'
+import {
+  abortableRequests,
+  accessLevelHint,
+  accessLevelLabel,
+  accessLevelTone,
+  raisedAccessLevels,
+} from '../accessLevels'
+import { apiRequest, type Status, type UserAccessLevel } from '../api'
 import { formatClockWithRemaining, formatTokens } from '../format'
 import { CapacityPopover } from './CapacityPopover'
 import { InfoTip } from './InfoTip'
@@ -14,6 +21,19 @@ interface StatusStripProps {
   onNavigate?: (to: string) => void
 }
 
+function accessBadge(raised: UserAccessLevel[]): string {
+  const [first] = raised
+  const more = first.level === 'exclusive' || raised.length === 1 ? '' : ` +${raised.length - 1}`
+  return `${accessLevelLabel(first.level).toUpperCase()} · ${first.user_name}${more}`
+}
+
+function accessDetail(raised: UserAccessLevel[], nowMs: number): string {
+  if (raised[0].level === 'exclusive' || raised.length === 1) {
+    return raised[0].until ? `Until ${formatClockWithRemaining(raised[0].until, nowMs)} at the latest.` : ''
+  }
+  return `${raised.map((l) => `${l.user_name}: ${accessLevelLabel(l.level)}`).join(', ')}.`
+}
+
 export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: StatusStripProps) {
   const [busy, setBusy] = useState(false)
 
@@ -21,7 +41,8 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
   const queue = status.queue ?? []
   const totalQueued = queue.length
   const isMultiGroup = groups.length > 1
-  const hold = status.auto_reserve_hold
+  const raised = isMultiGroup ? [] : raisedAccessLevels(groups[0])
+  const access = raised[0]
   const maint = status.maintenance
   const streamingReqs = status.requests.filter(
     (r) => Boolean(r.first_token_at) || (r.streamed_tokens ?? 0) > 0,
@@ -34,7 +55,7 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
   let subReason = ''
 
   if (isMultiGroup && !maint.enabled) {
-    const openGroups = groups.filter((g) => !g.auto_reserve_hold).length
+    const openGroups = groups.filter((g) => raisedAccessLevels(g)[0]?.level !== 'exclusive').length
     stateClass = openGroups > 0 ? 'state-open' : 'state-auto'
     badgeTone = openGroups > 0 ? 'ok' : 'info'
     badgeText = `${openGroups}/${groups.length} GROUPS OPEN`
@@ -48,14 +69,11 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
         ? `Draining: ${status.concurrency.in_flight} active request(s) running.`
         : 'Drained (0 active requests).'
     subReason = maint.reason ?? ''
-  } else if (hold) {
-    stateClass = 'state-auto'
-    badgeTone = 'info'
-    badgeText = `AUTO-RESERVED · ${hold.user_name}`
-    const maxHint = hold.in_use && hold.max_until ? ` Latest by ${formatClockWithRemaining(hold.max_until, nowMs)}.` : ''
-    detail = hold.in_use
-      ? `In use, releases ${hold.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.${maxHint}`
-      : `Until ${formatClockWithRemaining(hold.until, nowMs)}.`
+  } else if (access) {
+    stateClass = access.level === 'exclusive' ? 'state-exclusive' : 'state-auto'
+    badgeTone = accessLevelTone(access.level)
+    badgeText = accessBadge(raised)
+    detail = accessDetail(raised, nowMs)
   }
 
   const slotLabel = isMultiGroup
@@ -66,12 +84,14 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
       ? `${status.concurrency.counted}/${status.concurrency.max} slots`
       : `${status.concurrency.in_flight} active`
 
-  const releaseAutoReserve = async (groupId?: string) => {
+  const endAccessLevel = async (groupId: string, access: UserAccessLevel) => {
     setBusy(true)
     try {
-      const qs = groupId ? `?group=${encodeURIComponent(groupId)}` : ''
-      await apiRequest('DELETE', `/auto-reserve${qs}`)
-      onNotify('info', 'Auto-Reserve released')
+      await apiRequest('PUT', `/users/${encodeURIComponent(access.user)}/access-level`, {
+        level: 'normal',
+        group: groupId,
+      })
+      onNotify('info', `${access.user_name} has normal access again`)
       await onRefresh()
     } catch (err: unknown) {
       onNotify('err', err instanceof Error ? err.message : String(err))
@@ -94,12 +114,24 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
     }
   }
 
-  const nonHolderActive =
-    hold && !maint.enabled
-      ? status.requests.filter((r) => r.user !== hold.user).length +
-        queue.filter((q) => q.user !== hold.user).length
-      : status.requests.length + queue.length
-  const totalLive = status.requests.length + queue.length
+  // With several users above normal, the Users page has a control for each.
+  const endButton = (groupId: string, levels: UserAccessLevel[]) => {
+    if (levels.length !== 1 && levels[0]?.level !== 'exclusive') {
+      return null
+    }
+    return (
+      <button
+        type="button"
+        class="btn sm danger"
+        disabled={busy}
+        onClick={() => void endAccessLevel(groupId, levels[0])}
+      >
+        End {levels[0].level}
+      </button>
+    )
+  }
+
+  const othersRunning = abortableRequests(status).length
 
   const slotTip =
     status.concurrency.max > 0
@@ -108,9 +140,9 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
 
   const stateTip = maint.enabled
     ? 'Maintenance rejects new inference with HTTP 503 while active requests finish.'
-    : hold
-      ? 'Auto-Reserve claims exclusive access while an eligible client is active, then releases after its cooldown.'
-      : 'All allowed users can run inference against the upstream.'
+    : access
+      ? accessLevelHint(access.level)
+      : 'All allowed users can run inference against the upstream. They take turns when their models do not fit into RAM together.'
 
   return (
     <>
@@ -122,19 +154,18 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.6rem', padding: '0.75rem' }}>
           {groups.map((g) => {
-            const gHold = g.auto_reserve_hold
+            const gRaised = raisedAccessLevels(g)
+            const gAccess = gRaised[0]
             let gTone = 'ok'
             let gBadge = 'OPEN'
             if (maint.enabled) {
               gTone = 'fail'
               gBadge = 'MAINTENANCE'
-            } else if (gHold) {
-              gTone = 'info'
-              gBadge = `AUTO · ${gHold.user_name}`
+            } else if (gAccess) {
+              gTone = accessLevelTone(gAccess.level)
+              gBadge = accessBadge(gRaised)
             }
-            const hasAbortable =
-              status.requests.some((r) => r.group === g.id && (!gHold || r.user !== gHold.user)) ||
-              queue.some((q) => q.group === g.id && (!gHold || q.user !== gHold.user))
+            const abortable = abortableRequests(status, g.id).length
             return (
               <div
                 key={g.id}
@@ -159,34 +190,19 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
                     onRefresh={onRefresh}
                     onNotify={onNotify}
                   />
-                  {!g.auto_reserve && <span>auto-reserve off</span>}
-                  {gHold?.in_use && (
-                    <span>
-                      in use{gHold.max_until ? `, latest by ${formatClockWithRemaining(gHold.max_until, nowMs)}` : ''}
-                    </span>
-                  )}
-                  {gHold?.until && <span>until {formatClockWithRemaining(gHold.until, nowMs)}</span>}
+                  {gAccess && <span>{accessDetail(gRaised, nowMs)}</span>}
                 </div>
                 {!maint.enabled && (
                   <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.15rem' }}>
-                    {gHold && (
-                      <button
-                        type="button"
-                        class="btn sm danger"
-                        disabled={busy}
-                        onClick={() => void releaseAutoReserve(g.id)}
-                      >
-                        Release
-                      </button>
-                    )}
-                    {hasAbortable && (
+                    {endButton(g.id, gRaised)}
+                    {abortable > 0 && (
                       <button
                         type="button"
                         class="btn sm danger"
                         disabled={busy}
                         onClick={() => void abortRequests(g.id)}
                       >
-                        Abort
+                        {gAccess ? 'Abort others' : 'Abort requests'} ({abortable})
                       </button>
                     )}
                   </div>
@@ -273,22 +289,20 @@ export function StatusStrip({ status, nowMs, onRefresh, onNotify, onNavigate }: 
           </>
         )}
 
-        {maint.enabled && totalLive > 0 && (
+        {maint.enabled && status.requests.length > 0 && (
           <button type="button" class="btn sm danger" disabled={busy} onClick={() => void abortRequests()}>
-            Abort requests ({totalLive})
+            Abort requests ({status.requests.length})
           </button>
         )}
 
-        {!maint.enabled && !isMultiGroup && hold && (
+        {!maint.enabled && access && (
           <>
-            {nonHolderActive > 0 && (
+            {othersRunning > 0 && (
               <button type="button" class="btn sm danger" disabled={busy} onClick={() => void abortRequests()}>
-                Abort others ({nonHolderActive})
+                Abort others ({othersRunning})
               </button>
             )}
-            <button type="button" class="btn sm danger" disabled={busy} onClick={() => void releaseAutoReserve()}>
-              Release Auto-Reserve
-            </button>
+            {endButton(groups[0].id, raised)}
           </>
         )}
       </div>

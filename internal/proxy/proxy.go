@@ -1331,33 +1331,20 @@ func (s *Server) handleInference(
 	}
 
 	target := s.upstreamForModel(meta.Model)
-	var (
-		rewrittenBody []byte
-		deadline      time.Time
+	s.runInference(
+		w,
+		r,
+		target,
+		cl,
+		listener,
+		spec,
+		meta.Model,
+		meta.Stream,
+		body,
+		&meta,
+		forwardContentType,
+		startedAt,
 	)
-
-	for attempt := range 2 {
-		retry := s.runInferenceAttempt(
-			w,
-			r,
-			target,
-			cl,
-			listener,
-			spec,
-			meta.Model,
-			meta.Stream,
-			body,
-			&meta,
-			&rewrittenBody,
-			forwardContentType,
-			startedAt,
-			&deadline,
-			attempt == 0,
-		)
-		if !retry {
-			return
-		}
-	}
 }
 
 func extractInferenceMeta(spec routeSpec, contentType string, body []byte) (usage.RequestMeta, string, string) {
@@ -1420,7 +1407,7 @@ func (s *Server) rewriteInferenceBody(
 	return forwardBody
 }
 
-func (s *Server) runInferenceAttempt(
+func (s *Server) runInference(
 	w http.ResponseWriter,
 	r *http.Request,
 	target *upstreamTarget,
@@ -1431,148 +1418,144 @@ func (s *Server) runInferenceAttempt(
 	stream bool,
 	rawBody []byte,
 	meta *usage.RequestMeta,
-	rewrittenBody *[]byte,
 	forwardContentType string,
 	startedAt time.Time,
-	deadline *time.Time,
-	canRetry bool,
-) bool {
+) {
 	endpoint := spec.Endpoint
 	reqCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
 	if target == nil {
 		writeOpenAIError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q not found", model), false)
-		return false
+
+		return
 	}
 
 	opts := policy.AdmitOptions{
 		ExemptConcurrency: spec.ExemptConcurrency,
 		Group:             target.groupID,
 		Upstream:          target.id,
-		Kind:              string(spec.Kind),
 		BodyBytes:         len(rawBody),
 	}
-	var (
-		dec   policy.Decision
-		lease *policy.Lease
-	)
-	if canRetry {
-		dec, lease = s.engine.AdmitWait(r.Context(), cl.userID, cl.id, model, cancel, opts)
-	} else {
-		dec, lease = s.engine.AdmitWithOptions(cl.userID, cl.id, model, cancel, opts)
-	}
-	if !dec.Allowed {
-		reasonDetail := dec.AdminMessage
-		if reasonDetail == "" {
-			reasonDetail = dec.Message
-		}
-		var waitDur time.Duration
-		if dec.Reason == "client_canceled" {
-			waitDur = time.Since(startedAt)
-		}
-		s.recordRequest(cl, activity.Record{
-			Upstream:     target.id,
-			Listener:     listener,
-			UserID:       cl.userID,
-			UserName:     cl.userName,
-			ClientID:     cl.id,
-			Model:        model,
-			Endpoint:     string(endpoint),
-			Kind:         spec.Kind,
-			Stream:       stream,
-			Status:       dec.HTTPStatus,
-			Denied:       true,
-			Reason:       dec.Reason,
-			ReasonDetail: reasonDetail,
-			Duration:     waitDur,
-		})
-		s.logger.Info("request denied",
-			"user", cl.userName,
-			"client", cl.id,
-			"model", model,
-			"endpoint", string(endpoint),
-			"status", dec.HTTPStatus,
-			"reason", dec.Reason,
-		)
-		if dec.Reason == "client_canceled" {
-			return false
-		}
-		writeRateLimitHeaders(w, dec.ConcurrencyLimit, dec.ConcurrencyAvailable)
-		if dec.RetryAfterSeconds > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(dec.RetryAfterSeconds))
-		}
-		noRetry := dec.NoRetry || (dec.HTTPStatus == http.StatusServiceUnavailable && dec.RetryAfterSeconds == 0)
-		writeOpenAIError(
-			w,
-			dec.HTTPStatus,
-			dec.Reason,
-			dec.Message,
-			noRetry,
-		)
+	dec, lease := s.engine.AdmitWait(r.Context(), cl.userID, cl.id, model, cancel, opts)
+	defer func() { lease.Release() }() // the lease changes when the request goes back into the queue
 
-		return false
+	var forwardBody []byte
+	if dec.Allowed {
+		forwardBody = s.rewriteInferenceBody(target, spec, rawBody, meta)
 	}
-	defer lease.Release()
-	if deadline.IsZero() {
-		*deadline = time.Now().Add(s.cfg.Policy.DrainRetryTimeout)
-	}
-	if *rewrittenBody == nil {
-		*rewrittenBody = s.rewriteInferenceBody(target, spec, rawBody, meta)
-	}
-	forwardBody := *rewrittenBody
-	runtimeState := string(s.engine.ModelRuntimeStateForUpstream(target.id, model))
-	admittedAt := lease.StartedAt()
+	for dec.Allowed {
+		runtimeState := string(s.engine.ModelRuntimeStateForUpstream(target.id, model))
+		admittedAt := lease.StartedAt()
 
-	resp, upErr := s.doUpstream(reqCtx, r, target, endpoint, forwardBody, forwardContentType)
-	if upErr != nil {
-		s.handleUpstreamError(
+		resp, upErr := s.doUpstream(reqCtx, r, target, endpoint, forwardBody, forwardContentType)
+		if upErr != nil {
+			s.handleUpstreamError(
+				w,
+				r,
+				target,
+				cl,
+				listener,
+				spec,
+				model,
+				stream,
+				runtimeState,
+				startedAt,
+				admittedAt,
+				upErr,
+			)
+
+			return
+		}
+
+		if slices.Contains(target.retryOnStatus, resp.StatusCode) && lease.CanRequeue() {
+			_ = resp.Body.Close()
+			s.logger.Info("request goes back into the queue",
+				"user", cl.userName,
+				"client", cl.id,
+				"model", model,
+				"upstream_status", resp.StatusCode,
+			)
+			dec, lease = lease.Requeue(r.Context())
+			if dec.Allowed {
+				// The upstream can still count the last finished request for a moment.
+				select {
+				case <-r.Context().Done():
+					lease.ReleaseUnserved()
+					dec = policy.ClientCanceled()
+				case <-time.After(retryBackoff):
+				}
+			}
+
+			continue
+		}
+
+		s.relayResponse(
 			w,
 			r,
+			resp,
 			target,
 			cl,
 			listener,
 			spec,
 			model,
-			stream,
 			runtimeState,
+			lease,
 			startedAt,
-			admittedAt,
-			upErr,
+			dec.ConcurrencyLimit,
+			dec.ConcurrencyAvailable,
 		)
 
-		return false
+		return
 	}
 
-	// Retry configured memory-pressure status (e.g. 507) once for active Auto-Reserve admissions while other users in the same group drain.
-	if canRetry &&
-		lease.AutoReserved() &&
-		slices.Contains(target.retryOnStatus, resp.StatusCode) &&
-		s.engine.HasOtherActiveRequestsInGroup(target.groupID, cl.userID) &&
-		time.Now().Before(*deadline) {
-		_ = resp.Body.Close()
-		lease.Release()
-
-		return s.waitForDrainRetry(w, r, target, cl, listener, spec, model, startedAt, *deadline)
+	reasonDetail := dec.AdminMessage
+	if reasonDetail == "" {
+		reasonDetail = dec.Message
 	}
-
-	s.relayResponse(
-		w,
-		r,
-		resp,
-		target,
-		cl,
-		listener,
-		spec,
-		model,
-		runtimeState,
-		lease,
-		startedAt,
-		dec.ConcurrencyLimit,
-		dec.ConcurrencyAvailable,
+	var waitDur time.Duration
+	if dec.Reason == "client_canceled" {
+		waitDur = time.Since(startedAt)
+	}
+	s.recordRequest(cl, activity.Record{
+		Upstream:     target.id,
+		Listener:     listener,
+		UserID:       cl.userID,
+		UserName:     cl.userName,
+		ClientID:     cl.id,
+		Model:        model,
+		Endpoint:     string(endpoint),
+		Kind:         spec.Kind,
+		Stream:       stream,
+		Status:       dec.HTTPStatus,
+		Denied:       true,
+		Reason:       dec.Reason,
+		ReasonDetail: reasonDetail,
+		Duration:     waitDur,
+	})
+	s.logger.Info("request denied",
+		"user", cl.userName,
+		"client", cl.id,
+		"model", model,
+		"endpoint", string(endpoint),
+		"status", dec.HTTPStatus,
+		"reason", dec.Reason,
 	)
-
-	return false
+	if dec.Reason == "client_canceled" {
+		return
+	}
+	writeRateLimitHeaders(w, dec.ConcurrencyLimit, dec.ConcurrencyAvailable)
+	if dec.RetryAfterSeconds > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(dec.RetryAfterSeconds))
+	}
+	noRetry := dec.NoRetry || (dec.HTTPStatus == http.StatusServiceUnavailable && dec.RetryAfterSeconds == 0)
+	writeOpenAIError(
+		w,
+		dec.HTTPStatus,
+		dec.Reason,
+		dec.Message,
+		noRetry,
+	)
 }
 
 func (s *Server) handleUpstreamError(
@@ -1629,75 +1612,6 @@ func (s *Server) handleUpstreamError(
 	if writeResp {
 		writeOpenAIError(w, status, code, msg, code == "request_aborted")
 	}
-}
-
-func (s *Server) waitForDrainRetry(
-	w http.ResponseWriter,
-	r *http.Request,
-	target *upstreamTarget,
-	cl clientEntry,
-	listener activity.Listener,
-	spec routeSpec,
-	model string,
-	startedAt time.Time,
-	deadline time.Time,
-) bool {
-	endpoint := spec.Endpoint
-	if !s.engine.WaitForDrainInGroup(r.Context(), target.groupID, cl.userID, time.Until(deadline)) {
-		status := http.StatusInsufficientStorage
-		if r.Context().Err() != nil {
-			status = 499
-		}
-
-		dur := time.Since(startedAt)
-		s.recordRequest(cl, activity.Record{
-			Upstream: target.id,
-			Listener: listener,
-			UserID:   cl.userID,
-			UserName: cl.userName,
-			ClientID: cl.id,
-			Model:    model,
-			Endpoint: string(endpoint),
-			Kind:     spec.Kind,
-			Status:   status,
-			Reason:   "upstream_capacity",
-			Duration: dur,
-		})
-		s.logger.Warn("507 drain wait ended without retry",
-			"user", cl.userName,
-			"client", cl.id,
-			"model", model,
-			"status", status,
-		)
-		if status == http.StatusInsufficientStorage {
-			writeOpenAIError(w, http.StatusInsufficientStorage, "upstream_capacity", "upstream capacity busy", false)
-		}
-
-		return false
-	}
-
-	select {
-	case <-r.Context().Done():
-		dur := time.Since(startedAt)
-		s.recordRequest(cl, activity.Record{
-			Upstream: target.id,
-			Listener: listener,
-			UserID:   cl.userID,
-			UserName: cl.userName,
-			ClientID: cl.id,
-			Model:    model,
-			Endpoint: string(endpoint),
-			Kind:     spec.Kind,
-			Status:   499,
-			Reason:   "client_canceled",
-			Duration: dur,
-		})
-
-		return false
-	case <-time.After(retryBackoff):
-	}
-
-	return true
 }
 
 func (s *Server) doUpstream(

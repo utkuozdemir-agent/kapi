@@ -58,7 +58,7 @@
       "id": 1,
       "type": "stat",
       "title": "Access Status",
-      "description": "Whether the server is open to all allowed users or auto-reserved by an active client.",
+      "description": "The highest access level which a user of the group has now.",
       "gridPos": { "x": 0, "y": 1, "w": 6, "h": 4 },
       "fieldConfig": {
         "defaults": {
@@ -66,20 +66,22 @@
             {
               "type": "value",
               "options": {
-                "0": { "text": "Open", "color": "green" },
-                "1": { "text": "Auto-Reserved", "color": "blue" }
+                "0": { "text": "Normal", "color": "green" },
+                "1": { "text": "High", "color": "light-blue" },
+                "2": { "text": "Top", "color": "blue" },
+                "3": { "text": "Exclusive", "color": "purple" }
               }
             }
           ]
         }
       },
       "options": { "colorMode": "value", "graphMode": "none", "textMode": "value" },
-      "targets": [{ "refId": "A", "instant": true, "legendFormat": "{{group}}", "expr": "kapi_group_reservation_state" }]
+      "targets": [{ "refId": "A", "instant": true, "legendFormat": "{{group}}", "expr": "kapi_group_access_level" }]
     },
     {
       "id": 2,
       "type": "stat",
-      "title": "Available Again",
+      "title": "Access Level Ends",
       "gridPos": { "x": 6, "y": 1, "w": 6, "h": 4 },
       "fieldConfig": {
         "defaults": {
@@ -88,14 +90,13 @@
             {
               "type": "value",
               "options": {
-                "0": { "text": "Now" },
-                "-1": { "text": "Indefinite" }
+                "0": { "text": "-" }
               }
             }
           ]
         }
       },
-      "targets": [{ "refId": "A", "instant": true, "legendFormat": "{{group}}", "expr": "((kapi_group_reservation_until_timestamp_seconds > 0) * 1000) or (kapi_group_reservation_until_timestamp_seconds <= 0)" }]
+      "targets": [{ "refId": "A", "instant": true, "legendFormat": "{{group}}", "expr": "((kapi_group_access_level_end_timestamp_seconds > 0) * 1000) or (kapi_group_access_level_end_timestamp_seconds <= 0)" }]
     },
     {
       "id": 3,

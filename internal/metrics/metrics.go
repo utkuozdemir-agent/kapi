@@ -31,8 +31,6 @@ type Collector struct {
 	authRejectedTotal   *prometheus.CounterVec
 	storageErrorsTotal  *prometheus.CounterVec
 
-	reservationStateDesc      *prometheus.Desc
-	reservationUntilDesc      *prometheus.Desc
 	userInfoDesc              *prometheus.Desc
 	userAccessStateDesc       *prometheus.Desc
 	userAvailableAtDesc       *prometheus.Desc
@@ -46,8 +44,8 @@ type Collector struct {
 	upstreamMemoryUsedDesc    *prometheus.Desc
 	upstreamMemoryLimitDesc   *prometheus.Desc
 	modelLoadedDesc           *prometheus.Desc
-	groupReservationStateDesc *prometheus.Desc
-	groupReservationUntilDesc *prometheus.Desc
+	groupAccessLevelDesc      *prometheus.Desc
+	groupAccessLevelEndDesc   *prometheus.Desc
 	groupMaxConcurrentDesc    *prometheus.Desc
 	groupActiveRequestsDesc   *prometheus.Desc
 	groupQueuedRequestsDesc   *prometheus.Desc
@@ -105,16 +103,6 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			Name: "kapi_storage_errors_total",
 			Help: "Total embedded request-event storage errors.",
 		}, []string{"op"}),
-		reservationStateDesc: prometheus.NewDesc(
-			"kapi_reservation_state",
-			"Whether the first group is held through Auto-Reserve: 0=open, 1=auto_reserve.",
-			nil, nil,
-		),
-		reservationUntilDesc: prometheus.NewDesc(
-			"kapi_reservation_until_timestamp_seconds",
-			"Unix timestamp when the Auto-Reserve hold on the first group ends (0=open).",
-			nil, nil,
-		),
 		userInfoDesc: prometheus.NewDesc(
 			"kapi_user_info",
 			"Static metadata for configured and runtime users (value is always 1).",
@@ -123,7 +111,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		userAccessStateDesc: prometheus.NewDesc(
 			"kapi_user_access_state",
-			"Per-user access state: 0=allowed, 2=holding_auto_reserve, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef.",
+			"Per-user access state: 0=normal, 5=denied_blocked, 6=denied_blocked_indef, 7=low, 8=high, 9=top, 10=exclusive, 11=denied_exclusive.",
 			[]string{"user"},
 			nil,
 		),
@@ -182,15 +170,15 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 			"Whether a model is currently loaded on a candidate upstream (1=loaded, 0=loading or unloaded).",
 			[]string{"upstream", "model"}, nil,
 		),
-		groupReservationStateDesc: prometheus.NewDesc(
-			"kapi_group_reservation_state",
-			"Whether a group is held through Auto-Reserve: 0=open, 1=auto_reserve (emitted when multiple groups are configured).",
+		groupAccessLevelDesc: prometheus.NewDesc(
+			"kapi_group_access_level",
+			"The highest access level which a user has in a group: 0=normal, 1=high, 2=top, 3=exclusive.",
 			[]string{"group"},
 			nil,
 		),
-		groupReservationUntilDesc: prometheus.NewDesc(
-			"kapi_group_reservation_until_timestamp_seconds",
-			"Unix timestamp when the Auto-Reserve hold on a group ends (0=open; emitted when multiple groups are configured).",
+		groupAccessLevelEndDesc: prometheus.NewDesc(
+			"kapi_group_access_level_end_timestamp_seconds",
+			"Unix timestamp when the highest access level in a group ends at the latest (0=normal).",
 			[]string{"group"},
 			nil,
 		),
@@ -206,12 +194,12 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		groupQueuedRequestsDesc: prometheus.NewDesc(
 			"kapi_group_queued_requests",
-			"Number of inference requests currently waiting in the group concurrency queue.",
+			"Number of inference requests currently waiting in the queue of a group.",
 			[]string{"group"}, nil,
 		),
 		groupUserAccessStateDesc: prometheus.NewDesc(
 			"kapi_group_user_access_state",
-			"Per-group per-user access state: 0=allowed, 2=holding_auto_reserve, 4=denied_auto_reserve, 5=denied_blocked, 6=denied_blocked_indef (emitted when multiple groups are configured).",
+			"Per-group per-user access state: 0=normal, 5=denied_blocked, 6=denied_blocked_indef, 7=low, 8=high, 9=top, 10=exclusive, 11=denied_exclusive (emitted when multiple groups are configured).",
 			[]string{"group", "user"},
 			nil,
 		),
@@ -239,8 +227,6 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 
 // Describe implements prometheus.Collector.
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- c.reservationStateDesc
-	ch <- c.reservationUntilDesc
 	ch <- c.userInfoDesc
 	ch <- c.userAccessStateDesc
 	ch <- c.userAvailableAtDesc
@@ -254,8 +240,8 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.upstreamMemoryUsedDesc
 	ch <- c.upstreamMemoryLimitDesc
 	ch <- c.modelLoadedDesc
-	ch <- c.groupReservationStateDesc
-	ch <- c.groupReservationUntilDesc
+	ch <- c.groupAccessLevelDesc
+	ch <- c.groupAccessLevelEndDesc
 	ch <- c.groupMaxConcurrentDesc
 	ch <- c.groupActiveRequestsDesc
 	ch <- c.groupQueuedRequestsDesc
@@ -266,9 +252,6 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	snap := c.engine.Snapshot()
 
-	state, until := holdGauges(snap.AutoReserveHold)
-	ch <- prometheus.MustNewConstMetric(c.reservationStateDesc, prometheus.GaugeValue, state)
-	ch <- prometheus.MustNewConstMetric(c.reservationUntilDesc, prometheus.GaugeValue, until)
 	ch <- prometheus.MustNewConstMetric(
 		c.maxConcurrentRequestsDesc, prometheus.GaugeValue, float64(snap.MaxConcurrentRequests),
 	)
@@ -341,19 +324,36 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-func holdGauges(hold *policy.AutoReserveHold) (state, until float64) {
-	if hold == nil {
+// accessLevelGauges returns the highest level above normal in a group, and when the last one of that level ends.
+// The levels are sorted, the highest one comes first.
+func accessLevelGauges(levels []policy.AccessLevelStatus) (level, end float64) {
+	if len(levels) == 0 {
 		return 0, 0
 	}
+	switch levels[0].Level {
+	case policy.AccessLevelHigh:
+		level = 1
+	case policy.AccessLevelTop:
+		level = 2
+	case policy.AccessLevelExclusive:
+		level = 3
+	case policy.AccessLevelNormal, policy.AccessLevelLow:
+		return 0, 0
+	}
+	for _, al := range levels {
+		if al.Level == levels[0].Level {
+			end = max(end, float64(al.Until.Unix()))
+		}
+	}
 
-	return 1, float64(hold.Until.Unix())
+	return level, end
 }
 
 func (c *Collector) collectGroups(ch chan<- prometheus.Metric, snap policy.Snapshot) {
 	for _, g := range snap.Groups {
-		state, until := holdGauges(g.AutoReserveHold)
-		ch <- prometheus.MustNewConstMetric(c.groupReservationStateDesc, prometheus.GaugeValue, state, g.ID)
-		ch <- prometheus.MustNewConstMetric(c.groupReservationUntilDesc, prometheus.GaugeValue, until, g.ID)
+		level, end := accessLevelGauges(g.AccessLevels)
+		ch <- prometheus.MustNewConstMetric(c.groupAccessLevelDesc, prometheus.GaugeValue, level, g.ID)
+		ch <- prometheus.MustNewConstMetric(c.groupAccessLevelEndDesc, prometheus.GaugeValue, end, g.ID)
 		ch <- prometheus.MustNewConstMetric(
 			c.groupMaxConcurrentDesc, prometheus.GaugeValue, float64(g.MaxConcurrentRequests), g.ID,
 		)

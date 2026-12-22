@@ -9,8 +9,8 @@
 ## Features
 
 - **Reliable zero-buffering proxy:** Proxies `/v1/models`, `/v1/kapi/status` (self-serve caller availability), `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, `/v1/messages`, `/v1/audio/transcriptions`, `/v1/audio/speech`, `/v1/rerank`, `/v1/systemone`, `/v1/images/generations`, and `/v1/images/edits` (with optional `/openai` prefix strip), supports multiple shared-hardware upstreams routed by model ID, preserves request JSON verbatim, cancels upstream work immediately on client disconnect, streams non-token responses without buffering, and detects mid-stream SSE errors.
-- **Group concurrency cap:** Optional `groups.<id>.max_concurrent_requests` gate (defaulting to `upstream.max_concurrent_requests` and exempting `/v1/embeddings`) that emits IETF `RateLimit` / `RateLimit-Policy` headers, staggered `Retry-After` pacing, and `kapi_group_max_concurrent_requests` metrics.
-- **Auto-Reserve:** Let eligible **Clients** automatically claim the server for their **User** while they send inference requests, and release it after a configurable cooldown (with graceful drain and retry on upstream memory-pressure `507` responses).
+- **Queue instead of errors:** Requests wait when their model does not fit into memory beside the models in use, or when the optional `max_concurrent_requests` is reached. Users take turns, so nobody can block the server for everyone else, and a user who is alone can use all of it. Users see their waiting requests and the reason in the portal.
+- **Access levels:** An admin decides whose requests go first (Low, Normal, High, Top), or gives one user the whole server for a while (Exclusive). Whoever has waited for long gets the next turn, whatever their level is.
 - **Per-User & Per-Model Controls:** Timed or indefinite **Pause** per **User**, plus dynamic `/v1/models` discovery with per-model `member` toggles.
 - **Control UI & Built-in Analytics:** Embedded Preact + Vite + TypeScript tabbed console (Overview, Users, Models with per-user access matrix, live Activity explorer, Usage analytics with tree-shaken Apache ECharts, and read-only Settings) served on `--admin-listen` (`:9090`), isolated from `--proxy-listen` (`:8080`). Try it instantly with `kapi --demo`.
 - **Embedded Event Storage:** Pure-Go SQLite (`modernc.org/sqlite`, WAL mode on disk) stores normalized request events (`:memory:` by default, optional `storage.path` and `storage.retention`), kept separate from `state.yaml` with async batched writes off the inference path.
@@ -29,7 +29,6 @@ upstream:
 
 policy:
   default_member_access: deny
-  auto_reserve_cooldown: 10m
 
 users:
   alice:
@@ -42,7 +41,6 @@ users:
 clients:
   alice_cli:
     user: alice
-    auto_reserve: true
   bob_default:
     user: bob
 ```
@@ -80,10 +78,11 @@ Everything the control UI does goes through a JSON API under `/api/v1` on `--adm
 curl -s localhost:9090/api/v1/status
 curl -X PUT localhost:9090/api/v1/users/bob/pause -H 'Content-Type: application/json' -d '{"duration":"4h"}'
 curl -X DELETE localhost:9090/api/v1/users/bob/pause
-curl -X DELETE localhost:9090/api/v1/auto-reserve # release the current Auto-Reserve hold
+curl -X PUT localhost:9090/api/v1/users/alice/access-level -H 'Content-Type: application/json' -d '{"level":"high"}'
+curl -X PUT localhost:9090/api/v1/users/alice/access-level -H 'Content-Type: application/json' -d '{"level":"normal"}'
 ```
 
-Durations are Go duration strings (`30m`, `2h`). Leaving out the `duration` of a pause means indefinite, and leaving out an Auto-Reserve `cooldown` means the configured one. Errors use the OpenAI error shape, `{"error": {"code", "message", "type"}}`.
+Durations are Go duration strings (`30m`, `2h`). Leaving out the `duration` of a pause means indefinite, and leaving out the `duration` of a high, top or exclusive access level means two hours. Errors use the OpenAI error shape, `{"error": {"code", "message", "type"}}`.
 
 ## Documentation
 

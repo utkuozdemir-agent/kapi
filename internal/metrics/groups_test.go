@@ -33,8 +33,8 @@ func TestMetricsSingleGroupEmitsGroupGauges(t *testing.T) {
 		found[mf.GetName()] = true
 	}
 	for _, want := range []string{
-		"kapi_group_reservation_state",
-		"kapi_group_reservation_until_timestamp_seconds",
+		"kapi_group_access_level",
+		"kapi_group_access_level_end_timestamp_seconds",
 		"kapi_group_max_concurrent_requests",
 		"kapi_group_active_requests",
 		"kapi_group_user_access_state",
@@ -48,8 +48,8 @@ func TestMetricsSingleGroupEmitsGroupGauges(t *testing.T) {
 func TestMetricsMultiGroupAndDuplicateModelLoaded(t *testing.T) {
 	cfg := config.Config{
 		Groups: map[string]config.GroupConfig{
-			"host_a": {Name: "Host A", MaxConcurrentRequests: new(2), AutoReserve: new(true)},
-			"host_b": {Name: "Host B", MaxConcurrentRequests: new(4), AutoReserve: new(true)},
+			"host_a": {Name: "Host A", MaxConcurrentRequests: new(2)},
+			"host_b": {Name: "Host B", MaxConcurrentRequests: new(4)},
 		},
 		Upstreams: map[string]config.NamedUpstreamConfig{
 			"up_a": {Name: "A", URL: "http://127.0.0.1:8001", Group: "host_a"},
@@ -87,8 +87,8 @@ func TestMetricsMultiGroupAndDuplicateModelLoaded(t *testing.T) {
 	}
 
 	for _, name := range []string{
-		"kapi_group_reservation_state",
-		"kapi_group_reservation_until_timestamp_seconds",
+		"kapi_group_access_level",
+		"kapi_group_access_level_end_timestamp_seconds",
 		"kapi_group_max_concurrent_requests",
 		"kapi_group_active_requests",
 		"kapi_group_user_access_state",

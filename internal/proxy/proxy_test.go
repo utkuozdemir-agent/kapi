@@ -40,7 +40,7 @@ func setupProxy(t *testing.T, upstream http.Handler) (*proxy.Server, *policy.Eng
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli": {User: "alice", Key: "sk-alice", AutoReserve: true},
+		"alice_cli": {User: "alice", Key: "sk-alice"},
 		"bob_cli":   {User: "bob", Key: "sk-bob"},
 	}
 
@@ -116,7 +116,7 @@ func TestProxyAllowlistAuthModelsAndStreaming(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusForbidden, rec.Code)
 
-	// Admin streams m2 successfully and arms Auto-Reserve.
+	// Admin streams m2 successfully.
 	req = httptest.NewRequestWithContext(t.Context(),
 		http.MethodPost,
 		"/v1/chat/completions",
@@ -127,7 +127,8 @@ func TestProxyAllowlistAuthModelsAndStreaming(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	// Member now gets 503 with x-should-retry: false due to Auto-Reserve.
+	// Member gets 503 with x-should-retry: false while the admin has exclusive access.
+	require.NoError(t, eng.SetAccessLevel("", "alice", policy.AccessLevelExclusive, 0))
 	req = httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodPost,
@@ -141,7 +142,7 @@ func TestProxyAllowlistAuthModelsAndStreaming(t *testing.T) {
 	require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
 }
 
-func TestProxy507DrainAndRetry(t *testing.T) {
+func TestRequestRejectedForMemoryRunsAgainAlone(t *testing.T) {
 	var attempts atomic.Int32
 	bobStarted := make(chan struct{})
 	releaseBob := make(chan struct{})
@@ -170,6 +171,8 @@ func TestProxy507DrainAndRetry(t *testing.T) {
 	srv, eng := setupProxy(t, up)
 	eng.UpdateDiscoveredModels([]string{"m1", "m2"})
 	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+	// With top access, Alice does not have to wait until the short pause after Bob's request is over.
+	require.NoError(t, eng.SetAccessLevel("", "alice", policy.AccessLevelTop, 0))
 	h := srv.Handler()
 
 	// Start Bob's active request.
@@ -625,14 +628,14 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 	cfg := config.Default()
 	cfg.Upstream.URL = up.URL
 	cfg.Upstream.MaxConcurrentRequests = 1
+	cfg.Upstream.QueueTimeout = 0
 	cfg.Users = map[string]config.UserConfig{
 		"alice": {Name: "Alice", Role: config.RoleAdmin},
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli":  {User: "alice", Key: "sk-alice"},
-		"alice_auto": {User: "alice", Key: "sk-alice-auto", AutoReserve: true},
-		"bob_cli":    {User: "bob", Key: "sk-bob"},
+		"alice_cli": {User: "alice", Key: "sk-alice"},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
 	}
 
 	eng, err := policy.New(cfg, "", time.Now)
@@ -707,10 +710,8 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 	require.Equal(t, `"inference";q=1;qu="concurrent-requests"`, rec1.Header().Get("Ratelimit-Policy"))
 	require.Equal(t, `"inference";a=0`, rec1.Header().Get("Ratelimit"))
 
-	// Policy 503 (Auto-Reserve) must still send X-Should-Retry: false and NO Retry-After.
-	dec, lease := eng.Admit("alice", "alice_auto", "m1", func() {})
-	require.True(t, dec.Allowed)
-	lease.Release()
+	// Policy 503 (exclusive access) must still send X-Should-Retry: false and NO Retry-After.
+	require.NoError(t, eng.SetAccessLevel("", "alice", policy.AccessLevelExclusive, 0))
 	reqPol := httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodPost,
@@ -724,7 +725,7 @@ func TestProxyConcurrencyCapRateLimitHeadersAndSSEError(t *testing.T) {
 	require.Equal(t, "false", recPol.Header().Get("X-Should-Retry"))
 	require.Empty(t, recPol.Header().Get("Retry-After"))
 	require.Contains(t, recPol.Body.String(), `"type":"access_denied"`)
-	require.NoError(t, eng.ReleaseAutoReserve("", ""))
+	require.NoError(t, eng.SetAccessLevel("", "alice", policy.AccessLevelNormal, 0))
 
 	// Mid-stream SSE error event is recorded as 502 upstream_stream_error in activity.
 	sseErrorMode.Store(true)
@@ -1144,9 +1145,8 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli":  {User: "alice", Key: "sk-alice"},
-		"alice_auto": {User: "alice", Key: "sk-alice-auto", AutoReserve: true},
-		"bob_cli":    {User: "bob", Key: "sk-bob"},
+		"alice_cli": {User: "alice", Key: "sk-alice"},
+		"bob_cli":   {User: "bob", Key: "sk-bob"},
 	}
 
 	eng, err := policy.New(cfg, "", time.Now)
@@ -1188,11 +1188,9 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	require.Equal(t, http.StatusOK, imgRec.Code, imgRec.Body.String())
 	require.Equal(t, "Bearer sk-img-up", imgAuth.Load())
 
-	// An Auto-Reserve held by Alice blocks Bob's image generation even if img-1 is enabled for members.
+	// Exclusive access of Alice blocks Bob's image generation even if img-1 is enabled for members.
 	require.NoError(t, eng.SetModelMemberEnabled("img-1", true))
-	dec, lease := eng.Admit("alice", "alice_auto", "img-1", func() {})
-	require.True(t, dec.Allowed)
-	lease.Release()
+	require.NoError(t, eng.SetAccessLevel("", "alice", policy.AccessLevelExclusive, 0))
 	bobImgReq := httptest.NewRequestWithContext(
 		t.Context(), http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"img-1","prompt":"moon"}`),
 	)
@@ -1200,7 +1198,7 @@ func TestProxyMultiUpstreamRoutingAndPartialOutage(t *testing.T) {
 	bobImgRec := httptest.NewRecorder()
 	h.ServeHTTP(bobImgRec, bobImgReq)
 	require.Equal(t, http.StatusServiceUnavailable, bobImgRec.Code)
-	require.NoError(t, eng.ReleaseAutoReserve("", ""))
+	require.NoError(t, eng.SetAccessLevel("", "alice", policy.AccessLevelNormal, 0))
 
 	// Partial outage: when image upstream is down, refresh updates health while /v1/models still
 	// returns 200 with chat-1, and img-1 routes are preserved so image requests never misroute to chat.
@@ -1303,7 +1301,7 @@ func TestProxyBudgetExceeded429(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"code":"budget_exceeded"`)
 }
 
-func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
+func TestExclusiveDenialRecordsReasonDetail(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(
@@ -1320,7 +1318,7 @@ func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli": {User: "alice", Key: "sk-alice", AutoReserve: true},
+		"alice_cli": {User: "alice", Key: "sk-alice"},
 		"bob_cli":   {User: "bob", Key: "sk-bob"},
 	}
 
@@ -1333,19 +1331,8 @@ func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
 	require.NoError(t, err)
 	h := srv.Handler()
 
-	// Alice triggers Auto-Reserve.
-	reqAlice := httptest.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		"/v1/chat/completions",
-		strings.NewReader(`{"model":"m1"}`),
-	)
-	reqAlice.Header.Set("Authorization", "Bearer sk-alice")
-	recAlice := httptest.NewRecorder()
-	h.ServeHTTP(recAlice, reqAlice)
-	require.Equal(t, http.StatusOK, recAlice.Code)
+	require.NoError(t, eng.SetAccessLevel("", "alice", policy.AccessLevelExclusive, 0))
 
-	// Bob is denied and his activity record captures Alice's name and stream flag.
 	reqBob := httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodPost,
@@ -1361,9 +1348,34 @@ func TestDeniedAutoReserveRecordsReasonDetail(t *testing.T) {
 	store.Flush()
 	recent := store.Recent()
 	require.NotEmpty(t, recent)
-	require.Equal(t, "auto_reserve", recent[0].Reason)
+	require.Equal(t, "exclusive", recent[0].Reason)
 	require.Contains(t, recent[0].ReasonDetail, "Alice")
 	require.True(t, recent[0].Stream)
+}
+
+func TestDisconnectBeforeTheRetry(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	ctx, disconnect := context.WithCancel(t.Context())
+	srv, eng := setupProxy(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInsufficientStorage)
+		time.AfterFunc(50*time.Millisecond, disconnect)
+	}))
+	eng.UpdateDiscoveredModels([]string{"m1"})
+	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+
+	req := httptest.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1"}`),
+	)
+	req.Header.Set("Authorization", "Bearer sk-bob")
+	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	require.EqualValues(t, 1, calls.Load(), "the upstream does not get a request which nobody waits for")
+	require.Empty(t, eng.Snapshot().ActiveRequestList)
 }
 
 func TestProxyJSONErrorReasonAndCancelWhileReadingBody(t *testing.T) {
@@ -1694,7 +1706,7 @@ func TestProxyModelsFilterByClientModelKinds(t *testing.T) {
 	require.Equal(t, http.StatusOK, ttsRec.Code)
 }
 
-func TestFairQueueProxyTTFTExcludesWaitAndCancelNotBilled(t *testing.T) {
+func TestQueueProxyTTFTExcludesWaitAndCancelNotBilled(t *testing.T) {
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	var reqNum atomic.Int32

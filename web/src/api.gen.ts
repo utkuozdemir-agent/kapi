@@ -150,27 +150,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/auto-reserve": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /**
-         * Release the active Auto-Reserve hold.
-         * @description Opens the group to other users right away. The holder's running requests continue, and their next
-         *     triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
-         */
-        delete: operations["releaseAutoReserve"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/users/{user}": {
         parameters: {
             query?: never;
@@ -197,6 +176,30 @@ export interface paths {
         patch: operations["renameUser"];
         trace?: never;
     };
+    "/users/{user}/access-level": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the access level of a user in a group.
+         * @description Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+         *     to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+         *     Running requests of other users continue. Use `DELETE /requests` to cancel them.
+         */
+        put: operations["setAccessLevel"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users/{user}/pause": {
         parameters: {
             query?: never;
@@ -209,35 +212,12 @@ export interface paths {
         get?: never;
         /**
          * Pause a user's inference.
-         * @description Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+         * @description Without `duration` the pause is indefinite. An access level above `normal` ends.
          */
         put: operations["pauseUser"];
         post?: never;
         /** End a user's pause. */
         delete: operations["resumeUser"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/users/{user}/auto-reserve-cooldown": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user: components["parameters"]["UserID"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Set how long the server is held after a user's last triggering request.
-         * @description The change applies when the next triggering request ends, without extending a hold that is already running out.
-         */
-        put: operations["setUserAutoReserveCooldown"];
-        post?: never;
-        /** Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`. */
-        delete: operations["resetUserAutoReserveCooldown"];
         options?: never;
         head?: never;
         patch?: never;
@@ -278,7 +258,7 @@ export interface paths {
         /**
          * Return the server-computed member portal status projection for one user.
          * @description Used by the admin UI "View as user" preview so it shares the exact same server-side
-         *     access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
+         *     access, group, access level, and budget evaluation as /api/v1/me/status.
          */
         get: operations["getUserPortalPreview"];
         put?: never;
@@ -301,28 +281,6 @@ export interface paths {
         post?: never;
         /** Revoke a runtime-created API key client belonging to any user. */
         delete: operations["revokeClientKey"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/clients/{id}/auto-reserve": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Set whether requests of a client claim the server for its user.
-         * @description Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-         *     stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-         *     is released when none of their clients claims the server anymore.
-         */
-        put: operations["setClientAutoReserve"];
-        post?: never;
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -397,9 +355,9 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Cancel in-flight and queued requests.
-         * @description During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
-         *     holder, if any, keep running or waiting.
+         * Cancel running requests.
+         * @description Requests which wait in the queue are not canceled. Except during maintenance, the requests of
+         *     users with `high` or `top` access keep running, or only those of the user with `exclusive` access.
          */
         delete: operations["abortRequests"];
         options?: never;
@@ -416,15 +374,15 @@ export interface paths {
         };
         get?: never;
         /**
-         * Set runtime concurrency and fair-queue limits for a contention group.
-         * @description Overrides the configured concurrency limit and fair-queue settings for the named group and
+         * Set runtime concurrency and queue limits for a contention group.
+         * @description Overrides the configured concurrency limit and queue settings for the named group and
          *     persists the override in state.yaml. When the submitted values match the configured defaults,
          *     any existing override is removed.
          */
         put: operations["setGroupCapacity"];
         post?: never;
         /**
-         * Reset a contention group back to its configured capacity and fair-queue limits.
+         * Reset a contention group back to its configured capacity and queue limits.
          * @description Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
          */
         delete: operations["resetGroupCapacity"];
@@ -455,7 +413,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         ID: string;
-        /** @description A Go duration string such as `30m` or `2h`, greater than zero. */
+        /** @description A Go duration string such as `30m` or `2h`. It must be greater than zero where nothing else is stated. */
         Duration: string;
         Reason: string;
         Error: {
@@ -472,12 +430,37 @@ export interface components {
             duration?: components["schemas"]["Duration"];
             reason?: components["schemas"]["Reason"];
         };
-        AutoReserveCooldownRequest: {
-            cooldown: components["schemas"]["Duration"];
+        /**
+         * @description Requests of a higher level go first, and models which a `high` or `top` user uses stay in memory. A user who
+         *     has waited for half of `queue_timeout` is next, whatever their level is. With `exclusive`, requests of other
+         *     users do not start.
+         * @enum {string}
+         */
+        AccessLevel: "low" | "normal" | "high" | "top" | "exclusive";
+        AccessLevelRequest: {
+            level: components["schemas"]["AccessLevel"];
+            /** @description Required when several groups are configured. */
+            group?: components["schemas"]["ID"];
+            /** @description The longest time until `high`, `top` or `exclusive` ends. Two hours when omitted. */
+            duration?: components["schemas"]["Duration"];
         };
-        ClientAutoReserveRequest: {
-            enabled: boolean;
+        UserAccessLevel: {
+            user: components["schemas"]["ID"];
+            user_name: string;
+            level: components["schemas"]["AccessLevel"];
+            /**
+             * Format: date-time
+             * @description When the level ends at the latest. It ends earlier when the user sends no request for 15 minutes. Omitted
+             *     for `low`, which has no end.
+             */
+            until?: string;
         };
+        /**
+         * @description `memory` means that the model does not fit into memory beside the models in use, `slot` that all slots for
+         *     parallel requests of the user or of the group are taken, `exclusive` that another user has exclusive access.
+         * @enum {string}
+         */
+        WaitReason: "memory" | "slot" | "exclusive";
         RenameUserRequest: {
             name: string;
         };
@@ -510,7 +493,7 @@ export interface components {
         GroupCapacityRequest: {
             /** @description Maximum parallel counted inference requests for the group. Use 0 for unlimited. */
             max_concurrent_requests: number;
-            /** @description Maximum wait time in the queue. Omit to turn the queue off. Requires max_concurrent_requests > 0. */
+            /** @description Maximum wait time in the queue. `0s` turns the queue off. Omit to keep the current value. */
             queue_timeout?: components["schemas"]["Duration"];
         };
         QueuedRequest: {
@@ -526,6 +509,7 @@ export interface components {
             queued_at: string;
             /** Format: date-time */
             timeout_at: string;
+            reason: components["schemas"]["WaitReason"];
         };
         AbortRequestsResponse: {
             aborted: number;
@@ -534,17 +518,14 @@ export interface components {
             version: string;
             /** Format: date-time */
             now: string;
-            auto_reserve_cooldown?: components["schemas"]["Duration"];
             ui?: components["schemas"]["StatusUI"];
             maintenance: components["schemas"]["Maintenance"];
             upstream: components["schemas"]["Upstream"];
             /** @description Per-upstream health entries when one or more upstreams are configured. */
             upstreams?: components["schemas"]["Upstream"][];
-            /** @description Per-group contention, capacity, and Auto-Reserve status for all configured groups. */
+            /** @description Capacity, queue, and access level of each group for all configured groups. */
             groups?: components["schemas"]["GroupStatus"][];
             concurrency: components["schemas"]["Concurrency"];
-            /** @description The active Auto-Reserve hold, or null when the upstream is open to everyone. */
-            auto_reserve_hold: components["schemas"]["AutoReserveHold"] | null;
             users: components["schemas"]["User"][];
             models: components["schemas"]["Model"][];
             /** @description Explicit per-user per-model allow/deny overrides. */
@@ -552,7 +533,7 @@ export interface components {
             /** @description Models in the stored state that the upstream no longer returns. */
             stale_models: string[];
             requests: components["schemas"]["ActiveRequest"][];
-            /** @description Requests currently waiting in group fair queues (admin only). */
+            /** @description Requests which wait in the queues of all groups. */
             queue?: components["schemas"]["QueuedRequest"][];
         };
         StatusUI: {
@@ -582,15 +563,17 @@ export interface components {
         GroupStatus: {
             id: components["schemas"]["ID"];
             name: string;
-            auto_reserve: boolean;
+            /** @description How long a user keeps their models in memory while a request of another user waits for memory. */
+            turn_duration: components["schemas"]["Duration"];
             concurrency: components["schemas"]["Concurrency"];
             /** @description Effective maximum wait time in this group's queue. Omitted when the queue is off. */
             queue_timeout?: components["schemas"]["Duration"];
-            /** @description True when runtime capacity or fair-queue overrides from state.yaml are active for this group. */
+            /** @description True when runtime capacity or queue overrides from state.yaml are active for this group. */
             capacity_overridden?: boolean;
-            /** @description Number of inference requests currently waiting in this group's fair queue. */
+            /** @description Number of requests which wait in the queue of this group. */
             queued_requests?: number;
-            auto_reserve_hold?: components["schemas"]["AutoReserveHold"] | null;
+            /** @description Users whose access is not normal, the highest level first. Omitted when there are none. */
+            access_levels?: components["schemas"]["UserAccessLevel"][];
         };
         /** @description Optional read-only runtime telemetry reported by a backend-specific adapter. */
         UpstreamRuntime: {
@@ -622,45 +605,25 @@ export interface components {
              */
             streamed_tokens?: number;
         };
-        AutoReserveHold: {
-            user: components["schemas"]["ID"];
-            user_name: string;
-            /** @description True while a triggering request of the holder is running. */
-            in_use: boolean;
-            /** @description How long the hold lasts after the holder's last triggering request ends. */
-            cooldown?: components["schemas"]["Duration"];
-            /**
-             * Format: date-time
-             * @description When the hold ends. Absent while `in_use` is true.
-             */
-            until?: string;
-            /**
-             * Format: date-time
-             * @description Hard upper-bound timestamp when a member-held Auto-Reserve must end.
-             */
-            max_until?: string;
-        };
         User: {
             id: components["schemas"]["ID"];
             name: string;
             /** @enum {string} */
             role: "admin" | "member";
             /**
-             * @description The user's Auto-Reserve and pause state. Maintenance is reported separately in `maintenance` and
-             *     rejects every request while enabled.
+             * @description The user's access level and pause state. `allowed` is normal access. `waiting` means that another user has exclusive access.
+             *     Maintenance is reported separately in `maintenance` and rejects every request while enabled.
              * @enum {string}
              */
-            access: "allowed" | "holding_auto_reserve" | "waiting" | "paused";
+            access: "allowed" | "low" | "high" | "top" | "exclusive" | "waiting" | "paused";
             /**
              * Format: date-time
-             * @description Earliest estimated time when the user can run inference. Absent when available now or indefinite.
+             * @description Latest time when the user can run inference again. Exclusive access of another user can end earlier. Absent when available now or indefinite.
              */
             available_at?: string;
             /** @description True when the user is unavailable indefinitely (pause or maintenance). */
             indefinite?: boolean;
             pause?: components["schemas"]["Pause"];
-            /** @description Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`. */
-            auto_reserve_cooldown?: components["schemas"]["Duration"];
             /** @description True when this user was auto-provisioned from trusted_header and persisted in state.yaml. */
             provisioned?: boolean;
             clients: components["schemas"]["Client"][];
@@ -730,10 +693,6 @@ export interface components {
         };
         Client: {
             id: string;
-            /** @description Whether requests of this client claim the server for its user. */
-            auto_reserve: boolean;
-            /** @description True when the value was changed at runtime and differs from the config file. */
-            auto_reserve_overridden?: boolean;
             /** @description Present on runtime-created API key clients. Omitted on static clients from config. */
             key?: components["schemas"]["APIKeyMetadata"];
         };
@@ -826,7 +785,7 @@ export interface components {
             status: number;
             denied: boolean;
             reason?: string;
-            /** @description Optional human-readable denial detail, such as which user held a blocking Auto-Reserve. */
+            /** @description Optional human-readable denial detail, such as which user has exclusive access. */
             reason_detail?: string;
             runtime_state?: components["schemas"]["ModelLoadState"];
             /** Format: int64 */
@@ -1271,9 +1230,14 @@ export interface components {
         ConfigGroup: {
             id: string;
             name: string;
-            auto_reserve: boolean;
             max_concurrent_requests: number;
             queue_timeout?: components["schemas"]["Duration"];
+            turn_duration: components["schemas"]["Duration"];
+            /**
+             * Format: int64
+             * @description The configured memory limit. Omitted when the limit of the upstream is used.
+             */
+            memory_bytes?: number;
             upstreams: string[];
         };
         ConfigUpstream: {
@@ -1295,10 +1259,6 @@ export interface components {
         };
         ConfigPolicy: {
             default_member_access: string;
-            auto_reserve_cooldown: string;
-            drain_retry_timeout: string;
-            member_auto_reserve_max_duration: string;
-            member_auto_reserve_reacquire_cooldown: string;
             max_user_api_keys?: number;
             activity_buffer_size: number;
             budgets?: {
@@ -1321,7 +1281,6 @@ export interface components {
             user: string;
             has_key: boolean;
             identity?: string;
-            auto_reserve: boolean;
             model_kinds?: components["schemas"]["ModelKind"][];
         };
     };
@@ -1594,31 +1553,6 @@ export interface operations {
             };
         };
     };
-    releaseAutoReserve: {
-        parameters: {
-            query?: {
-                /** @description Release only if this user is the holder. Without it, any holder's Auto-Reserve is released. */
-                user?: components["schemas"]["ID"];
-                /** @description Target contention group ID (required when multiple groups are configured). */
-                group?: components["schemas"]["ID"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The group is not held by the given user, or by anyone when `user` is absent. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-        };
-    };
     deleteUser: {
         parameters: {
             query?: never;
@@ -1671,6 +1605,32 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    setAccessLevel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessLevelRequest"];
+            };
+        };
+        responses: {
+            /** @description The user has the access level. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     pauseUser: {
         parameters: {
             query?: never;
@@ -1716,53 +1676,6 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    setUserAutoReserveCooldown: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user: components["parameters"]["UserID"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AutoReserveCooldownRequest"];
-            };
-        };
-        responses: {
-            /** @description The cooldown is stored. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    resetUserAutoReserveCooldown: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                user: components["parameters"]["UserID"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The user follows the configured cooldown. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             404: components["responses"]["NotFound"];
         };
     };
@@ -1824,32 +1737,6 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description The API key client is revoked. */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    setClientAutoReserve: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["ID"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ClientAutoReserveRequest"];
-            };
-        };
-        responses: {
-            /** @description The setting is stored. */
             204: {
                 headers: {
                     [name: string]: unknown;

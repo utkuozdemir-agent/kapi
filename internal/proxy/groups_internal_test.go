@@ -49,8 +49,8 @@ func TestMultiGroupCandidateFailoverAndPin(t *testing.T) {
 
 	cfg := config.Config{
 		Groups: map[string]config.GroupConfig{
-			"host_a": {Name: "Host A", MaxConcurrentRequests: new(2), AutoReserve: new(true)},
-			"host_b": {Name: "Host B", MaxConcurrentRequests: new(2), AutoReserve: new(true)},
+			"host_a": {Name: "Host A", MaxConcurrentRequests: new(2)},
+			"host_b": {Name: "Host B", MaxConcurrentRequests: new(2)},
 		},
 		Upstreams: map[string]config.NamedUpstreamConfig{
 			"a_llm": {
@@ -71,15 +71,13 @@ func TestMultiGroupCandidateFailoverAndPin(t *testing.T) {
 		Upstream: config.UpstreamConfig{MaxBodyBytes: 1 << 20},
 		Policy: config.PolicyConfig{
 			DefaultMemberAccess: config.MemberAccessAllow,
-			DrainRetryTimeout:   time.Second,
-			AutoReserveCooldown: 10 * time.Minute,
 		},
 		Users: map[string]config.UserConfig{
 			"alice": {Name: "Alice", Role: config.RoleAdmin},
 			"bob":   {Name: "Bob", Role: config.RoleMember},
 		},
 		Clients: map[string]config.ClientConfig{
-			"alice_cli": {User: "alice", Key: "key-a", AutoReserve: true},
+			"alice_cli": {User: "alice", Key: "key-a"},
 			"bob_cli":   {User: "bob", Key: "key-b"},
 		},
 	}
@@ -102,12 +100,10 @@ func TestMultiGroupCandidateFailoverAndPin(t *testing.T) {
 		t.Fatalf("expected diverging metadata warning, got logs: %s", logBuf.String())
 	}
 
-	// Alice holds host_a through Auto-Reserve: Bob must get 503 (no contention spillover to host_b).
-	dec, lease := eng.Admit("alice", "alice_cli", "dup-llm", func() {})
-	if !dec.Allowed {
-		t.Fatalf("Admit alice: %+v", dec)
+	// Alice has exclusive access to host_a. Bob gets a 503 and is not sent to host_b.
+	if err = eng.SetAccessLevel("host_a", "alice", policy.AccessLevelExclusive, 0); err != nil {
+		t.Fatalf("SetAccessLevel: %v", err)
 	}
-	lease.Release()
 	req := httptest.NewRequestWithContext(t.Context(),
 		http.MethodPost,
 		"/v1/chat/completions",

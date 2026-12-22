@@ -23,7 +23,7 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli": {User: "alice", Key: "k1", AutoReserve: true},
+		"alice_cli": {User: "alice", Key: "k1"},
 		"bob_cli":   {User: "bob", Key: "k2"},
 	}
 
@@ -63,7 +63,7 @@ func TestCollectorEmitsFreshMetricsWithoutStaleLabels(t *testing.T) {
 		names[mf.GetName()] = len(mf.GetMetric())
 	}
 
-	require.Equal(t, 1, names["kapi_reservation_state"])
+	require.Equal(t, 1, names["kapi_group_access_level"])
 	require.Equal(t, 1, names["kapi_max_concurrent_requests"])
 	require.Equal(t, 2, names["kapi_user_info"])
 	require.Equal(t, 2, names["kapi_user_access_state"])

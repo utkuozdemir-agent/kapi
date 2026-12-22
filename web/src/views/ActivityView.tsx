@@ -67,7 +67,7 @@ const ENDPOINT_OPTIONS = [
 ]
 
 const REASON_OPTIONS = [
-  'auto_reserve',
+  'exclusive',
   'paused',
   'maintenance',
   'model_disabled',

@@ -29,7 +29,7 @@ export function ModelRuntimeBadge({ runtime, upstream }: ModelRuntimeBadgeProps)
         ? 'System RAM (0 bytes VRAM reported)'
         : hasMem
           ? formatGiB(runtime.memory_bytes as number)
-          : 'Loaded in memory'
+          : 'Loaded in RAM'
 
     return (
       <LiveHoverCard
@@ -69,7 +69,7 @@ export function ModelRuntimeBadge({ runtime, upstream }: ModelRuntimeBadgeProps)
         }
         content={
           <div class="live-hover-rows">
-            <div class="live-hover-title">Loading into memory</div>
+            <div class="live-hover-title">Loading into RAM</div>
             {upstream && (
               <div class="live-hover-row">
                 <span class="muted">Upstream</span>
@@ -83,7 +83,7 @@ export function ModelRuntimeBadge({ runtime, upstream }: ModelRuntimeBadgeProps)
   }
 
   return (
-    <span class="runtime-pill unloaded" title="Not currently loaded in upstream memory">
+    <span class="runtime-pill unloaded" title="Not currently loaded in upstream RAM">
       Cold
     </span>
   )

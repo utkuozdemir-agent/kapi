@@ -38,12 +38,12 @@ function formatMs(ms?: number): string {
 
 function actionHintForReason(reason: string): string {
   switch (reason) {
-    case 'auto_reserve':
-      return 'Another member is actively streaming. Wait for their Auto-Reserve cooldown to expire.'
+    case 'exclusive':
+      return 'Another user had exclusive access. The status banner shows when it ends.'
     case 'budget_exceeded':
       return 'Wait for your oldest rolling budget bucket to age out, shown on Overview under Usage Limits.'
     case 'server_busy':
-      return 'Reduce parallel client requests or retry after a few seconds.'
+      return 'Send fewer requests at the same time, or retry. A retry keeps your place in the order of turns.'
     case 'model_disabled':
       return 'Pick an enabled model from Available Models or ask your admin to enable this one.'
     case 'paused':
@@ -56,7 +56,7 @@ function actionHintForReason(reason: string): string {
     case 'stream_interrupted':
       return 'The upstream backend returned an error or dropped the stream. Try again shortly.'
     case 'upstream_capacity':
-      return 'The backend reported memory or slot pressure. Retry once current runs finish.'
+      return 'The backend reported RAM or slot pressure. Retry once current runs finish.'
     default:
       return 'Open Activity to inspect the matching request details.'
   }

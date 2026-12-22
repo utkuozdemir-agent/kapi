@@ -30,9 +30,8 @@ type demoUser struct {
 }
 
 type demoClient struct {
-	id          string
-	user        string
-	autoReserve bool
+	id   string
+	user string
 }
 
 type demoModel struct {
@@ -59,9 +58,9 @@ var demoUsers = []demoUser{
 }
 
 var demoClients = []demoClient{
-	{id: "alice_cli", user: "alice", autoReserve: true},
+	{id: "alice_cli", user: "alice"},
 	{id: "alice_chat", user: "alice"},
-	{id: "bob_editor", user: "bob", autoReserve: true},
+	{id: "bob_editor", user: "bob"},
 	{id: "bob_chat", user: "bob"},
 	{id: "carol_cli", user: "carol"},
 	{id: "david_webui", user: "david"},
@@ -115,13 +114,27 @@ var denialReasons = []struct {
 	reason string
 	weight float64
 }{
-	{reason: "auto_reserve", weight: 0.70},
-	{reason: "server_busy", weight: 0.14},
+	{reason: "server_busy", weight: 0.60},
+	{reason: "exclusive", weight: 0.24},
 	{reason: "model_disabled", weight: 0.10},
 	{reason: "paused", weight: 0.06},
 }
 
 const gib = int64(1024 * 1024 * 1024)
+
+const demoMemoryLimit = 112 * gib
+
+// demoChatModels are the models of the live requests. The first two do not fit into memory together.
+var demoChatModels = []struct {
+	model    string
+	memory   int64
+	userID   string
+	clientID string
+}{
+	{model: "qwen-coder-32b", memory: 384 * gib / 10, userID: "alice", clientID: "alice_chat"},
+	{model: "llama-70b-instruct", memory: 71 * gib, userID: "bob", clientID: "bob_chat"},
+	{model: "gemma-27b-fast", memory: 17 * gib, userID: "carol", clientID: "carol_cli"},
+}
 
 // MockUpstreams hosts local in-process mock OpenAI-compatible servers for --demo mode.
 type MockUpstreams struct {
@@ -162,16 +175,6 @@ func StartMockUpstreams() *MockUpstreams {
 			MaxModelLen: maxLen,
 			LoadState:   "unloaded",
 		}
-		switch m.id {
-		case "qwen-coder-32b":
-			entry.LoadState = "loaded"
-			entry.MemoryBytes = 384 * gib / 10
-		case "llama-70b-instruct":
-			entry.LoadState = "loaded"
-			entry.MemoryBytes = 426 * gib / 10
-		case "gemma-27b-fast":
-			entry.LoadState = "loading"
-		}
 		if m.upstream == "images" {
 			imageModels = append(imageModels, entry)
 		} else {
@@ -181,8 +184,7 @@ func StartMockUpstreams() *MockUpstreams {
 
 	primary := fakebackend.New(fakebackend.Config{
 		Type:             "omlx",
-		MemoryUsedBytes:  81 * gib,
-		MemoryLimitBytes: 112 * gib,
+		MemoryLimitBytes: demoMemoryLimit,
 		Models:           primaryModels,
 	})
 	images := fakebackend.New(fakebackend.Config{
@@ -190,9 +192,25 @@ func StartMockUpstreams() *MockUpstreams {
 		Models: imageModels,
 	})
 
+	loadDemoModel(primary, 0)
+	loadDemoModel(primary, 2)
+
 	return &MockUpstreams{
 		Primary: primary,
 		Images:  images,
+	}
+}
+
+// loadDemoModel loads a model of demoChatModels. The first two replace each other.
+func loadDemoModel(primary *fakebackend.Server, idx int) {
+	if primary == nil {
+		return
+	}
+	m := demoChatModels[idx]
+	primary.SetModelState(m.model, "loaded", m.memory)
+	if idx < 2 {
+		primary.SetModelState(demoChatModels[1-idx].model, "unloaded", 0)
+		primary.SetMemory(m.memory+demoChatModels[2].memory, demoMemoryLimit)
 	}
 }
 
@@ -212,6 +230,8 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 		URL:                   mocks.Primary.URL,
 		InjectStreamUsage:     true,
 		MaxConcurrentRequests: 8,
+		QueueTimeout:          cfg.Upstream.QueueTimeout,
+		RetryOnStatus:         cfg.Upstream.RetryOnStatus,
 		HeaderTimeout:         2 * time.Minute,
 		StreamWriteTimeout:    5 * time.Minute,
 		MaxBodyBytes:          32 << 20,
@@ -260,10 +280,9 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 			identity = c.user + "@demo.local"
 		}
 		cfg.Clients[c.id] = config.ClientConfig{
-			User:        c.user,
-			Key:         "sk-demo-" + c.id + "-" + string(rune('a'+i)),
-			Identity:    identity,
-			AutoReserve: c.autoReserve,
+			User:     c.user,
+			Key:      "sk-demo-" + c.id + "-" + string(rune('a'+i)),
+			Identity: identity,
 		}
 	}
 	cfg.Models = map[string]config.ModelConfig{
@@ -306,6 +325,12 @@ func BuildConfig(proxyListen, adminListen string, mocks *MockUpstreams) config.C
 		"decision-mini-v1":    {Kind: "decision", Tags: []string{"policy"}},
 		"image-turbo-v2":      {Kind: "image", Tags: []string{"turbo"}},
 	}
+	for _, m := range demoChatModels {
+		mc := cfg.Models[m.model]
+		mc.Memory = config.ByteSize(m.memory)
+		cfg.Models[m.model] = mc
+	}
+
 	return cfg
 }
 
@@ -379,10 +404,6 @@ func StartTrafficLoop(
 				return
 			case now := <-ticker.C:
 				ticks++
-				if primary != nil && ticks == 3 {
-					primary.SetModelState("gemma-27b-fast", "loaded", 17*gib)
-					primary.SetMemory(98*gib, 112*gib)
-				}
 				rec := applyDemoBudgetDenial(engine, synthesizeEvent(rng, now.UTC()))
 				rec = store.Record(rec)
 				if engine != nil && !rec.Denied && rec.Duration > 0 {
@@ -391,36 +412,35 @@ func StartTrafficLoop(
 				if col != nil {
 					col.Record(rec)
 				}
-				if engine != nil && ticks%3 == 1 {
-					go simulateLiveStream(ctx, engine, rng.Uint64())
+				if engine != nil && ticks%2 == 1 {
+					go simulateLiveStream(ctx, engine, primary, ticks/2%len(demoChatModels), rng.Uint64())
 				}
 			}
 		}
 	}()
 }
 
-func simulateLiveStream(ctx context.Context, engine *policy.Engine, seed uint64) {
+func simulateLiveStream(
+	ctx context.Context,
+	engine *policy.Engine,
+	primary *fakebackend.Server,
+	idx int,
+	seed uint64,
+) {
 	rng := rand.New(rand.NewPCG(seed, demoSeed)) //nolint:gosec // demo PRNG seed
-	candidates := []struct {
-		userID   string
-		clientID string
-		model    string
-	}{
-		{userID: "alice", clientID: "alice_chat", model: "qwen-coder-32b"},
-		{userID: "bob", clientID: "bob_chat", model: "llama-70b-instruct"},
-		{userID: "carol", clientID: "carol_cli", model: "gemma-27b-fast"},
-	}
-	pick := candidates[rng.IntN(len(candidates))]
+	pick := demoChatModels[idx]
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	dec, lease := engine.Admit(pick.userID, pick.clientID, pick.model, cancel)
+	dec, lease := engine.AdmitWait(reqCtx, pick.userID, pick.clientID, pick.model, cancel, policy.AdmitOptions{})
 	if !dec.Allowed || lease == nil {
 		return
 	}
 	defer lease.Release()
 
-	// Brief prefill delay, then stream token chunks for ~7s unless canceled.
+	loadDemoModel(primary, idx)
+
+	// A short prefill, then chunks for about 25s unless canceled.
 	select {
 	case <-reqCtx.Done():
 		return
@@ -430,7 +450,7 @@ func simulateLiveStream(ctx context.Context, engine *policy.Engine, seed uint64)
 	var toks int64
 	step := time.NewTicker(350 * time.Millisecond)
 	defer step.Stop()
-	for range 20 {
+	for range 72 {
 		select {
 		case <-reqCtx.Done():
 			return
@@ -496,8 +516,8 @@ func synthesizeEvent(rng *rand.Rand, at time.Time) activity.Record {
 		}
 		var detail string
 		switch reason {
-		case "auto_reserve":
-			detail = "Server is currently in use by " + holder + " (auto-reserved)"
+		case "exclusive":
+			detail = "Server is used exclusively by " + holder
 		case "paused":
 			detail = "Your access is paused"
 		case "server_busy":

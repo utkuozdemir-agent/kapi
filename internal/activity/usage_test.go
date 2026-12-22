@@ -92,7 +92,7 @@ func TestStoreUsageAggregationPercentilesAndDeltas(t *testing.T) {
 		Kind:     activity.KindChat,
 		Status:   503,
 		Denied:   true,
-		Reason:   "auto_reserve",
+		Reason:   "exclusive",
 	})
 
 	report := store.Usage(activity.UsageQuery{
@@ -121,7 +121,7 @@ func TestStoreUsageAggregationPercentilesAndDeltas(t *testing.T) {
 	require.Equal(t, "m1", report.Users[0].FavoriteModel)
 	require.Len(t, report.Models, 2)
 	require.Len(t, report.Denials, 1)
-	require.Equal(t, "auto_reserve", report.Denials[0].Reason)
+	require.Equal(t, "exclusive", report.Denials[0].Reason)
 	require.InDelta(t, 1.0, report.Denials[0].Share, 0.001)
 
 	// Verify gap-filled timeseries lengths match.

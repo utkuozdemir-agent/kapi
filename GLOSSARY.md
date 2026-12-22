@@ -17,16 +17,20 @@ An OpenAI-compatible AI inference server sitting behind `kapi`. Each **Upstream*
 _Avoid_: backend, provider, host
 
 **Group**:
-A contention boundary grouping one or more **Upstreams** that share the same physical hardware. **Auto-Reserve** holds, `max_concurrent_requests`, the optional queue (`queue_timeout`), and runtime capacity overrides are scoped per **Group**.
+A contention boundary grouping one or more **Upstreams** that share the same physical hardware. The queue, the memory limit, `max_concurrent_requests`, **Turns**, **Access Levels**, and runtime capacity overrides are scoped per **Group**.
 _Avoid_: pool, cluster, partition
 
 **Model**:
 A named AI model advertised by the **Upstream** and individually toggleable for `member` **Users**.
 _Avoid_: deployment, engine
 
-**Auto-Reserve**:
-An exclusive, ephemeral hold on a contention **Group**, during which all other **Users** are denied inference on that **Group** (except that an `admin` takes over a hold owned by a `member`). It is claimed (when `groups.<id>.auto_reserve` is enabled) on behalf of a **User** whenever one of their **Clients** that is switched on for it (`clients.<id>.auto_reserve`, or its runtime override) sends a foreground non-utility inference request, held for a cooldown after that **User**'s last triggering request ends.
-_Avoid_: reservation, me time, auto me time, lock, preemption lock
+**Turn**:
+The time in which a **User**'s **Models** stay in memory while a request of another **User** waits for that memory (`groups.<id>.turn_duration`). A **Turn** never interrupts a running request, and it has no effect while no request waits for memory.
+_Avoid_: slot, time slice, quantum
+
+**Access Level**:
+Whose requests go first in a **Group**: Low, Normal, High, Top, or Exclusive (requests of others do not start). Several **Users** can have the same level, except Exclusive. High, Top, and Exclusive end on their own.
+_Avoid_: priority, reservation, Auto-Reserve, lock, role
 
 **Pause**:
 A stop on one **User**'s inference, either until a set end time or indefinitely, after which the **User** is allowed again.

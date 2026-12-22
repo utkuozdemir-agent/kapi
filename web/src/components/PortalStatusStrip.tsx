@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 
-import { formatClockWithRemaining, formatTokens } from '../format'
+import { accessLevelLabel, accessLevelTone, isRaised, type AccessLevel } from '../accessLevels'
+import { formatClockWithRemaining, formatTokens, waitReasonLabel } from '../format'
 import type { MemberStatus } from '../portalApi'
 import { InfoTip } from './InfoTip'
 import { exhaustedBudgetSummary } from './UsageLimitsCard'
@@ -10,9 +11,23 @@ interface PortalStatusStripProps {
   nowMs: number
   readOnly?: boolean
   onNotify: (kind: 'ok' | 'info' | 'err', message: string) => void
+  onNavigate: (to: string) => void
 }
 
-export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify }: PortalStatusStripProps) {
+function ownLevelEffect(level: AccessLevel): string {
+  switch (level) {
+    case 'low':
+      return 'Your requests can wait longer while the server is busy.'
+    case 'exclusive':
+      return 'Only you can start requests.'
+    case 'top':
+      return 'Your requests start as soon as there is room.'
+    default:
+      return 'Your model stays loaded between requests, even when others need the RAM.'
+  }
+}
+
+export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify, onNavigate }: PortalStatusStripProps) {
   const [watchOpen, setWatchOpen] = useState(() => {
     try {
       return window.localStorage.getItem('kapi_notify_open') === '1'
@@ -108,7 +123,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify }:
     onNotify('info', 'Will notify you as soon as the server opens')
   }
 
-  const hold = status.auto_reserve_hold
+  const access = status.access_level
   const maint = status.maintenance
   const me = status.me
   const exhaustedBudget = exhaustedBudgetSummary(me.budgets)
@@ -136,19 +151,11 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify }:
       ? `Your access is paused until ${formatClockWithRemaining(me.pause.until, nowMs)}.`
       : 'Your access is currently paused.'
     subReason = me.pause?.reason ?? ''
-  } else if (hold && !hold.is_mine) {
-    stateClass = 'state-auto'
-    badgeTone = 'info'
-    badgeText = hold.user_name ? `AUTO-RESERVED · ${hold.user_name}` : 'AUTO-RESERVED'
-    if (hold.in_use) {
-      const subject = hold.user_name ? 'In use' : 'In use by another user'
-      const cap = hold.max_until ? ` Latest by ${formatClockWithRemaining(hold.max_until, nowMs)}.` : ''
-      detail = `${subject}, releases ${hold.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.${cap}`
-    } else if (hold.until) {
-      detail = `Until ${formatClockWithRemaining(hold.until, nowMs)}.`
-    } else {
-      detail = 'Releasing soon.'
-    }
+  } else if (me.access === 'waiting') {
+    stateClass = 'state-maint'
+    badgeTone = 'warn'
+    badgeText = 'ON HOLD'
+    detail = `Another user has the server for themselves.${me.available_at ? ` Free again by ${formatClockWithRemaining(me.available_at, nowMs)}, or earlier.` : ''}`
   } else if (exhaustedBudget) {
     stateClass = 'state-maint'
     badgeTone = 'warn'
@@ -156,19 +163,15 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify }:
     detail = exhaustedBudget.available_at
       ? `${exhaustedBudget.label} exhausted, available again at ${formatClockWithRemaining(exhaustedBudget.available_at, nowMs)}.`
       : `${exhaustedBudget.label} exhausted.`
-  } else if (hold) {
-    stateClass = 'state-auto'
-    badgeTone = 'info'
-    badgeText = 'AUTO-RESERVED · YOU'
-    if (hold.in_use) {
-      const cap = hold.max_until ? ` Latest by ${formatClockWithRemaining(hold.max_until, nowMs)}.` : ''
-      detail = `In use, releases ${hold.cooldown ?? status.auto_reserve_cooldown ?? ''} after last triggering request.${cap}`
-    } else if (hold.until) {
-      detail = `Until ${formatClockWithRemaining(hold.until, nowMs)}.`
-    } else {
-      detail = 'Releasing soon.'
-    }
+  } else if (access) {
+    stateClass = access.level === 'exclusive' ? 'state-exclusive' : isRaised(access.level) ? 'state-auto' : 'state-open'
+    badgeTone = accessLevelTone(access.level)
+    badgeText = `${accessLevelLabel(access.level).toUpperCase()} ACCESS`
+    const until = access.until ? ` Until ${formatClockWithRemaining(access.until, nowMs)} at the latest.` : ''
+    detail = `${ownLevelEffect(access.level)}${until}`
   }
+
+  const waiting = status.queue ?? []
 
   const groups = status.groups ?? []
   const totalQueued = groups.reduce((acc, g) => acc + (g.queued_requests ?? 0), 0)
@@ -195,7 +198,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify }:
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.6rem', padding: '0.75rem' }}>
           {groups.map((g) => {
-            const gHold = g.auto_reserve_hold
+            const gLevel = g.access_level?.level
             let gTone = 'ok'
             let gBadge = 'OPEN'
             if (!g.available) {
@@ -207,10 +210,10 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify }:
                     ? 'PAUSED'
                     : g.status === 'budget_exhausted'
                       ? 'BUDGET LIMIT'
-                      : 'AUTO-RESERVED'
-            } else if (gHold?.is_mine) {
-              gTone = 'info'
-              gBadge = 'AUTO · YOU'
+                      : 'ON HOLD'
+            } else if (gLevel) {
+              gTone = accessLevelTone(gLevel)
+              gBadge = accessLevelLabel(gLevel).toUpperCase()
             }
             const gSlotsBase =
               g.concurrency.max > 0
@@ -236,7 +239,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify }:
                 </div>
                 <div class="muted num" style={{ fontSize: '0.78rem' }}>
                   {gSlots}
-                  {g.holder && !gHold?.is_mine ? ` · ${g.holder}` : ''}
+                  {g.access_level?.until ? ` · until ${formatClockWithRemaining(g.access_level.until, nowMs)}` : ''}
                 </div>
                 {g.reason && <div class="muted" style={{ fontSize: '0.76rem' }}>{g.reason}</div>}
               </div>
@@ -249,11 +252,25 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify }:
       <div class="status-main">
         <span class={`badge ${badgeTone}`}>{badgeText}</span>
         <InfoTip
-          text="Current shared server availability. Auto-Reserve gives one user exclusive access while they are active and for a short cooldown after."
+          text="Whether your requests can run now. When models do not fit into RAM together, users take turns, and your request waits for its turn instead of failing."
           label="About current status"
         />
         <span class="status-detail">{detail}</span>
         {subReason && <span class="status-reason">Note: {subReason}</span>}
+        {waiting.length > 0 && (
+          <a
+            class="badge warn"
+            href="/#my-requests"
+            onClick={(e) => {
+              e.preventDefault()
+              onNavigate('/#my-requests')
+            }}
+          >
+            {waiting.length === 1
+              ? `1 request: ${waitReasonLabel(waiting[0].reason)}`
+              : `${waiting.length} of your requests are waiting`}
+          </a>
+        )}
       </div>
 
       <div class="status-right">

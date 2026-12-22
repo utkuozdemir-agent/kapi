@@ -36,7 +36,6 @@ clients:
   alice_tailnet:
     user: alice
     identity: alice@example.com # matched case-insensitively against Tailscale-User-Login
-    auto_reserve: true # foreground requests from this client claim the server for Alice
   bob_tailnet:
     user: bob
     identity: bob@example.com

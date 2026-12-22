@@ -109,32 +109,6 @@ func TestBudgetEnforcementAndReset(t *testing.T) {
 	require.Zero(t, st2.Budgets[0].UsedSeconds)
 }
 
-func TestBudgetReleasesIdleAutoReserve(t *testing.T) {
-	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	cfg := budgetTestConfig()
-	cfg.Users["bob"] = config.UserConfig{Name: "Bob", Role: config.RoleMember}
-	bobCli := cfg.Clients["bob_cli"]
-	bobCli.AutoReserve = true
-	cfg.Clients["bob_cli"] = bobCli
-	cfg.Policy.AutoReserveCooldown = 10 * time.Minute
-
-	eng, err := policy.New(cfg, "", func() time.Time { return now })
-	require.NoError(t, err)
-	eng.UpdateDiscoveredModels([]string{"m1"})
-	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
-
-	dec, lease := eng.Admit("bob", "bob_cli", "m1", nil)
-	require.True(t, dec.Allowed)
-	now = now.Add(35 * time.Second)
-	lease.Release()
-	require.Nil(t, eng.Snapshot().AutoReserveHold)
-
-	dec, _ = eng.Admit("bob", "bob_cli", "m1", nil)
-	require.False(t, dec.Allowed)
-	require.Equal(t, http.StatusTooManyRequests, dec.HTTPStatus)
-	require.Nil(t, eng.Snapshot().AutoReserveHold)
-}
-
 func TestBudgetRoundTwoInvariants(t *testing.T) {
 	t.Run("out-of-order timestamps preserve sorted sums", func(t *testing.T) {
 		now := time.Date(2026, 12, 20, 12, 5, 0, 0, time.UTC)

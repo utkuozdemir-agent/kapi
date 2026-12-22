@@ -160,21 +160,42 @@ export interface components {
             /** Format: date-time */
             now: string;
             me: components["schemas"]["MemberCaller"];
-            auto_reserve_cooldown?: components["schemas"]["Duration"];
             maintenance: components["schemas"]["Maintenance"];
             upstream: components["schemas"]["MemberUpstream"];
             upstreams?: components["schemas"]["MemberUpstream"][];
-            /** @description Per-group availability and Auto-Reserve status when multiple groups are configured. */
+            /** @description Per-group availability and access level when multiple groups are configured. */
             groups?: components["schemas"]["MemberGroupStatus"][];
             concurrency: components["schemas"]["Concurrency"];
-            auto_reserve_hold?: components["schemas"]["MemberAutoReserveHold"];
+            access_level?: components["schemas"]["MemberAccessLevel"];
             /** @description Maximum number of self-service API keys a user may hold. Zero disables creating new keys. */
             max_api_keys: number;
             /** @description Public API-key inference proxy URL (from ui.proxy_url) when configured. */
             proxy_url?: string;
             models: components["schemas"]["MemberModel"][];
             requests: components["schemas"]["ActiveRequest"][];
+            /** @description The caller's own requests which wait in the queue. */
+            queue?: components["schemas"]["MemberQueuedRequest"][];
             active_users: string[];
+        };
+        MemberQueuedRequest: {
+            /** Format: int64 */
+            id: number;
+            client: string;
+            model: string;
+            group: components["schemas"]["ID"];
+            /** Format: date-time */
+            queued_at: string;
+            /**
+             * Format: date-time
+             * @description When the request is rejected if it could not start until then.
+             */
+            timeout_at: string;
+            /**
+             * @description `memory` means that the model does not fit into memory beside the models in use, `slot` that all slots for
+             *     parallel requests are taken, `exclusive` that another user has exclusive access.
+             * @enum {string}
+             */
+            reason: "memory" | "slot" | "exclusive";
         };
         MemberCaller: {
             id: components["schemas"]["ID"];
@@ -183,13 +204,11 @@ export interface components {
             role: "admin" | "member";
             client: string;
             /** @enum {string} */
-            access: "allowed" | "holding_auto_reserve" | "waiting" | "paused";
+            access: "allowed" | "low" | "high" | "top" | "exclusive" | "waiting" | "paused";
             /** Format: date-time */
             available_at?: string;
             indefinite?: boolean;
             pause?: components["schemas"]["Pause"];
-            /** @description Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`. */
-            auto_reserve_cooldown?: components["schemas"]["Duration"];
             clients: components["schemas"]["Client"][];
             /** Format: int64 */
             session_requests: number;
@@ -236,7 +255,7 @@ export interface components {
             id: components["schemas"]["ID"];
             name: string;
             /** @enum {string} */
-            access: "allowed" | "holding_auto_reserve" | "waiting" | "paused";
+            access: "allowed" | "low" | "high" | "top" | "exclusive" | "waiting" | "paused";
             available: boolean;
             status?: string;
             holder?: string;
@@ -245,9 +264,9 @@ export interface components {
             available_at?: string;
             indefinite?: boolean;
             concurrency: components["schemas"]["Concurrency"];
-            /** @description Number of inference requests currently waiting in this group's fair queue. */
+            /** @description Number of requests which wait in the queue of this group. */
             queued_requests?: number;
-            auto_reserve_hold?: components["schemas"]["MemberAutoReserveHold"];
+            access_level?: components["schemas"]["MemberAccessLevel"];
         };
         MemberUpstream: {
             id?: string;
@@ -259,24 +278,16 @@ export interface components {
             checked_at?: string;
             model_count?: number;
         };
-        MemberAutoReserveHold: {
-            /** @description Holder display name. Omitted for non-admin callers when another user is the holder. */
-            user_name?: string;
-            is_mine: boolean;
-            /** @description True while a triggering request of the holder is running. */
-            in_use: boolean;
-            /** @description How long the hold lasts after the holder's last triggering request ends. */
-            cooldown?: components["schemas"]["Duration"];
+        /** @description The caller's own access level. Omitted for normal access. */
+        MemberAccessLevel: {
+            /** @enum {string} */
+            level: "low" | "high" | "top" | "exclusive";
             /**
              * Format: date-time
-             * @description When the hold ends. Absent while `in_use` is true.
+             * @description When the level ends at the latest. It ends earlier when the caller sends no request for 15 minutes.
+             *     Omitted for `low`, which has no end.
              */
             until?: string;
-            /**
-             * Format: date-time
-             * @description Hard upper-bound timestamp when a member-held Auto-Reserve must end.
-             */
-            max_until?: string;
         };
         MemberModel: {
             id: string;
@@ -346,8 +357,6 @@ export interface components {
         };
         Client: {
             id: string;
-            /** @description Whether requests of this client claim the server for its user. */
-            auto_reserve: boolean;
             /** @description Present on runtime-created API key clients. Omitted on static clients from config. */
             key?: components["schemas"]["APIKeyMetadata"];
         };
@@ -408,7 +417,7 @@ export interface components {
             status: number;
             denied: boolean;
             reason?: string;
-            /** @description Optional human-readable denial detail, such as which user held a blocking Auto-Reserve. */
+            /** @description Optional human-readable denial detail, such as that another user has exclusive access. */
             reason_detail?: string;
             runtime_state?: components["schemas"]["ModelLoadState"];
             /** Format: int64 */

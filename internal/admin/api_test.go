@@ -54,7 +54,7 @@ func newAPIFixture(t *testing.T) *apiFixture {
 		"bob":   {Name: "Bob", Role: config.RoleMember},
 	}
 	cfg.Clients = map[string]config.ClientConfig{
-		"alice_cli": {User: "alice", Key: "super-secret-alice-key", AutoReserve: true},
+		"alice_cli": {User: "alice", Key: "super-secret-alice-key"},
 		"bob_cli":   {User: "bob", Key: "super-secret-bob-key"},
 	}
 
@@ -116,29 +116,44 @@ func (f *apiFixture) status(t *testing.T) api.Status {
 	return st
 }
 
-func TestAPIReleaseAutoReserve(t *testing.T) {
+func TestAPIAccessLevel(t *testing.T) {
 	t.Parallel()
 
 	f := newAPIFixture(t)
+	const path = "/api/v1/users/bob/access-level"
 
-	dec, lease := f.eng.Admit("alice", "alice_cli", "m1", func() {})
-	require.True(t, dec.Allowed)
-	lease.Release()
+	f.do(t, http.MethodPut, "/api/v1/users/nobody/access-level", `{"level":"high"}`, http.StatusNotFound)
+	f.do(t, http.MethodPut, path, `{"level":"high","group":"ghost"}`, http.StatusNotFound)
+	f.do(t, http.MethodPut, path, `{"level":"highest"}`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, path, `{}`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, path, `{"level":"high","duration":"-1h"}`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, path, `{"level":"low","duration":"1h"}`, http.StatusBadRequest)
+	require.Nil(t, (*f.status(t).Groups)[0].AccessLevels)
 
-	// A misspelled filter is rejected instead of releasing whoever holds the server.
-	f.do(t, http.MethodDelete, "/api/v1/auto-reserve?user_id=bob", "", http.StatusBadRequest)
-	require.NotNil(t, f.eng.Snapshot().AutoReserveHold)
+	f.do(t, http.MethodPut, path, `{"level":"high","group":"default","duration":"3h"}`, http.StatusNoContent)
+	st := f.status(t)
+	until := f.now.Add(3 * time.Hour)
+	require.Equal(t, []api.UserAccessLevel{
+		{User: "bob", UserName: "Bob", Level: api.AccessLevelHigh, Until: &until},
+	}, *(*st.Groups)[0].AccessLevels)
+	require.Equal(t, api.UserAccessHigh, findUser(t, st, "bob").Access)
+	require.Equal(t, api.UserAccessAllowed, findUser(t, st, "alice").Access)
 
-	// Releasing for someone who does not hold the server leaves the hold in place.
-	f.do(t, http.MethodDelete, "/api/v1/auto-reserve?user=bob", "", http.StatusNoContent)
-	require.NotNil(t, f.eng.Snapshot().AutoReserveHold)
-	f.do(t, http.MethodDelete, "/api/v1/auto-reserve?user=alice", "", http.StatusNoContent)
-	require.Nil(t, f.status(t).AutoReserveHold)
+	f.do(t, http.MethodPut, "/api/v1/users/alice/access-level", `{"level":"exclusive"}`, http.StatusNoContent)
+	st = f.status(t)
+	require.Len(t, *(*st.Groups)[0].AccessLevels, 2)
+	require.Equal(t, api.UserAccessExclusive, findUser(t, st, "alice").Access)
+	require.Equal(t, api.UserAccessWaiting, findUser(t, st, "bob").Access)
 
-	require.Contains(t, f.logs.String(), `operation=ReleaseAutoReserve request="{\"Params\":{\"user\":\"alice\"}}"`)
+	f.do(t, http.MethodPut, "/api/v1/users/alice/access-level", `{"level":"normal"}`, http.StatusNoContent)
+	f.do(t, http.MethodPut, path, `{"level":"low"}`, http.StatusNoContent)
+	levels := *(*f.status(t).Groups)[0].AccessLevels
+	require.Len(t, levels, 1)
+	require.Nil(t, levels[0].Until)
+	require.Contains(t, f.logs.String(), "operation=SetAccessLevel")
 }
 
-func TestAPIPauseAndAutoReserve(t *testing.T) {
+func TestAPIPause(t *testing.T) {
 	t.Parallel()
 
 	f := newAPIFixture(t)
@@ -165,55 +180,6 @@ func TestAPIPauseAndAutoReserve(t *testing.T) {
 	bob = findUser(t, f.status(t), "bob")
 	require.Equal(t, api.UserAccessAllowed, bob.Access)
 	require.Nil(t, bob.Pause)
-
-	// Bob's client is off in config, so switching it on is an override until it matches the config again.
-	require.False(t, bob.Clients[0].AutoReserve)
-	f.do(t, http.MethodPut, "/api/v1/clients/nope/auto-reserve", `{"enabled":true}`, http.StatusNotFound)
-	f.do(t, http.MethodPut, "/api/v1/clients/bob_cli/auto-reserve", `{}`, http.StatusBadRequest)
-	f.do(t, http.MethodPut, "/api/v1/clients/bob_cli/auto-reserve", `{"enabled":true}`, http.StatusNoContent)
-	bob = findUser(t, f.status(t), "bob")
-	require.True(t, bob.Clients[0].AutoReserve)
-	require.True(t, *bob.Clients[0].AutoReserveOverridden)
-	f.do(t, http.MethodPut, "/api/v1/clients/bob_cli/auto-reserve", `{"enabled":false}`, http.StatusNoContent)
-	bob = findUser(t, f.status(t), "bob")
-	require.False(t, bob.Clients[0].AutoReserve)
-	require.Nil(t, bob.Clients[0].AutoReserveOverridden)
-
-	// The cooldown does not depend on any client.
-	const cooldownPath = "/api/v1/users/bob/auto-reserve-cooldown"
-	f.do(t, http.MethodPut, cooldownPath, `{}`, http.StatusBadRequest)
-	f.do(t, http.MethodPut, cooldownPath, `{"cooldown":"-5m"}`, http.StatusBadRequest)
-	f.do(t, http.MethodPut, "/api/v1/users/nobody/auto-reserve-cooldown", `{"cooldown":"5m"}`, http.StatusNotFound)
-	f.do(t, http.MethodPut, cooldownPath, `{"cooldown":"90m"}`, http.StatusNoContent)
-	require.Equal(t, "90m", *findUser(t, f.status(t), "bob").AutoReserveCooldown)
-	f.do(t, http.MethodDelete, cooldownPath, "", http.StatusNoContent)
-	require.Nil(t, findUser(t, f.status(t), "bob").AutoReserveCooldown)
-}
-
-func TestAPIAutoReserveHoldStatus(t *testing.T) {
-	t.Parallel()
-
-	f := newAPIFixture(t)
-
-	dec, lease := f.eng.Admit("alice", "alice_cli", "m1", func() {})
-	require.True(t, dec.Allowed)
-
-	st := f.status(t)
-	require.NotNil(t, st.AutoReserveHold)
-	require.Equal(t, "alice", st.AutoReserveHold.User)
-	require.True(t, st.AutoReserveHold.InUse)
-	require.Nil(t, st.AutoReserveHold.Until, "the end of an Auto-Reserve in use keeps moving")
-	require.NotEmpty(t, *st.AutoReserveHold.Cooldown)
-	require.Equal(t, api.UserAccessHoldingAutoReserve, findUser(t, st, "alice").Access)
-	require.Equal(t, api.UserAccessWaiting, findUser(t, st, "bob").Access)
-	require.Len(t, st.Requests, 1)
-
-	lease.Release()
-
-	st = f.status(t)
-	require.False(t, st.AutoReserveHold.InUse)
-	require.NotNil(t, st.AutoReserveHold.Until)
-	require.True(t, st.AutoReserveHold.Until.After(f.now))
 }
 
 func TestAPIModels(t *testing.T) {
@@ -325,7 +291,7 @@ func TestAPIRequests(t *testing.T) {
 	require.True(t, dec.Allowed)
 	defer bobLease.Release()
 
-	// Alice's client has Auto-Reserve, so her request makes her the holder.
+	require.NoError(t, f.eng.SetAccessLevel("", "alice", policy.AccessLevelHigh, 0))
 	dec, aliceLease := f.eng.Admit("alice", "alice_cli", "m1", func() { aliceCancelled = true })
 	require.True(t, dec.Allowed)
 	defer aliceLease.Release()
@@ -334,12 +300,12 @@ func TestAPIRequests(t *testing.T) {
 	f.do(t, http.MethodDelete, "/api/v1/requests?id=1", "", http.StatusBadRequest)
 	require.False(t, bobCancelled)
 
-	// Outside maintenance, aborting spares the Auto-Reserve holder.
+	// Outside maintenance, aborting spares the user with high access.
 	require.JSONEq(t, `{"aborted":1}`, string(f.do(t, http.MethodDelete, "/api/v1/requests", "", http.StatusOK)))
 	require.True(t, bobCancelled)
 	require.False(t, aliceCancelled)
 
-	// Cancelling one request by ID works for the holder too.
+	// Cancelling one request by ID works for that user too.
 	st := f.status(t)
 	require.Len(t, st.Requests, 2, "a cancelled request stays listed until its handler returns")
 
@@ -424,7 +390,7 @@ func TestAPIActivity(t *testing.T) {
 		Kind:     activity.KindChat,
 		Status:   503,
 		Denied:   true,
-		Reason:   "auto_reserve",
+		Reason:   "exclusive",
 	})
 	f.activity.Record(activity.Record{
 		Upstream: "studio",
@@ -443,7 +409,6 @@ func TestAPIActivity(t *testing.T) {
 	require.Equal(t, "studio", *st.Upstream.Name)
 	require.Equal(t, "omlx", *st.Upstream.Type)
 	require.Equal(t, "http://127.0.0.1:8000", *st.Upstream.Url)
-	require.NotNil(t, st.AutoReserveCooldown)
 	require.NotNil(t, st.Ui)
 	require.Equal(t, "https://grafana.example.com/d/kapi", *st.Ui.DashboardUrl)
 	require.Equal(t, "m1", st.Models[0].Id)
@@ -463,7 +428,7 @@ func TestAPIActivity(t *testing.T) {
 	require.Equal(t, 1, page.Denied)
 	require.Equal(t, 1, page.Matched)
 	require.Equal(t, 100, page.Capacity)
-	require.Equal(t, "auto_reserve", *page.Events[0].Reason)
+	require.Equal(t, "exclusive", *page.Events[0].Reason)
 
 	// Limit + cursor pagination.
 	require.NoError(
@@ -683,7 +648,7 @@ func TestAPIUsageAndSharedUsageRedaction(t *testing.T) {
 		Kind:     activity.KindChat,
 		Status:   503,
 		Denied:   true,
-		Reason:   "auto_reserve",
+		Reason:   "exclusive",
 	})
 
 	// Admin usage report includes everything.
@@ -895,8 +860,8 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 		Kind:         activity.KindChat,
 		Status:       503,
 		Denied:       true,
-		Reason:       "auto_reserve",
-		ReasonDetail: "Server is currently in use by Alice (auto-reserved)",
+		Reason:       "exclusive",
+		ReasonDetail: "Server is used exclusively by Alice",
 	})
 	budgetDenied := f.activity.Record(activity.Record{
 		Upstream:     "studio",
@@ -923,7 +888,7 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 		Kind:         activity.KindChat,
 		Status:       503,
 		Denied:       true,
-		Reason:       "auto_reserve",
+		Reason:       "exclusive",
 		ReasonDetail: "Reserved by Bob",
 	})
 
@@ -941,7 +906,7 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 	require.NotNil(t, adminDetail.ReasonDetail)
 	require.Contains(t, *adminDetail.ReasonDetail, "Alice")
 
-	// Member preview with portal_view=true omits the Auto-Reserve holder detail, keeps other reasons, and scopes summary.
+	// Member preview with portal_view=true omits who has exclusive access, keeps other reasons, and scopes summary.
 	var portalPage api.ActivityPage
 	portalBody := f.do(t, http.MethodGet, "/api/v1/activity?user=bob&portal_view=true", "", http.StatusOK)
 	require.NoError(t, json.Unmarshal(portalBody, &portalPage))
@@ -951,7 +916,7 @@ func TestControlAPIActivityPortalViewRedaction(t *testing.T) {
 	for _, ev := range portalPage.Events {
 		require.NotNil(t, ev.Reason)
 		switch *ev.Reason {
-		case "auto_reserve":
+		case "exclusive":
 			require.Nil(t, ev.ReasonDetail)
 		case "budget_exceeded":
 			require.NotNil(t, ev.ReasonDetail)

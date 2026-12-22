@@ -30,3 +30,7 @@ Manual Reservations, Auto-Reserve holds, and `max_concurrent_requests` are now s
 ## Addendum (2026-12-21, ADR 0014)
 
 [ADR 0014](0014-auto-reserve-is-the-only-exclusive-hold.md) removes manual Reservations and bounded self-reservations. **Pause**, per-user model overrides, and **Budgets** stay as described here, without any Reservation holder exemption. The current admission order is listed in ADR 0014.
+
+## Addendum (2026-12-22, ADR 0016)
+
+[ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) removes **Auto-Reserve**. The order of the policy checks is now maintenance, Exclusive of another **User**, **Pause**, **Model** member access, and **Budgets**. A request which passes them waits in the queue until its **Model** fits into memory and a slot is free.

@@ -125,7 +125,7 @@ func registerReadTools(srv *mcp.Server, client *api.ClientWithResponses) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_status",
-		Description: "Get current kapi status including maintenance, Auto-Reserve holds, groups, capacity, upstreams, users, models, active requests, and queued requests.",
+		Description: "Get current kapi status including maintenance, groups, access levels, capacity, upstreams, users, models, active requests, and queued requests.",
 		Annotations: readAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.GetStatusWithResponse(ctx)
@@ -254,15 +254,17 @@ func normalizeOptionalString(in *string) *string {
 	return &trimmed
 }
 
-type releaseAutoReserveInput struct {
-	Group *string `json:"group,omitempty" jsonschema:"Optional contention group ID (required when multiple groups exist)"`
-	User  *string `json:"user,omitempty"  jsonschema:"Only release if held by this user ID"`
+type setAccessLevelInput struct {
+	User     string  `json:"user"               jsonschema:"User ID"`
+	Level    string  `json:"level"              jsonschema:"low, normal, high, top or exclusive. Requests of a higher level go first. With exclusive, requests of other users do not start"`
+	Group    *string `json:"group,omitempty"    jsonschema:"Contention group ID, required when several groups are configured"`
+	Duration *string `json:"duration,omitempty" jsonschema:"The longest time until high, top or exclusive ends, as a positive Go duration. Two hours when omitted. These levels also end 15 minutes after the last request of the user"`
 }
 
 type setGroupCapacityInput struct {
 	Group                 string  `json:"group"                   jsonschema:"Contention group ID"`
 	MaxConcurrentRequests int     `json:"max_concurrent_requests" jsonschema:"Max parallel counted inference requests (0 for unlimited)"`
-	QueueTimeout          *string `json:"queue_timeout,omitempty" jsonschema:"How long a request may wait in the queue when the limit is reached, as a positive Go duration. Omit to turn the queue off"`
+	QueueTimeout          *string `json:"queue_timeout,omitempty" jsonschema:"How long a request may wait in the queue, as a Go duration. 0s turns the queue off. Omit to keep the current value"`
 }
 
 type groupIDInput struct {
@@ -285,16 +287,6 @@ type pauseUserInput struct {
 
 type userIDInput struct {
 	User string `json:"user" jsonschema:"User ID"`
-}
-
-type userCooldownInput struct {
-	User     string  `json:"user"               jsonschema:"User ID"`
-	Cooldown *string `json:"cooldown,omitempty" jsonschema:"Positive Go duration (e.g. 5m). Omit to follow the configured cooldown"`
-}
-
-type clientAutoReserveInput struct {
-	Client  string `json:"client"  jsonschema:"Client ID"`
-	Enabled bool   `json:"enabled" jsonschema:"Whether requests of this client claim the server for its user"`
 }
 
 type clientIDInput struct {
@@ -335,24 +327,22 @@ func registerWriteTools(srv *mcp.Server, client *api.ClientWithResponses) {
 	writeAnn := &mcp.ToolAnnotations{ReadOnlyHint: false}
 	destructiveAnn := &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: new(true)}
 
-	registerAutoReserveAndMaintTools(srv, client, writeAnn, destructiveAnn)
+	registerAccessLevelTools(srv, client, writeAnn)
+	registerMaintenanceTools(srv, client, writeAnn)
 	registerGroupCapacityTools(srv, client, writeAnn)
 	registerUserAndModelTools(srv, client, writeAnn, destructiveAnn)
 }
 
-func registerAutoReserveAndMaintTools(
-	srv *mcp.Server,
-	client *api.ClientWithResponses,
-	writeAnn, destructiveAnn *mcp.ToolAnnotations,
-) {
+func registerAccessLevelTools(srv *mcp.Server, client *api.ClientWithResponses, writeAnn *mcp.ToolAnnotations) {
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "release_auto_reserve",
-		Description: "Release the active Auto-Reserve hold, optionally guarded by holder user ID.",
-		Annotations: destructiveAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in releaseAutoReserveInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.ReleaseAutoReserveWithResponse(ctx, &api.ReleaseAutoReserveParams{
-			Group: normalizeOptionalString(in.Group),
-			User:  in.User,
+		Name:        "set_access_level",
+		Description: "Set the access level of a user in a contention group. Several users can have the same level, except exclusive, which only one user can have.",
+		Annotations: writeAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setAccessLevelInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.SetAccessLevelWithResponse(ctx, in.User, api.SetAccessLevelJSONRequestBody{
+			Level:    api.AccessLevel(in.Level),
+			Group:    normalizeOptionalString(in.Group),
+			Duration: normalizeOptionalString(in.Duration),
 		})
 		if err != nil {
 			return nil, nil, err
@@ -360,7 +350,13 @@ func registerAutoReserveAndMaintTools(
 
 		return jsonResult(resp.StatusCode(), resp.Body)
 	})
+}
 
+func registerMaintenanceTools(
+	srv *mcp.Server,
+	client *api.ClientWithResponses,
+	writeAnn *mcp.ToolAnnotations,
+) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "enable_maintenance",
 		Description: "Enable maintenance drain mode, stopping new admissions while letting in-flight requests finish.",
@@ -430,46 +426,6 @@ func registerProvisionedUserTools(
 	})
 }
 
-func registerAutoReserveTools(srv *mcp.Server, client *api.ClientWithResponses, writeAnn *mcp.ToolAnnotations) {
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "set_client_auto_reserve",
-		Description: "Set whether requests of a client claim the server for its user through Auto-Reserve.",
-		Annotations: writeAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in clientAutoReserveInput) (*mcp.CallToolResult, any, error) {
-		resp, err := client.SetClientAutoReserveWithResponse(ctx, in.Client, api.SetClientAutoReserveJSONRequestBody{
-			Enabled: in.Enabled,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return jsonResult(resp.StatusCode(), resp.Body)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "set_user_auto_reserve_cooldown",
-		Description: "Set how long Auto-Reserve holds the server after a user's last triggering request.",
-		Annotations: writeAnn,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userCooldownInput) (*mcp.CallToolResult, any, error) {
-		if in.Cooldown == nil {
-			resp, err := client.ResetUserAutoReserveCooldownWithResponse(ctx, in.User)
-			if err != nil {
-				return nil, nil, err
-			}
-
-			return jsonResult(resp.StatusCode(), resp.Body)
-		}
-		resp, err := client.SetUserAutoReserveCooldownWithResponse(
-			ctx, in.User, api.SetUserAutoReserveCooldownJSONRequestBody{Cooldown: *in.Cooldown},
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		return jsonResult(resp.StatusCode(), resp.Body)
-	})
-}
-
 func registerUserAndModelTools(
 	srv *mcp.Server,
 	client *api.ClientWithResponses,
@@ -510,8 +466,6 @@ func registerUserAndModelTools(
 
 		return jsonResult(resp.StatusCode(), resp.Body)
 	})
-
-	registerAutoReserveTools(srv, client, writeAnn)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "reset_user_budgets",
@@ -619,7 +573,7 @@ func registerUserAndModelTools(
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "abort_requests",
-		Description: "Abort in-flight and queued requests (all during maintenance, or non-holder requests otherwise).",
+		Description: "Cancel running requests. Except during maintenance, requests of users with high, top or exclusive access keep running, or only those of the user with exclusive access. Waiting requests are not canceled.",
 		Annotations: destructiveAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in abortRequestsInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.AbortRequestsWithResponse(ctx, &api.AbortRequestsParams{
@@ -656,7 +610,7 @@ func registerGroupCapacityTools(
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "reset_group_capacity",
-		Description: "Reset a contention group back to its configured capacity and fair-queue limits.",
+		Description: "Reset a contention group back to its configured capacity and queue limits.",
 		Annotations: writeAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in groupIDInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.ResetGroupCapacityWithResponse(ctx, in.Group)

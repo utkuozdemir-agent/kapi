@@ -237,6 +237,7 @@ func TestDeleteProvisionedUserCleanupAndRollback(t *testing.T) {
 		{User: bob.UserID, Model: "m1", Access: policy.ModelAccessAllow},
 	}))
 
+	require.NoError(t, eng.SetAccessLevel("", bob.UserID, policy.AccessLevelHigh, 0))
 	ctx, cancel := context.WithCancel(context.Background())
 	dec, lease := eng.Admit(bob.UserID, bob.ClientID, "m1", cancel)
 	require.True(t, dec.Allowed)
@@ -250,7 +251,7 @@ func TestDeleteProvisionedUserCleanupAndRollback(t *testing.T) {
 	for k := range snap.ActiveSecondsTotal {
 		require.NotEmpty(t, k.User)
 	}
-	require.Nil(t, snap.AutoReserveHold)
+	require.Empty(t, snap.AccessLevels)
 	require.Empty(t, snap.UserModelAccess)
 
 	// Owned runtime API key is revoked.

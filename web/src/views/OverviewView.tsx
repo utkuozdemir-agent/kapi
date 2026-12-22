@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'preact/hooks'
 
+import { abortableRequests, raisedAccessLevels } from '../accessLevels'
 import { APIError, apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
 import { InfoTip } from '../components/InfoTip'
 import { LiveHoverCard } from '../components/LiveHoverCard'
 import { OverviewPulse } from '../components/OverviewPulse'
 import { ReasonPill } from '../components/ReasonPill'
 import { UpstreamRuntimePanel } from '../components/UpstreamRuntimePanel'
-import { formatAge, formatElapsedMs, formatElapsedSince, formatTokens } from '../format'
+import { formatAge, formatElapsedMs, formatElapsedSince, formatTokens, waitReasonDescription, waitReasonLabel } from '../format'
 import { useHashScroll } from '../router'
 
 interface OverviewViewProps {
@@ -82,6 +83,14 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
   const pausedUsers = status.users.filter((u) => Boolean(u.pause))
   const showHolds = pausedUsers.length > 0 || status.stale_models.length > 0
   const queue = status.queue ?? []
+  const abortable = abortableRequests(status).length
+  const levels = (status.groups ?? []).flatMap(raisedAccessLevels)
+  const abortHint =
+    status.maintenance.enabled || levels.length === 0
+      ? 'Stops all running requests'
+      : levels.some((l) => l.level === 'exclusive')
+        ? 'Stops all running requests, except those of the user with exclusive access'
+        : 'Stops all running requests, except those of users with high or top access'
   const totalLive = status.requests.length + queue.length
   const groups = status.groups ?? []
   const isMultiGroup = groups.length > 1
@@ -139,18 +148,19 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
               <span class="tab-count warn num">{queue.length} queued</span>
             )}
             <InfoTip
-              text="Inference requests currently running or waiting in the queue. Cancel stops one request, and Abort requests stops non-holder requests (or all requests during maintenance)."
+              text="Inference requests currently running or waiting in the queue. Cancel stops one request."
               label="About live requests"
             />
           </h2>
-          {totalLive > 0 && (
+          {abortable > 0 && (
             <button
               type="button"
               class="btn sm danger"
               disabled={busyId === 'all'}
+              title={abortHint}
               onClick={() => void abortAll()}
             >
-              Abort requests
+              {abortable < status.requests.length ? 'Abort others' : 'Abort requests'} ({abortable})
             </button>
           )}
         </div>
@@ -158,12 +168,12 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
           <div class="empty-state">No active or queued inference requests.</div>
         ) : (
           <div class="table-wrap">
-            <table class="data table-fixed" style={{ minWidth: '720px' }}>
+            <table class="data table-fixed" style={{ minWidth: '680px' }}>
               <colgroup>
                 <col style={{ width: '15%' }} />
                 <col style={{ width: '15%' }} />
                 <col />
-                <col style={{ width: '215px' }} />
+                <col style={{ width: '200px' }} />
                 <col style={{ width: '136px' }} />
                 <col style={{ width: '84px' }} />
               </colgroup>
@@ -283,12 +293,14 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
                           trigger={
                             <span class="live-stage num">
                               <span class="live-pulse-dot queued" aria-hidden="true" />
-                              <span class="muted">Queued</span>
+                              <button type="button" class="wait-reason cell-ellipsis">
+                                {waitReasonLabel(q.reason)}
+                              </button>
                             </span>
                           }
                           content={
                             <div class="live-hover-rows">
-                              <div class="live-hover-title">Waiting in the queue</div>
+                              <div class="live-hover-title">{waitReasonLabel(q.reason)}</div>
                               <div class="live-hover-row">
                                 <span class="muted">Waiting</span>
                                 <span class="num">
@@ -303,14 +315,14 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
                                 </div>
                               )}
                               <div class="live-hover-foot muted">
-                                Users with fewer running requests go first.
+                                {waitReasonDescription(q.reason)}
                               </div>
                             </div>
                           }
                         />
                       </td>
                       <td class="right mono num muted">
-                        Waiting {formatElapsedSince(q.queued_at, nowMs)}
+                        {formatElapsedSince(q.queued_at, nowMs)}
                         {budget ? ` / ${budget}` : ''}
                       </td>
                       <td class="right">

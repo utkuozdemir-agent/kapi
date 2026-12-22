@@ -107,8 +107,21 @@ func TestGroupCapacityAPIAndStatusQueue(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, doJSON(
 		http.MethodPut,
 		"/api/v1/groups/default/capacity",
-		`{"max_concurrent_requests":0,"queue_timeout":"30s"}`,
+		`{"max_concurrent_requests":-1,"queue_timeout":"30s"}`,
 	))
+	queueTimeout := func() time.Duration { return eng.Snapshot().Groups[0].QueueTimeout }
+	require.Equal(t, http.StatusNoContent, doJSON(
+		http.MethodPut,
+		"/api/v1/groups/default/capacity",
+		`{"max_concurrent_requests":3}`,
+	))
+	require.Equal(t, 45*time.Second, queueTimeout(), "without a value the queue stays as it is")
+	require.Equal(t, http.StatusNoContent, doJSON(
+		http.MethodPut,
+		"/api/v1/groups/default/capacity",
+		`{"max_concurrent_requests":3,"queue_timeout":"0s"}`,
+	))
+	require.Zero(t, queueTimeout())
 	require.Equal(t, http.StatusNotFound, doJSON(
 		http.MethodPut,
 		"/api/v1/groups/missing/capacity",
@@ -270,9 +283,8 @@ func TestPortalMultiGroupQueuedRequestsNoAdminQueue(t *testing.T) {
 	}
 	require.True(t, foundAlpha)
 
-	_ = eng.AbortRequestsInGroup("alpha")
-	<-done
 	l1.Release()
+	<-done
 }
 
 func FuzzGroupCapacityAPI(f *testing.F) {

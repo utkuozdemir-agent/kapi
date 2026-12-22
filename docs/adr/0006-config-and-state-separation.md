@@ -20,3 +20,7 @@ When `trusted_auto_provision` is set to `allow` or `paused`, first-time trusted-
 ## Addendum (Runtime group capacity overrides)
 
 Administrators can adjust each contention group's `max_concurrent_requests` and `queue_timeout` at runtime through `PUT /api/v1/groups/{group}/capacity` and restore configured defaults through `DELETE /api/v1/groups/{group}/capacity`. Overrides persist in `state.yaml` under `group_capacity_overrides` (removed automatically when submitted values match the configured defaults). At startup, `policy.Engine` drops and warns on entries referencing unknown groups or invalid tuples so malformed state cannot silently make a group unlimited, and warns when an active override differs from `config.yaml`.
+
+## Addendum (2026-12-22, ADR 0016)
+
+[ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) removes the **Auto-Reserve** settings from the config file and from `state.yaml`. The **Access Levels** of **Users** persist in `state.yaml` under `access_levels`, for each **Group**, together with their end time.

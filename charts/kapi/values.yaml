@@ -76,8 +76,6 @@ config:
     url: "http://localhost:8000"
   policy:
     default_member_access: deny
-    auto_reserve_cooldown: 10m
-    drain_retry_timeout: 60s
   users: {}
   clients: {}
 

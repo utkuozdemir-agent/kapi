@@ -17,6 +17,7 @@ func TestDemoModeSeedsRichValidData(t *testing.T) {
 
 	cfg := demo.BuildConfig(":18080", ":19090", mocks)
 	require.NoError(t, cfg.Validate())
+	require.Positive(t, cfg.Upstream.QueueTimeout)
 
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	eng, err := policy.New(cfg, "", func() time.Time { return now })

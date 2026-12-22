@@ -18,3 +18,7 @@ Built-in activity exploration and upcoming Usage panels need multi-day filtering
 
 - **In-memory ring buffer only:** rejected because restarts wipe activity history and multi-day usage panels cannot work without an external TSDB.
 - **Dual ring-buffer + SQLite implementations:** rejected because maintaining two query engines invites subtle behavior drift when `:memory:` SQLite already serves stateless setups with the same code path.
+
+## Addendum (2026-12-22, ADR 0016)
+
+[ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) removes **Auto-Reserve**. New events never have the reason `auto_reserve`, but stored events of older versions keep it.

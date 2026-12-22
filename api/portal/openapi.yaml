@@ -358,8 +358,6 @@ components:
           format: date-time
         me:
           $ref: "#/components/schemas/MemberCaller"
-        auto_reserve_cooldown:
-          $ref: "#/components/schemas/Duration"
         maintenance:
           $ref: "#/components/schemas/Maintenance"
         upstream:
@@ -370,13 +368,13 @@ components:
             $ref: "#/components/schemas/MemberUpstream"
         groups:
           type: array
-          description: Per-group availability and Auto-Reserve status when multiple groups are configured.
+          description: Per-group availability and access level when multiple groups are configured.
           items:
             $ref: "#/components/schemas/MemberGroupStatus"
         concurrency:
           $ref: "#/components/schemas/Concurrency"
-        auto_reserve_hold:
-          $ref: "#/components/schemas/MemberAutoReserveHold"
+        access_level:
+          $ref: "#/components/schemas/MemberAccessLevel"
         max_api_keys:
           type: integer
           minimum: 0
@@ -392,10 +390,41 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ActiveRequest"
+        queue:
+          type: array
+          description: The caller's own requests which wait in the queue.
+          items:
+            $ref: "#/components/schemas/MemberQueuedRequest"
         active_users:
           type: array
           items:
             type: string
+    MemberQueuedRequest:
+      type: object
+      required: [id, client, model, group, queued_at, timeout_at, reason]
+      properties:
+        id:
+          type: integer
+          format: int64
+        client:
+          type: string
+        model:
+          type: string
+        group:
+          $ref: "#/components/schemas/ID"
+        queued_at:
+          type: string
+          format: date-time
+        timeout_at:
+          type: string
+          format: date-time
+          description: When the request is rejected if it could not start until then.
+        reason:
+          type: string
+          enum: [memory, slot, exclusive]
+          description: |
+            `memory` means that the model does not fit into memory beside the models in use, `slot` that all slots for
+            parallel requests are taken, `exclusive` that another user has exclusive access.
     MemberCaller:
       type: object
       required: [id, name, role, client, access, clients, session_requests, session_tokens]
@@ -411,7 +440,7 @@ components:
           type: string
         access:
           type: string
-          enum: [allowed, holding_auto_reserve, waiting, paused]
+          enum: [allowed, low, high, top, exclusive, waiting, paused]
         available_at:
           type: string
           format: date-time
@@ -419,10 +448,6 @@ components:
           type: boolean
         pause:
           $ref: "#/components/schemas/Pause"
-        auto_reserve_cooldown:
-          allOf:
-            - $ref: "#/components/schemas/Duration"
-          description: Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`.
         clients:
           type: array
           items:
@@ -495,7 +520,7 @@ components:
           type: string
         access:
           type: string
-          enum: [allowed, holding_auto_reserve, waiting, paused]
+          enum: [allowed, low, high, top, exclusive, waiting, paused]
         available:
           type: boolean
         status:
@@ -513,9 +538,9 @@ components:
           $ref: "#/components/schemas/Concurrency"
         queued_requests:
           type: integer
-          description: Number of inference requests currently waiting in this group's fair queue.
-        auto_reserve_hold:
-          $ref: "#/components/schemas/MemberAutoReserveHold"
+          description: Number of requests which wait in the queue of this group.
+        access_level:
+          $ref: "#/components/schemas/MemberAccessLevel"
     MemberUpstream:
       type: object
       required: [healthy]
@@ -535,30 +560,20 @@ components:
           format: date-time
         model_count:
           type: integer
-    MemberAutoReserveHold:
+    MemberAccessLevel:
       type: object
-      required: [is_mine, in_use]
+      description: The caller's own access level. Omitted for normal access.
+      required: [level]
       properties:
-        user_name:
+        level:
           type: string
-          description: Holder display name. Omitted for non-admin callers when another user is the holder.
-        is_mine:
-          type: boolean
-        in_use:
-          type: boolean
-          description: True while a triggering request of the holder is running.
-        cooldown:
-          allOf:
-            - $ref: "#/components/schemas/Duration"
-          description: How long the hold lasts after the holder's last triggering request ends.
+          enum: [low, high, top, exclusive]
         until:
           type: string
           format: date-time
-          description: When the hold ends. Absent while `in_use` is true.
-        max_until:
-          type: string
-          format: date-time
-          description: Hard upper-bound timestamp when a member-held Auto-Reserve must end.
+          description: |
+            When the level ends at the latest. It ends earlier when the caller sends no request for 15 minutes.
+            Omitted for `low`, which has no end.
     MemberModel:
       type: object
       required: [id, enabled]
@@ -683,13 +698,10 @@ components:
           type: string
     Client:
       type: object
-      required: [id, auto_reserve]
+      required: [id]
       properties:
         id:
           type: string
-        auto_reserve:
-          type: boolean
-          description: Whether requests of this client claim the server for its user.
         key:
           $ref: "#/components/schemas/APIKeyMetadata"
           description: Present on runtime-created API key clients. Omitted on static clients from config.
@@ -797,7 +809,7 @@ components:
           type: string
         reason_detail:
           type: string
-          description: Optional human-readable denial detail, such as which user held a blocking Auto-Reserve.
+          description: Optional human-readable denial detail, such as that another user has exclusive access.
         runtime_state:
           $ref: "#/components/schemas/ModelLoadState"
         duration_ms:

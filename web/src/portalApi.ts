@@ -4,6 +4,7 @@ import type { components } from './portal.api.gen'
 export type MemberStatus = components['schemas']['MemberStatus']
 export type MemberGroupStatus = components['schemas']['MemberGroupStatus']
 export type MemberCaller = components['schemas']['MemberCaller']
+export type MemberAccessLevel = components['schemas']['MemberAccessLevel']
 export type MemberModel = components['schemas']['MemberModel']
 export type PortalActivityPage = components['schemas']['ActivityPage']
 export type PortalActivityEvent = components['schemas']['ActivityEvent']

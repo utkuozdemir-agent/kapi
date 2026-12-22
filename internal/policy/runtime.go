@@ -1,6 +1,10 @@
 package policy
 
-import "github.com/utkuozdemir/kapi/internal/config"
+import (
+	"cmp"
+
+	"github.com/utkuozdemir/kapi/internal/config"
+)
 
 // ModelLoadState reports whether a model is currently resident in upstream memory.
 type ModelLoadState string
@@ -15,6 +19,7 @@ const (
 type ModelRuntime struct {
 	State         ModelLoadState
 	MemoryBytes   *int64
+	SizeBytes     *int64 // the memory which the model needs, also when it is not loaded
 	Kind          string
 	ContextWindow int
 	Capabilities  config.ModelCapabilities
@@ -35,8 +40,34 @@ func (e *Engine) RecordUpstreamRuntime(upstreamID string, rt UpstreamRuntime) {
 	rt.Error = ""
 
 	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	e.upstreamRuntime[upstreamID] = rt
-	e.mu.Unlock()
+
+	// The queue keeps the last known values, because an upstream can miss a poll while it is busy.
+	changed := false
+	if rt.MemoryLimitBytes != nil {
+		changed = e.memoryLimits[upstreamID] != *rt.MemoryLimitBytes
+		e.memoryLimits[upstreamID] = *rt.MemoryLimitBytes
+	}
+	for id, mr := range rt.Models {
+		ref := modelRef{upstream: upstreamID, model: id}
+		if size := cmp.Or(positive(mr.SizeBytes), positive(mr.MemoryBytes)); size != 0 && size != e.modelSizes[ref] {
+			e.modelSizes[ref] = size
+			changed = true
+		}
+	}
+	if changed {
+		e.dispatchLocked(e.upstreamGroups[upstreamID], e.now())
+	}
+}
+
+func positive(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+
+	return max(*n, 0)
 }
 
 // RecordUpstreamRuntimeError replaces upstreamID's runtime snapshot with an error marker,

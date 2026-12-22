@@ -264,8 +264,7 @@ func (c portalControlAPI) CreateMyAPIKey(
 
 	return portalapi.CreateMyAPIKey201JSONResponse{
 		Client: portalapi.Client{
-			Id:          cl.ID,
-			AutoReserve: cl.AutoReserve,
+			Id: cl.ID,
 			Key: &portalapi.APIKeyMetadata{
 				Name:      cl.Key.Name,
 				Prefix:    cl.Key.Prefix,
@@ -317,11 +316,15 @@ func remarshal(src, dst any) error {
 }
 
 func redactActivityReasonDetail(reason, detail string, isAdmin bool) *string {
-	if !isAdmin && reason == "auto_reserve" {
-		return nil
+	if isAdmin {
+		return optional(detail)
 	}
-
-	return optional(detail)
+	switch reason {
+	case "exclusive", "auto_reserve", "reservation": // stored records of older versions have the last two
+		return nil
+	default:
+		return optional(detail)
+	}
 }
 
 func (s *Server) adminUserSet() map[string]bool {
@@ -436,39 +439,39 @@ func (s *Server) buildMemberStatus(caller PortalCaller) portalapi.MemberStatus {
 		conc.StreamedTokens = &toks
 	}
 
-	topHold := portalAutoReserveHold(snap.AutoReserveHold, caller.UserID, me.Role == portalapi.Admin)
+	accessLevel := memberAccessLevel(snap.AccessLevels, caller.UserID)
 	if memberGroups != nil {
 		if len(*memberGroups) == 1 {
 			g0 := (*memberGroups)[0]
-			topHold = g0.AutoReserveHold
+			accessLevel = g0.AccessLevel
 			conc.Counted = g0.Concurrency.Counted
 			conc.Max = g0.Concurrency.Max
 		} else {
-			topHold = nil
+			accessLevel = nil
 			conc.Counted = 0
 			conc.Max = 0
 		}
 	}
 
 	return portalapi.MemberStatus{
-		Version:             ver,
-		Now:                 snap.Now,
-		Me:                  me,
-		AutoReserveCooldown: optional(formatCooldown(snap.AutoReserveCooldown)),
+		Version: ver,
+		Now:     snap.Now,
+		Me:      me,
 		Maintenance: portalapi.Maintenance{
 			Enabled: snap.Maintenance,
 			Reason:  optional(snap.MaintenanceReason),
 		},
-		Upstream:        topUpstream,
-		Upstreams:       upstreams,
-		Groups:          memberGroups,
-		Concurrency:     conc,
-		AutoReserveHold: topHold,
-		MaxApiKeys:      maxAPIKeys,
-		ProxyUrl:        proxyURL,
-		Models:          models,
-		Requests:        myReqs,
-		ActiveUsers:     activeUsers,
+		Upstream:    topUpstream,
+		Upstreams:   upstreams,
+		Groups:      memberGroups,
+		Concurrency: conc,
+		AccessLevel: accessLevel,
+		MaxApiKeys:  maxAPIKeys,
+		ProxyUrl:    proxyURL,
+		Models:      models,
+		Requests:    myReqs,
+		Queue:       memberQueue(snap.QueuedRequests, caller.UserID),
+		ActiveUsers: activeUsers,
 	}
 }
 
@@ -516,28 +519,42 @@ func visibleMemberGroups(
 	return visible
 }
 
-func portalAutoReserveHold(h *policy.AutoReserveHold, callerID string, isAdmin bool) *portalapi.MemberAutoReserveHold {
-	if h == nil {
+// memberAccessLevel returns the caller's own level, and how many users have a higher one.
+func memberAccessLevel(levels []policy.AccessLevelStatus, callerID string) *portalapi.MemberAccessLevel {
+	for _, al := range levels {
+		if al.UserID == callerID {
+			return &portalapi.MemberAccessLevel{
+				Level: portalapi.MemberAccessLevelLevel(al.Level),
+				Until: optional(al.Until.UTC()),
+			}
+		}
+	}
+
+	return nil
+}
+
+// memberQueue returns the waiting requests of the caller. The requests of other users stay hidden.
+func memberQueue(list []policy.QueuedRequestSnapshot, callerID string) *[]portalapi.MemberQueuedRequest {
+	var out []portalapi.MemberQueuedRequest
+	for _, q := range list {
+		if q.UserID != callerID {
+			continue
+		}
+		out = append(out, portalapi.MemberQueuedRequest{
+			Id:        int64(q.ID), //nolint:gosec // request IDs are a counter that never reaches 2^63
+			Client:    q.ClientID,
+			Model:     q.Model,
+			Group:     q.Group,
+			QueuedAt:  q.QueuedAt,
+			TimeoutAt: q.TimeoutAt,
+			Reason:    portalapi.MemberQueuedRequestReason(q.Reason),
+		})
+	}
+	if len(out) == 0 {
 		return nil
 	}
 
-	out := &portalapi.MemberAutoReserveHold{
-		IsMine:   h.UserID == callerID,
-		InUse:    h.InUse,
-		MaxUntil: h.MaxUntil,
-	}
-	if out.IsMine || isAdmin {
-		out.UserName = optional(h.UserName)
-	}
-	if h.Cooldown > 0 {
-		out.Cooldown = optional(formatCooldown(h.Cooldown))
-	}
-	if !h.InUse {
-		until := h.Until.UTC()
-		out.Until = &until
-	}
-
-	return out
+	return &out
 }
 
 func applyMemberGroupAccess(
@@ -552,19 +569,31 @@ func applyMemberGroupAccess(
 		out.Access = portalapi.MemberGroupStatusAccessAllowed
 		out.Available = true
 		out.Status = optional("available")
-	case policy.AccessHoldingAutoReserve:
-		out.Access = portalapi.MemberGroupStatusAccessHoldingAutoReserve
-		out.Status = optional("holding_auto_reserve")
-		out.Holder = optional(g.AutoReserveHold.UserName)
-	case policy.AccessDeniedAutoReserve:
+	case policy.AccessLow:
+		out.Access = portalapi.MemberGroupStatusAccessLow
+		out.Available = true
+		out.Status = optional("low")
+	case policy.AccessHigh:
+		out.Access = portalapi.MemberGroupStatusAccessHigh
+		out.Available = true
+		out.Status = optional("high")
+	case policy.AccessTop:
+		out.Access = portalapi.MemberGroupStatusAccessTop
+		out.Available = true
+		out.Status = optional("top")
+	case policy.AccessExclusive:
+		out.Access = portalapi.MemberGroupStatusAccessExclusive
+		out.Available = true
+		out.Status = optional("exclusive")
+	case policy.AccessDeniedExclusive:
 		out.Access = portalapi.MemberGroupStatusAccessWaiting
 		out.Available = false
-		out.Status = optional("auto_reserved")
+		out.Status = optional("exclusive_by_other")
+		holder := g.AccessLevels[0] // exclusive is the highest level
 		if isAdmin {
-			out.Holder = optional(g.AutoReserveHold.UserName)
+			out.Holder = optional(holder.UserName)
 		}
-		until := g.AutoReserveHold.Until.UTC()
-		out.AvailableAt = &until
+		out.AvailableAt = optional(holder.Until.UTC())
 	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
 		out.Access = portalapi.MemberGroupStatusAccessPaused
 		out.Available = false
@@ -620,8 +649,8 @@ func (s *Server) buildMemberGroups(
 				Counted:  g.CountedActiveInFlight,
 				Max:      g.MaxConcurrentRequests,
 			},
-			AutoReserveHold: portalAutoReserveHold(g.AutoReserveHold, callerID, isAdmin),
 		}
+		item.AccessLevel = memberAccessLevel(g.AccessLevels, callerID)
 		if g.QueuedRequests > 0 {
 			q := g.QueuedRequests
 			item.QueuedRequests = &q
@@ -650,9 +679,15 @@ func buildMemberCaller(
 
 	access := portalapi.MemberCallerAccessAllowed
 	switch meSnap.AccessState {
-	case policy.AccessHoldingAutoReserve:
-		access = portalapi.MemberCallerAccessHoldingAutoReserve
-	case policy.AccessDeniedAutoReserve:
+	case policy.AccessLow:
+		access = portalapi.MemberCallerAccessLow
+	case policy.AccessHigh:
+		access = portalapi.MemberCallerAccessHigh
+	case policy.AccessTop:
+		access = portalapi.MemberCallerAccessTop
+	case policy.AccessExclusive:
+		access = portalapi.MemberCallerAccessExclusive
+	case policy.AccessDeniedExclusive:
 		access = portalapi.MemberCallerAccessWaiting
 	case policy.AccessDeniedBlocked, policy.AccessDeniedBlockedIndef:
 		access = portalapi.MemberCallerAccessPaused
@@ -663,8 +698,7 @@ func buildMemberCaller(
 	clients := make([]portalapi.Client, 0, len(meSnap.Clients))
 	for _, cl := range meSnap.Clients {
 		entry := portalapi.Client{
-			Id:          cl.ID,
-			AutoReserve: cl.AutoReserve,
+			Id: cl.ID,
 		}
 		if cl.Key != nil {
 			entry.Key = &portalapi.APIKeyMetadata{
@@ -696,29 +730,23 @@ func buildMemberCaller(
 		availableAt = &t
 	}
 
-	var arCooldown *string
-	if meSnap.AutoReserveCustomCooldown > 0 {
-		arCooldown = optional(formatCooldown(meSnap.AutoReserveCustomCooldown))
-	}
-
 	role := portalapi.Member
 	if caller.Role == "admin" || (foundMe && meSnap.Role == "admin") {
 		role = portalapi.Admin
 	}
 
 	me := portalapi.MemberCaller{
-		Id:                  caller.UserID,
-		Name:                caller.UserName,
-		Role:                role,
-		Client:              caller.ClientID,
-		Access:              access,
-		AvailableAt:         availableAt,
-		Indefinite:          indef,
-		Pause:               pause,
-		AutoReserveCooldown: arCooldown,
-		Clients:             clients,
-		SessionRequests:     meSnap.SessionRequests,
-		SessionTokens:       meSnap.SessionTokens,
+		Id:              caller.UserID,
+		Name:            caller.UserName,
+		Role:            role,
+		Client:          caller.ClientID,
+		Access:          access,
+		AvailableAt:     availableAt,
+		Indefinite:      indef,
+		Pause:           pause,
+		Clients:         clients,
+		SessionRequests: meSnap.SessionRequests,
+		SessionTokens:   meSnap.SessionTokens,
 	}
 	if me.Name == "" && foundMe {
 		me.Name = meSnap.Name

@@ -47,6 +47,16 @@ func TestParseOMLXStatusAliasAndUnknown(t *testing.T) {
 	require.Equal(t, policy.ModelStateUnloaded, rt.Models["model-c"].State)
 	_, hasRaw := rt.Models["org/model-a-raw"]
 	require.False(t, hasRaw)
+	t.Run("a zero resident size is not known yet", func(t *testing.T) {
+		raw := []byte(`{"models":[
+			{"id": "a", "loaded": false, "resident_estimated_size": 0, "estimated_size": 41},
+			{"id": "b", "loaded": false, "resident_estimated_size": 40, "estimated_size": 41}
+		]}`)
+		rt, err := parseOMLXStatus(raw)
+		require.NoError(t, err)
+		require.EqualValues(t, 41, *rt.Models["a"].SizeBytes)
+		require.EqualValues(t, 40, *rt.Models["b"].SizeBytes)
+	})
 	t.Run("missing loaded and is_loading stays unknown", func(t *testing.T) {
 		raw := []byte(`{"models":[{"id":"mystery"}]}`)
 		rt, err := parseOMLXStatus(raw)

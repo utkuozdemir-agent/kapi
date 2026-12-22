@@ -9,11 +9,11 @@ import {
   listActivity,
   revokeClientKey,
   type ActivityEvent,
-  type Client,
   type ModelAccess,
   type Status,
   type User,
 } from '../api'
+import { AccessLevelControl } from '../components/AccessLevelControl'
 import { Drawer } from '../components/Drawer'
 import { InfoTip } from '../components/InfoTip'
 import { Popover } from '../components/Popover'
@@ -41,17 +41,13 @@ const DURATION_OPTIONS = [
   { value: '', label: 'Indefinite' },
 ]
 
-const COOLDOWN_PRESETS = ['2m', '5m', '10m', '30m', '1h']
-
 function userBadgeInfo(user: User, maintenance: boolean): { tone: string; label: string } {
   if (maintenance) {
     return { tone: 'fail', label: 'MAINTENANCE' }
   }
   switch (user.access) {
-    case 'holding_auto_reserve':
-      return { tone: 'info', label: 'AUTO-RESERVED' }
     case 'waiting':
-      return { tone: 'muted', label: 'WAITING' }
+      return { tone: 'warn', label: 'ON HOLD' }
     case 'paused':
       return { tone: user.indefinite ? 'fail' : 'warn', label: 'PAUSED' }
     default:
@@ -63,8 +59,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
   const urlParams = useMemo(() => new URLSearchParams(routeSearch), [routeSearch])
   const urlQuery = urlParams.get('q') ?? ''
   const rawFilter = urlParams.get('filter')
-  const filter: 'all' | 'paused' | 'auto' =
-    rawFilter === 'paused' || rawFilter === 'auto' ? rawFilter : 'all'
+  const filter: 'all' | 'paused' = rawFilter === 'paused' ? rawFilter : 'all'
   const selectedUserId = urlParams.get('user') || null
 
   const [search, setSearch] = useState(urlQuery)
@@ -82,7 +77,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
     setSearch(urlQuery)
   }, [urlQuery])
 
-  const setFilter = (next: 'all' | 'paused' | 'auto') => {
+  const setFilter = (next: 'all' | 'paused') => {
     onNavigate(patchURL('/users', routeSearch, { filter: next === 'all' ? null : next }, hash), true)
   }
 
@@ -90,15 +85,10 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
     onNavigate(patchURL('/users', routeSearch, { user: id }), replace)
   }
 
-  const defaultCooldown = status.auto_reserve_cooldown || '10m'
-
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase()
     return status.users.filter((u) => {
       if (filter === 'paused' && !u.pause) {
-        return false
-      }
-      if (filter === 'auto' && !u.clients.some((c) => c.auto_reserve)) {
         return false
       }
       if (!q) {
@@ -223,103 +213,6 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
     }
   }
 
-  const releaseAutoReserve = async (user: User) => {
-    setBusyUser(user.id)
-    try {
-      await apiRequest('DELETE', `/auto-reserve?user=${encodeURIComponent(user.id)}`)
-      onNotify('info', `Released Auto-Reserve for ${user.name}`)
-      await onRefresh()
-    } catch (err: unknown) {
-      onNotify('err', err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyUser(null)
-    }
-  }
-
-  const updateCooldown = async (user: User, value: string) => {
-    setBusyUser(user.id)
-    try {
-      const path = `/users/${encodeURIComponent(user.id)}/auto-reserve-cooldown`
-      if (value === 'default') {
-        await apiRequest('DELETE', path)
-      } else {
-        await apiRequest('PUT', path, { cooldown: value })
-      }
-      onNotify('ok', `Auto-Reserve cooldown for ${user.name} is now ${value === 'default' ? defaultCooldown : value}`)
-      await onRefresh()
-    } catch (err: unknown) {
-      onNotify('err', err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyUser(null)
-    }
-  }
-
-  const toggleClientAutoReserve = async (user: User, client: Client) => {
-    setBusyUser(user.id)
-    try {
-      const enabled = !client.auto_reserve
-      await apiRequest('PUT', `/clients/${encodeURIComponent(client.id)}/auto-reserve`, { enabled })
-      onNotify(enabled ? 'ok' : 'info', `${client.key?.name ?? client.id} ${enabled ? 'now claims' : 'no longer claims'} the server`)
-      await onRefresh()
-    } catch (err: unknown) {
-      onNotify('err', err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyUser(null)
-    }
-  }
-
-  const clientSwitch = (user: User, client: Client, label?: string) => (
-    <button
-      type="button"
-      class="switch-btn"
-      role="switch"
-      aria-checked={client.auto_reserve}
-      aria-label={`${client.id} claims the server`}
-      title={
-        client.auto_reserve_overridden
-          ? `Changed here. The config file says ${client.auto_reserve ? 'off' : 'on'}.`
-          : undefined
-      }
-      disabled={busyUser === user.id}
-      onClick={() => void toggleClientAutoReserve(user, client)}
-    >
-      <span class="switch-track">
-        <span class="switch-thumb" />
-      </span>
-      {label ? (
-        <span class="mono cell-ellipsis" title={label}>
-          {label}
-        </span>
-      ) : (
-        <span class="switch-state">{client.auto_reserve ? 'On' : 'Off'}</span>
-      )}
-    </button>
-  )
-
-  const cooldownSelect = (user: User, idPrefix: string) => {
-    const custom = user.auto_reserve_cooldown
-    return (
-      <select
-        id={`${idPrefix}-${user.id}`}
-        name={`${idPrefix}-${user.id}`}
-        class="select sm"
-        aria-label={`Auto-Reserve cooldown for ${user.name}`}
-        title="How long the server stays held after this user's last claiming request ends"
-        disabled={busyUser === user.id}
-        value={custom ?? 'default'}
-        onChange={(e) => void updateCooldown(user, (e.currentTarget as HTMLSelectElement).value)}
-      >
-        <option value="default">Default ({defaultCooldown})</option>
-        {COOLDOWN_PRESETS.map((cd) => (
-          <option key={cd} value={cd}>
-            {cd}
-          </option>
-        ))}
-        {custom && !COOLDOWN_PRESETS.includes(custom) && <option value={custom}>{custom}</option>}
-      </select>
-    )
-  }
-
   const setUserModelAccess = async (user: User, modelId: string, access: ModelAccess) => {
     setBusyUser(user.id)
     try {
@@ -378,9 +271,6 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
             <button type="button" aria-pressed={filter === 'paused'} onClick={() => setFilter('paused')}>
               Paused ({status.users.filter((u) => Boolean(u.pause)).length})
             </button>
-            <button type="button" aria-pressed={filter === 'auto'} onClick={() => setFilter('auto')}>
-              Auto-Reserve ({status.users.filter((u) => u.clients.some((c) => c.auto_reserve)).length})
-            </button>
           </div>
         </div>
 
@@ -403,17 +293,17 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   <span class="th-label">
                     Status
                     <InfoTip
-                      text="Current access state for each user: Allowed, Auto-Reserved, Waiting, Paused, or Maintenance."
+                      text="Whether requests of the user can start: Allowed, On hold while another user has exclusive access, Paused, or Maintenance."
                       label="About user status"
                     />
                   </span>
                 </th>
                 <th>
                   <span class="th-label">
-                    Auto-Reserve
+                    Access level
                     <InfoTip
-                      text="A client that is switched on claims the server for its user while it sends requests. Everyone else waits until the cooldown after the last request has passed."
-                      label="About Auto-Reserve"
+                      text="Whose requests go first: Exclusive, Top, High, Normal, Low. Users with the same level take turns. Everything above normal ends by itself."
+                      label="About access levels"
                     />
                   </span>
                 </th>
@@ -439,8 +329,6 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
               ) : (
                 filteredUsers.map((u) => {
                   const badge = userBadgeInfo(u, status.maintenance.enabled)
-                  const isHolder = u.access === 'holding_auto_reserve'
-                  const claiming = u.clients.filter((c) => c.auto_reserve).length
                   const modelExceptions =
                     u.role === 'admin' ? 0 : status.user_model_access.filter((r) => r.user === u.id).length
                   const subText =
@@ -449,7 +337,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                       : u.pause?.reason
                         ? u.pause.reason
                         : u.available_at
-                          ? `Available ${formatClockWithRemaining(u.available_at, nowMs)}`
+                          ? `${u.access === 'waiting' ? 'Free by' : 'Available'} ${formatClockWithRemaining(u.available_at, nowMs)}`
                           : u.indefinite
                             ? 'Indefinite'
                             : ''
@@ -493,14 +381,13 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                         {subText && <div class="cell-sub">{subText}</div>}
                       </td>
                       <td>
-                        <div class="auto-reserve-cell">
-                          <div class="client-switches">
-                            {u.clients.map((c) => (
-                              <div key={c.id}>{clientSwitch(u, c, c.key?.name ?? c.id)}</div>
-                            ))}
-                          </div>
-                          {claiming > 0 && cooldownSelect(u, 'cooldown')}
-                        </div>
+                        <AccessLevelControl
+                          user={u}
+                          status={status}
+                          nowMs={nowMs}
+                          onRefresh={onRefresh}
+                          onNotify={onNotify}
+                        />
                       </td>
                       <td class="right num">
                         <div class="mono">
@@ -529,17 +416,6 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                       </td>
                       <td class="right">
                         <div class="row-actions">
-                          {isHolder && (status.groups?.length ?? 0) <= 1 && (
-                            <button
-                              type="button"
-                              class="btn sm danger"
-                              disabled={busyUser === u.id}
-                              onClick={() => void releaseAutoReserve(u)}
-                            >
-                              Release
-                            </button>
-                          )}
-
                           {u.pause ? (
                             <button
                               type="button"
@@ -645,8 +521,16 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   {userBadgeInfo(selectedUser, status.maintenance.enabled).label}
                 </span>
               </dd>
-              <dt>Auto-Reserve cooldown</dt>
-              <dd>{cooldownSelect(selectedUser, 'drawer-cooldown')}</dd>
+              <dt>Access level</dt>
+              <dd>
+                <AccessLevelControl
+                  user={selectedUser}
+                  status={status}
+                  nowMs={nowMs}
+                  onRefresh={onRefresh}
+                  onNotify={onNotify}
+                />
+              </dd>
               <dt>Portal view</dt>
               <dd>
                 <div class="row-actions">
@@ -768,7 +652,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
             <h3 id="user-clients" class="panel-title" style={{ marginBottom: '8px' }}>
               Clients ({selectedUser.clients.length})
               <InfoTip
-                text="Authenticated API keys or trusted-header identities belonging to this user. Switch on the ones that should claim the server while they are in use."
+                text="Authenticated API keys or trusted-header identities belonging to this user."
                 label="About user clients"
               />
             </h3>
@@ -778,7 +662,6 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   <tr>
                     <th>Client ID</th>
                     <th>Details</th>
-                    <th>Claims the server</th>
                     <th class="right"></th>
                   </tr>
                 </thead>
@@ -794,9 +677,6 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                         ) : (
                           <span class="muted">config</span>
                         )}
-                      </td>
-                      <td>
-                        {clientSwitch(selectedUser, c)}
                       </td>
                       <td class="right">
                         {c.key && (

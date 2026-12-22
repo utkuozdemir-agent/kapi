@@ -26,3 +26,7 @@ Auto-Reserve is now tracked per contention Group, can be disabled per group via 
 ## Addendum (2026-12-21, ADR 0015)
 
 [ADR 0015](0015-per-client-auto-reserve-switch.md) replaces the per-user on/off control. Each **Client** can now be switched at runtime, and the per-user setting is only the cooldown.
+
+## Addendum (2026-12-22, ADR 0016)
+
+[ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) supersedes this ADR. **Auto-Reserve** and the drain retry are removed. After a `507` the request of any **User** goes back into the queue.

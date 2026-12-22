@@ -27,7 +27,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
         <h2 class="panel-title">
           Upstream Runtime
           <InfoTip
-            text="Read-only residency and memory telemetry polled from supported upstreams (oMLX, Ollama, LM Studio, llama.cpp). Never affects routing or admission."
+            text="Loaded models and their RAM, read from supported upstreams (oMLX, Ollama, LM Studio, llama.cpp). The queue uses the sizes to decide which models fit together."
             label="About upstream runtime"
           />
         </h2>
@@ -48,7 +48,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
           const hasLimit = used !== undefined && limit !== undefined && limit > 0
           const rawPct = hasLimit ? (used / limit) * 100 : 0
           const barPct = hasLimit ? Math.max(0, Math.min(100, rawPct)) : 0
-          const memUnit = u.type === 'ollama' ? 'VRAM' : 'memory'
+          const memUnit = u.type === 'ollama' ? 'VRAM' : 'RAM'
 
           const segLayout = hasLimit
             ? buildMemorySegments(
@@ -121,7 +121,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                         <div
                           class="memory-track segmented"
                           role="progressbar"
-                          aria-label={`${label} memory breakdown`}
+                          aria-label={`${label} RAM breakdown`}
                           aria-valuemin={0}
                           aria-valuemax={100}
                           aria-valuenow={Math.round(barPct)}
@@ -165,7 +165,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                                       </span>
                                     </div>
                                     <div class="live-hover-row">
-                                      <span class="muted">Memory</span>
+                                      <span class="muted">RAM</span>
                                       <span class="num">
                                         {formatGiB(seg.bytes)} ({seg.shareOfLimitPct.toFixed(1)}%)
                                       </span>
@@ -187,7 +187,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                               trigger={<div class="memory-seg-free" />}
                               content={
                                 <div class="live-hover-rows">
-                                  <div class="live-hover-title">Free memory</div>
+                                  <div class="live-hover-title">Free RAM</div>
                                   <div class="live-hover-row">
                                     <span class="muted">Available</span>
                                     <span class="num">
@@ -206,7 +206,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                             <div
                               class="memory-track"
                               role="progressbar"
-                              aria-label={`${label} memory`}
+                              aria-label={`${label} RAM`}
                               aria-valuemin={0}
                               aria-valuemax={100}
                               aria-valuenow={Math.round(barPct)}
@@ -216,7 +216,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                           }
                           content={
                             <div class="live-hover-rows">
-                              <div class="live-hover-title">{label} memory</div>
+                              <div class="live-hover-title">{label} RAM</div>
                               <div class="live-hover-row">
                                 <span class="muted">Used</span>
                                 <span class="num">{formatGiB(used)}</span>

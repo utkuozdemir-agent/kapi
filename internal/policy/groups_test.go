@@ -12,8 +12,8 @@ import (
 func multiGroupConfig() config.Config {
 	return config.Config{
 		Groups: map[string]config.GroupConfig{
-			"host_a": {Name: "Host A", MaxConcurrentRequests: new(2), AutoReserve: new(true)},
-			"host_b": {Name: "Host B", MaxConcurrentRequests: new(1), AutoReserve: new(false)},
+			"host_a": {Name: "Host A", MaxConcurrentRequests: new(2)},
+			"host_b": {Name: "Host B", MaxConcurrentRequests: new(1)},
 		},
 		Upstreams: map[string]config.NamedUpstreamConfig{
 			"a_llm": {Name: "A LLM", URL: "http://127.0.0.1:8001", Group: "host_a"},
@@ -21,20 +21,19 @@ func multiGroupConfig() config.Config {
 		},
 		Policy: config.PolicyConfig{
 			DefaultMemberAccess: config.MemberAccessAllow,
-			AutoReserveCooldown: 10 * time.Minute,
 		},
 		Users: map[string]config.UserConfig{
 			"alice": {Name: "Alice", Role: config.RoleAdmin},
 			"bob":   {Name: "Bob", Role: config.RoleMember},
 		},
 		Clients: map[string]config.ClientConfig{
-			"alice_cli": {User: "alice", Key: "k1", AutoReserve: true},
-			"bob_cli":   {User: "bob", Key: "k2", AutoReserve: true},
+			"alice_cli": {User: "alice", Key: "k1"},
+			"bob_cli":   {User: "bob", Key: "k2"},
 		},
 	}
 }
 
-func TestMultiGroupAutoReserveIsolation(t *testing.T) {
+func TestMultiGroupAccessLevelIsolation(t *testing.T) {
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	eng, err := policy.New(multiGroupConfig(), "", func() time.Time { return now })
 	if err != nil {
@@ -54,10 +53,18 @@ func TestMultiGroupAutoReserveIsolation(t *testing.T) {
 	)
 
 	// Missing group in multi-group mode returns ErrGroupRequired.
-	if err = eng.ReleaseAutoReserve("", ""); !errors.Is(err, policy.ErrGroupRequired) {
+	if err = eng.SetAccessLevel("", "alice", policy.AccessLevelNormal, 0); !errors.Is(err, policy.ErrGroupRequired) {
 		t.Fatalf("expected ErrGroupRequired, got %v", err)
 	}
-	if err = eng.ReleaseAutoReserve("nope", ""); !errors.Is(err, policy.ErrGroupNotFound) {
+	if err = eng.SetAccessLevel(
+		"nope",
+		"alice",
+		policy.AccessLevelNormal,
+		0,
+	); !errors.Is(
+		err,
+		policy.ErrGroupNotFound,
+	) {
 		t.Fatalf("expected ErrGroupNotFound, got %v", err)
 	}
 	if err = eng.ValidateGroup("nope"); !errors.Is(err, policy.ErrGroupNotFound) {
@@ -67,72 +74,19 @@ func TestMultiGroupAutoReserveIsolation(t *testing.T) {
 		t.Fatalf("expected ValidateGroup nil, got %v", err)
 	}
 
-	// Alice auto-reserves host_a; Bob is denied on host_a but allowed on host_b.
-	dec, leaseAlice := eng.AdmitWithOptions(
-		"alice",
-		"alice_cli",
-		"model-a",
-		nil,
-		policy.AdmitOptions{Group: "host_a", Upstream: "a_llm"},
-	)
-	if !dec.Allowed || !leaseAlice.AutoReserved() {
-		t.Fatalf("expected alice to auto-reserve host_a, got %+v", dec)
+	// Alice has exclusive access to host_a, so bob can only use host_b.
+	if err = eng.SetAccessLevel("host_a", "alice", policy.AccessLevelExclusive, 0); err != nil {
+		t.Fatalf("SetAccessLevel: %v", err)
 	}
-	leaseAlice.Release()
-	dec, _ = eng.AdmitWithOptions(
-		"bob",
-		"bob_cli",
-		"model-a",
-		nil,
-		policy.AdmitOptions{Group: "host_a", Upstream: "a_llm"},
-	)
-	if dec.Allowed || dec.Reason != "auto_reserve" {
+	dec, _ := eng.Admit("bob", "bob_cli", "model-a", nil)
+	if dec.Allowed || dec.Reason != "exclusive" {
 		t.Fatalf("expected bob denied on host_a, got %+v", dec)
 	}
-	dec, leaseB := eng.AdmitWithOptions(
-		"bob",
-		"bob_cli",
-		"model-b",
-		nil,
-		policy.AdmitOptions{Group: "host_b", Upstream: "b_llm"},
-	)
+	dec, lease := eng.Admit("bob", "bob_cli", "model-b", nil)
 	if !dec.Allowed {
 		t.Fatalf("expected bob allowed on host_b, got %+v", dec)
 	}
-	// host_b has auto_reserve: false, so lease must not acquire Auto-Reserve.
-	if leaseB.AutoReserved() {
-		t.Fatalf("expected no auto-reserve on host_b")
-	}
-	leaseB.Release()
-
-	// Utility kind (embedding) must not acquire Auto-Reserve even when host_a is open.
-	if err = eng.ReleaseAutoReserve("host_a", "alice"); err != nil {
-		t.Fatalf("ReleaseAutoReserve: %v", err)
-	}
-	dec, leaseEmb := eng.AdmitWithOptions(
-		"alice",
-		"alice_cli",
-		"embed-a",
-		nil,
-		policy.AdmitOptions{Group: "host_a", Upstream: "a_llm"},
-	)
-	if !dec.Allowed || leaseEmb.AutoReserved() {
-		t.Fatalf("expected embedding allowed without auto-reserve, got dec=%+v auto=%v", dec, leaseEmb.AutoReserved())
-	}
-	leaseEmb.Release()
-
-	// Route kind (rerank) must not acquire Auto-Reserve even when model kind is unknown.
-	dec, leaseRerank := eng.AdmitWithOptions(
-		"alice",
-		"alice_cli",
-		"unknown-rerank",
-		nil,
-		policy.AdmitOptions{Group: "host_a", Upstream: "a_llm", Kind: "rerank"},
-	)
-	if !dec.Allowed || leaseRerank.AutoReserved() {
-		t.Fatalf("expected rerank allowed without auto-reserve, got dec=%+v auto=%v", dec, leaseRerank.AutoReserved())
-	}
-	leaseRerank.Release()
+	lease.Release()
 
 	// Embeddings still count in TotalActiveInFlight even though exempt from concurrency cap.
 	dec, leaseEmbCount := eng.AdmitWithOptions(
@@ -163,7 +117,8 @@ func FuzzPolicyGroupTransitions(f *testing.F) {
 		}
 		switch op % 3 {
 		case 0:
-			_ = eng.ReleaseAutoReserve(group, user)
+			_ = eng.SetAccessLevel(group, user, policy.AccessLevelExclusive, 0)
+			_ = eng.SetAccessLevel(group, user, policy.AccessLevelNormal, 0)
 		case 1:
 			_, lease := eng.AdmitWithOptions(
 				user, user+"_cli", "model-a", nil, policy.AdmitOptions{Group: group},

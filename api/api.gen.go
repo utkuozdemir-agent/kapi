@@ -21,6 +21,33 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for AccessLevel.
+const (
+	AccessLevelExclusive AccessLevel = "exclusive"
+	AccessLevelHigh      AccessLevel = "high"
+	AccessLevelLow       AccessLevel = "low"
+	AccessLevelNormal    AccessLevel = "normal"
+	AccessLevelTop       AccessLevel = "top"
+)
+
+// Valid indicates whether the value is a known member of the AccessLevel enum.
+func (e AccessLevel) Valid() bool {
+	switch e {
+	case AccessLevelExclusive:
+		return true
+	case AccessLevelHigh:
+		return true
+	case AccessLevelLow:
+		return true
+	case AccessLevelNormal:
+		return true
+	case AccessLevelTop:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActivityEventListener.
 const (
 	Proxy        ActivityEventListener = "proxy"
@@ -224,10 +251,13 @@ func (e UsageRange) Valid() bool {
 
 // Defines values for UserAccess.
 const (
-	UserAccessAllowed            UserAccess = "allowed"
-	UserAccessHoldingAutoReserve UserAccess = "holding_auto_reserve"
-	UserAccessPaused             UserAccess = "paused"
-	UserAccessWaiting            UserAccess = "waiting"
+	UserAccessAllowed   UserAccess = "allowed"
+	UserAccessExclusive UserAccess = "exclusive"
+	UserAccessHigh      UserAccess = "high"
+	UserAccessLow       UserAccess = "low"
+	UserAccessPaused    UserAccess = "paused"
+	UserAccessTop       UserAccess = "top"
+	UserAccessWaiting   UserAccess = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the UserAccess enum.
@@ -235,9 +265,15 @@ func (e UserAccess) Valid() bool {
 	switch e {
 	case UserAccessAllowed:
 		return true
-	case UserAccessHoldingAutoReserve:
+	case UserAccessExclusive:
+		return true
+	case UserAccessHigh:
+		return true
+	case UserAccessLow:
 		return true
 	case UserAccessPaused:
+		return true
+	case UserAccessTop:
 		return true
 	case UserAccessWaiting:
 		return true
@@ -258,6 +294,27 @@ func (e UserRole) Valid() bool {
 	case UserRoleAdmin:
 		return true
 	case UserRoleMember:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WaitReason.
+const (
+	WaitReasonExclusive WaitReason = "exclusive"
+	WaitReasonMemory    WaitReason = "memory"
+	WaitReasonSlot      WaitReason = "slot"
+)
+
+// Valid indicates whether the value is a known member of the WaitReason enum.
+func (e WaitReason) Valid() bool {
+	switch e {
+	case WaitReasonExclusive:
+		return true
+	case WaitReasonMemory:
+		return true
+	case WaitReasonSlot:
 		return true
 	default:
 		return false
@@ -321,6 +378,25 @@ type AbortRequestsResponse struct {
 	Aborted int `json:"aborted"`
 }
 
+// AccessLevel Requests of a higher level go first, and models which a `high` or `top` user uses stay in memory. A user who
+// has waited for half of `queue_timeout` is next, whatever their level is. With `exclusive`, requests of other
+// users do not start.
+type AccessLevel string
+
+// AccessLevelRequest defines model for AccessLevelRequest.
+type AccessLevelRequest struct {
+	// Duration The longest time until `high`, `top` or `exclusive` ends. Two hours when omitted.
+	Duration *Duration `json:"duration,omitempty"`
+
+	// Group Required when several groups are configured.
+	Group *ID `json:"group,omitempty"`
+
+	// Level Requests of a higher level go first, and models which a `high` or `top` user uses stay in memory. A user who
+	// has waited for half of `queue_timeout` is next, whatever their level is. With `exclusive`, requests of other
+	// users do not start.
+	Level AccessLevel `json:"level"`
+}
+
 // ActiveRequest defines model for ActiveRequest.
 type ActiveRequest struct {
 	Client       string     `json:"client"`
@@ -354,7 +430,7 @@ type ActivityEvent struct {
 	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
 	Reason          *string                `json:"reason,omitempty"`
 
-	// ReasonDetail Optional human-readable denial detail, such as which user held a blocking Auto-Reserve.
+	// ReasonDetail Optional human-readable denial detail, such as which user has exclusive access.
 	ReasonDetail *string         `json:"reason_detail,omitempty"`
 	RuntimeState *ModelLoadState `json:"runtime_state,omitempty"`
 	Status       int             `json:"status"`
@@ -386,29 +462,6 @@ type ActivityPage struct {
 	Total int `json:"total"`
 }
 
-// AutoReserveCooldownRequest defines model for AutoReserveCooldownRequest.
-type AutoReserveCooldownRequest struct {
-	// Cooldown A Go duration string such as `30m` or `2h`, greater than zero.
-	Cooldown Duration `json:"cooldown"`
-}
-
-// AutoReserveHold defines model for AutoReserveHold.
-type AutoReserveHold struct {
-	// Cooldown How long the hold lasts after the holder's last triggering request ends.
-	Cooldown *Duration `json:"cooldown,omitempty"`
-
-	// InUse True while a triggering request of the holder is running.
-	InUse bool `json:"in_use"`
-
-	// MaxUntil Hard upper-bound timestamp when a member-held Auto-Reserve must end.
-	MaxUntil *time.Time `json:"max_until,omitempty"`
-
-	// Until When the hold ends. Absent while `in_use` is true.
-	Until    *time.Time `json:"until,omitempty"`
-	User     ID         `json:"user"`
-	UserName string     `json:"user_name"`
-}
-
 // BudgetRelease defines model for BudgetRelease.
 type BudgetRelease struct {
 	// At UTC timestamp when this budget capacity becomes free again.
@@ -420,18 +473,8 @@ type BudgetRelease struct {
 
 // Client defines model for Client.
 type Client struct {
-	// AutoReserve Whether requests of this client claim the server for its user.
-	AutoReserve bool `json:"auto_reserve"`
-
-	// AutoReserveOverridden True when the value was changed at runtime and differs from the config file.
-	AutoReserveOverridden *bool           `json:"auto_reserve_overridden,omitempty"`
-	Id                    string          `json:"id"`
-	Key                   *APIKeyMetadata `json:"key,omitempty"`
-}
-
-// ClientAutoReserveRequest defines model for ClientAutoReserveRequest.
-type ClientAutoReserveRequest struct {
-	Enabled bool `json:"enabled"`
+	Id  string          `json:"id"`
+	Key *APIKeyMetadata `json:"key,omitempty"`
 }
 
 // ClientUsage defines model for ClientUsage.
@@ -478,24 +521,28 @@ type ConfigBudget struct {
 
 // ConfigClient defines model for ConfigClient.
 type ConfigClient struct {
-	AutoReserve bool         `json:"auto_reserve"`
-	HasKey      bool         `json:"has_key"`
-	Id          string       `json:"id"`
-	Identity    *string      `json:"identity,omitempty"`
-	ModelKinds  *[]ModelKind `json:"model_kinds,omitempty"`
-	User        string       `json:"user"`
+	HasKey     bool         `json:"has_key"`
+	Id         string       `json:"id"`
+	Identity   *string      `json:"identity,omitempty"`
+	ModelKinds *[]ModelKind `json:"model_kinds,omitempty"`
+	User       string       `json:"user"`
 }
 
 // ConfigGroup defines model for ConfigGroup.
 type ConfigGroup struct {
-	AutoReserve           bool   `json:"auto_reserve"`
 	Id                    string `json:"id"`
 	MaxConcurrentRequests int    `json:"max_concurrent_requests"`
-	Name                  string `json:"name"`
 
-	// QueueTimeout A Go duration string such as `30m` or `2h`, greater than zero.
+	// MemoryBytes The configured memory limit. Omitted when the limit of the upstream is used.
+	MemoryBytes *int64 `json:"memory_bytes,omitempty"`
+	Name        string `json:"name"`
+
+	// QueueTimeout A Go duration string such as `30m` or `2h`. It must be greater than zero where nothing else is stated.
 	QueueTimeout *Duration `json:"queue_timeout,omitempty"`
-	Upstreams    []string  `json:"upstreams"`
+
+	// TurnDuration A Go duration string such as `30m` or `2h`. It must be greater than zero where nothing else is stated.
+	TurnDuration Duration `json:"turn_duration"`
+	Upstreams    []string `json:"upstreams"`
 }
 
 // ConfigMCP defines model for ConfigMCP.
@@ -508,14 +555,10 @@ type ConfigMCPMode string
 
 // ConfigPolicy defines model for ConfigPolicy.
 type ConfigPolicy struct {
-	ActivityBufferSize                 int                      `json:"activity_buffer_size"`
-	AutoReserveCooldown                string                   `json:"auto_reserve_cooldown"`
-	Budgets                            *map[string]ConfigBudget `json:"budgets,omitempty"`
-	DefaultMemberAccess                string                   `json:"default_member_access"`
-	DrainRetryTimeout                  string                   `json:"drain_retry_timeout"`
-	MaxUserApiKeys                     *int                     `json:"max_user_api_keys,omitempty"`
-	MemberAutoReserveMaxDuration       string                   `json:"member_auto_reserve_max_duration"`
-	MemberAutoReserveReacquireCooldown string                   `json:"member_auto_reserve_reacquire_cooldown"`
+	ActivityBufferSize  int                      `json:"activity_buffer_size"`
+	Budgets             *map[string]ConfigBudget `json:"budgets,omitempty"`
+	DefaultMemberAccess string                   `json:"default_member_access"`
+	MaxUserApiKeys      *int                     `json:"max_user_api_keys,omitempty"`
 }
 
 // ConfigStorage defines model for ConfigStorage.
@@ -589,7 +632,7 @@ type DenialUsage struct {
 	Share  float64 `json:"share"`
 }
 
-// Duration A Go duration string such as `30m` or `2h`, greater than zero.
+// Duration A Go duration string such as `30m` or `2h`. It must be greater than zero where nothing else is stated.
 type Duration = string
 
 // EndpointUsage defines model for EndpointUsage.
@@ -623,16 +666,16 @@ type GroupCapacityRequest struct {
 	// MaxConcurrentRequests Maximum parallel counted inference requests for the group. Use 0 for unlimited.
 	MaxConcurrentRequests int `json:"max_concurrent_requests"`
 
-	// QueueTimeout Maximum wait time in the queue. Omit to turn the queue off. Requires max_concurrent_requests > 0.
+	// QueueTimeout Maximum wait time in the queue. `0s` turns the queue off. Omit to keep the current value.
 	QueueTimeout *Duration `json:"queue_timeout,omitempty"`
 }
 
 // GroupStatus defines model for GroupStatus.
 type GroupStatus struct {
-	AutoReserve     bool             `json:"auto_reserve"`
-	AutoReserveHold *AutoReserveHold `json:"auto_reserve_hold"`
+	// AccessLevels Users whose access is not normal, the highest level first. Omitted when there are none.
+	AccessLevels *[]UserAccessLevel `json:"access_levels,omitempty"`
 
-	// CapacityOverridden True when runtime capacity or fair-queue overrides from state.yaml are active for this group.
+	// CapacityOverridden True when runtime capacity or queue overrides from state.yaml are active for this group.
 	CapacityOverridden *bool       `json:"capacity_overridden,omitempty"`
 	Concurrency        Concurrency `json:"concurrency"`
 	Id                 ID          `json:"id"`
@@ -641,8 +684,11 @@ type GroupStatus struct {
 	// QueueTimeout Effective maximum wait time in this group's queue. Omitted when the queue is off.
 	QueueTimeout *Duration `json:"queue_timeout,omitempty"`
 
-	// QueuedRequests Number of inference requests currently waiting in this group's fair queue.
+	// QueuedRequests Number of requests which wait in the queue of this group.
 	QueuedRequests *int `json:"queued_requests,omitempty"`
+
+	// TurnDuration How long a user keeps their models in memory while a request of another user waits for memory.
+	TurnDuration Duration `json:"turn_duration"`
 }
 
 // ID defines model for ID.
@@ -772,22 +818,26 @@ type Pause struct {
 
 // PauseRequest defines model for PauseRequest.
 type PauseRequest struct {
-	// Duration A Go duration string such as `30m` or `2h`, greater than zero.
+	// Duration A Go duration string such as `30m` or `2h`. It must be greater than zero where nothing else is stated.
 	Duration *Duration `json:"duration,omitempty"`
 	Reason   *Reason   `json:"reason,omitempty"`
 }
 
 // QueuedRequest defines model for QueuedRequest.
 type QueuedRequest struct {
-	Client    string    `json:"client"`
-	Group     ID        `json:"group"`
-	Id        int64     `json:"id"`
-	Model     string    `json:"model"`
-	QueuedAt  time.Time `json:"queued_at"`
-	TimeoutAt time.Time `json:"timeout_at"`
-	Upstream  *string   `json:"upstream,omitempty"`
-	User      ID        `json:"user"`
-	UserName  string    `json:"user_name"`
+	Client   string    `json:"client"`
+	Group    ID        `json:"group"`
+	Id       int64     `json:"id"`
+	Model    string    `json:"model"`
+	QueuedAt time.Time `json:"queued_at"`
+
+	// Reason `memory` means that the model does not fit into memory beside the models in use, `slot` that all slots for
+	// parallel requests of the user or of the group are taken, `exclusive` that another user has exclusive access.
+	Reason    WaitReason `json:"reason"`
+	TimeoutAt time.Time  `json:"timeout_at"`
+	Upstream  *string    `json:"upstream,omitempty"`
+	User      ID         `json:"user"`
+	UserName  string     `json:"user_name"`
 }
 
 // Reason defines model for Reason.
@@ -921,20 +971,15 @@ type SharedUserEntry struct {
 
 // Status defines model for Status.
 type Status struct {
-	// AutoReserveCooldown A Go duration string such as `30m` or `2h`, greater than zero.
-	AutoReserveCooldown *Duration `json:"auto_reserve_cooldown,omitempty"`
+	Concurrency Concurrency `json:"concurrency"`
 
-	// AutoReserveHold The active Auto-Reserve hold, or null when the upstream is open to everyone.
-	AutoReserveHold *AutoReserveHold `json:"auto_reserve_hold"`
-	Concurrency     Concurrency      `json:"concurrency"`
-
-	// Groups Per-group contention, capacity, and Auto-Reserve status for all configured groups.
+	// Groups Capacity, queue, and access level of each group for all configured groups.
 	Groups      *[]GroupStatus `json:"groups,omitempty"`
 	Maintenance Maintenance    `json:"maintenance"`
 	Models      []Model        `json:"models"`
 	Now         time.Time      `json:"now"`
 
-	// Queue Requests currently waiting in group fair queues (admin only).
+	// Queue Requests which wait in the queues of all groups.
 	Queue    *[]QueuedRequest `json:"queue,omitempty"`
 	Requests []ActiveRequest  `json:"requests"`
 
@@ -1090,15 +1135,12 @@ type UsageTimeseries struct {
 
 // User defines model for User.
 type User struct {
-	// Access The user's Auto-Reserve and pause state. Maintenance is reported separately in `maintenance` and
-	// rejects every request while enabled.
+	// Access The user's access level and pause state. `allowed` is normal access. `waiting` means that another user has exclusive access.
+	// Maintenance is reported separately in `maintenance` and rejects every request while enabled.
 	Access       UserAccess `json:"access"`
 	ActiveModels *[]string  `json:"active_models,omitempty"`
 
-	// AutoReserveCooldown Present only when the user has a cooldown override. Omitted when following `policy.auto_reserve_cooldown`.
-	AutoReserveCooldown *Duration `json:"auto_reserve_cooldown,omitempty"`
-
-	// AvailableAt Earliest estimated time when the user can run inference. Absent when available now or indefinite.
+	// AvailableAt Latest time when the user can run inference again. Exclusive access of another user can end earlier. Absent when available now or indefinite.
 	AvailableAt *time.Time    `json:"available_at,omitempty"`
 	Budgets     *[]UserBudget `json:"budgets,omitempty"`
 	Clients     []Client      `json:"clients"`
@@ -1117,12 +1159,26 @@ type User struct {
 	SessionTokens   int64    `json:"session_tokens"`
 }
 
-// UserAccess The user's Auto-Reserve and pause state. Maintenance is reported separately in `maintenance` and
-// rejects every request while enabled.
+// UserAccess The user's access level and pause state. `allowed` is normal access. `waiting` means that another user has exclusive access.
+// Maintenance is reported separately in `maintenance` and rejects every request while enabled.
 type UserAccess string
 
 // UserRole defines model for User.Role.
 type UserRole string
+
+// UserAccessLevel defines model for UserAccessLevel.
+type UserAccessLevel struct {
+	// Level Requests of a higher level go first, and models which a `high` or `top` user uses stay in memory. A user who
+	// has waited for half of `queue_timeout` is next, whatever their level is. With `exclusive`, requests of other
+	// users do not start.
+	Level AccessLevel `json:"level"`
+
+	// Until When the level ends at the latest. It ends earlier when the user sends no request for 15 minutes. Omitted
+	// for `low`, which has no end.
+	Until    *time.Time `json:"until,omitempty"`
+	User     ID         `json:"user"`
+	UserName string     `json:"user_name"`
+}
 
 // UserBudget defines model for UserBudget.
 type UserBudget struct {
@@ -1175,6 +1231,10 @@ type UserUsage struct {
 	UserName        string  `json:"user_name"`
 }
 
+// WaitReason `memory` means that the model does not fit into memory beside the models in use, `slot` that all slots for
+// parallel requests of the user or of the group are taken, `exclusive` that another user has exclusive access.
+type WaitReason string
+
 // UserID defines model for UserID.
 type UserID = ID
 
@@ -1222,15 +1282,6 @@ type GetActivityParams struct {
 	PortalView *bool `form:"portal_view,omitempty" json:"portal_view,omitempty"`
 }
 
-// ReleaseAutoReserveParams defines parameters for ReleaseAutoReserve.
-type ReleaseAutoReserveParams struct {
-	// User Release only if this user is the holder. Without it, any holder's Auto-Reserve is released.
-	User *ID `form:"user,omitempty" json:"user,omitempty"`
-
-	// Group Target contention group ID (required when multiple groups are configured).
-	Group *ID `form:"group,omitempty" json:"group,omitempty"`
-}
-
 // PruneModelParams defines parameters for PruneModel.
 type PruneModelParams struct {
 	Model ModelID `form:"model" json:"model"`
@@ -1262,9 +1313,6 @@ type GetUsageParams struct {
 	TzOffsetMinutes *int          `form:"tz_offset_minutes,omitempty" json:"tz_offset_minutes,omitempty"`
 }
 
-// SetClientAutoReserveJSONRequestBody defines body for SetClientAutoReserve for application/json ContentType.
-type SetClientAutoReserveJSONRequestBody = ClientAutoReserveRequest
-
 // SetGroupCapacityJSONRequestBody defines body for SetGroupCapacity for application/json ContentType.
 type SetGroupCapacityJSONRequestBody = GroupCapacityRequest
 
@@ -1280,8 +1328,8 @@ type SetUserModelAccessJSONRequestBody = UserModelAccessRequest
 // RenameUserJSONRequestBody defines body for RenameUser for application/json ContentType.
 type RenameUserJSONRequestBody = RenameUserRequest
 
-// SetUserAutoReserveCooldownJSONRequestBody defines body for SetUserAutoReserveCooldown for application/json ContentType.
-type SetUserAutoReserveCooldownJSONRequestBody = AutoReserveCooldownRequest
+// SetAccessLevelJSONRequestBody defines body for SetAccessLevel for application/json ContentType.
+type SetAccessLevelJSONRequestBody = AccessLevelRequest
 
 // PauseUserJSONRequestBody defines body for PauseUser for application/json ContentType.
 type PauseUserJSONRequestBody = PauseRequest
@@ -1370,56 +1418,26 @@ type ClientInterface interface {
 	// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
 	GetActivity(ctx context.Context, id int64, params *GetActivityParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ReleaseAutoReserve Release the active Auto-Reserve hold.
-	//
-	// Opens the group to other users right away. The holder's running requests continue, and their next
-	// triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
-	//
-	// Corresponds with DELETE /auto-reserve (the `ReleaseAutoReserve` operationId).
-	ReleaseAutoReserve(ctx context.Context, params *ReleaseAutoReserveParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 	//
 	// Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
 	RevokeClientKey(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetClientAutoReserveWithBody Set whether requests of a client claim the server for its user.
-	//
-	// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-	// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-	// is released when none of their clients claims the server anymore.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
-	SetClientAutoReserveWithBody(ctx context.Context, id ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetClientAutoReserve Set whether requests of a client claim the server for its user.
-	//
-	// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-	// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-	// is released when none of their clients claims the server anymore.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
-	SetClientAutoReserve(ctx context.Context, id ID, body SetClientAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetConfig Return the effective configuration with secrets redacted.
 	//
 	// Corresponds with GET /config (the `GetConfig` operationId).
 	GetConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ResetGroupCapacity Reset a contention group back to its configured capacity and fair-queue limits.
+	// ResetGroupCapacity Reset a contention group back to its configured capacity and queue limits.
 	//
 	// Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
 	//
 	// Corresponds with DELETE /groups/{group}/capacity (the `ResetGroupCapacity` operationId).
 	ResetGroupCapacity(ctx context.Context, group ID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetGroupCapacityWithBody Set runtime concurrency and fair-queue limits for a contention group.
+	// SetGroupCapacityWithBody Set runtime concurrency and queue limits for a contention group.
 	//
-	// Overrides the configured concurrency limit and fair-queue settings for the named group and
+	// Overrides the configured concurrency limit and queue settings for the named group and
 	// persists the override in state.yaml. When the submitted values match the configured defaults,
 	// any existing override is removed.
 	//
@@ -1428,9 +1446,9 @@ type ClientInterface interface {
 	// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
 	SetGroupCapacityWithBody(ctx context.Context, group ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetGroupCapacity Set runtime concurrency and fair-queue limits for a contention group.
+	// SetGroupCapacity Set runtime concurrency and queue limits for a contention group.
 	//
-	// Overrides the configured concurrency limit and fair-queue settings for the named group and
+	// Overrides the configured concurrency limit and queue settings for the named group and
 	// persists the override in state.yaml. When the submitted values match the configured defaults,
 	// any existing override is removed.
 	//
@@ -1511,10 +1529,10 @@ type ClientInterface interface {
 	// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
 	GetOpenAPISpec(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AbortRequests Cancel in-flight and queued requests.
+	// AbortRequests Cancel running requests.
 	//
-	// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
-	// holder, if any, keep running or waiting.
+	// Requests which wait in the queue are not canceled. Except during maintenance, the requests of
+	// users with `high` or `top` access keep running, or only those of the user with `exclusive` access.
 	//
 	// Corresponds with DELETE /requests (the `AbortRequests` operationId).
 	AbortRequests(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1569,28 +1587,27 @@ type ClientInterface interface {
 	// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
 	RenameUser(ctx context.Context, user UserID, body RenameUserJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ResetUserAutoReserveCooldown Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
+	// SetAccessLevelWithBody Set the access level of a user in a group.
 	//
-	// Corresponds with DELETE /users/{user}/auto-reserve-cooldown (the `ResetUserAutoReserveCooldown` operationId).
-	ResetUserAutoReserveCooldown(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SetUserAutoReserveCooldownWithBody Set how long the server is held after a user's last triggering request.
-	//
-	// The change applies when the next triggering request ends, without extending a hold that is already running out.
+	// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+	// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+	// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 	//
 	// Takes any type of body and a specified content type.
 	//
-	// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
-	SetUserAutoReserveCooldownWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with PUT /users/{user}/access-level (the `SetAccessLevel` operationId).
+	SetAccessLevelWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetUserAutoReserveCooldown Set how long the server is held after a user's last triggering request.
+	// SetAccessLevel Set the access level of a user in a group.
 	//
-	// The change applies when the next triggering request ends, without extending a hold that is already running out.
+	// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+	// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+	// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 	//
 	// Takes a body of the `application/json` content type.
 	//
-	// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
-	SetUserAutoReserveCooldown(ctx context.Context, user UserID, body SetUserAutoReserveCooldownJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// Corresponds with PUT /users/{user}/access-level (the `SetAccessLevel` operationId).
+	SetAccessLevel(ctx context.Context, user UserID, body SetAccessLevelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ResetUserBudgets Reset all rolling usage budgets for one user.
 	//
@@ -1607,7 +1624,7 @@ type ClientInterface interface {
 
 	// PauseUserWithBody Pause a user's inference.
 	//
-	// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+	// Without `duration` the pause is indefinite. An access level above `normal` ends.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1616,7 +1633,7 @@ type ClientInterface interface {
 
 	// PauseUser Pause a user's inference.
 	//
-	// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+	// Without `duration` the pause is indefinite. An access level above `normal` ends.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1626,7 +1643,7 @@ type ClientInterface interface {
 	// GetUserPortalPreview Return the server-computed member portal status projection for one user.
 	//
 	// Used by the admin UI "View as user" preview so it shares the exact same server-side
-	// access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
+	// access, group, access level, and budget evaluation as /api/v1/me/status.
 	//
 	// Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
 	GetUserPortalPreview(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1662,71 +1679,11 @@ func (c *ControlClient) GetActivity(ctx context.Context, id int64, params *GetAc
 	return c.Client.Do(req)
 }
 
-// ReleaseAutoReserve Release the active Auto-Reserve hold.
-//
-// Opens the group to other users right away. The holder's running requests continue, and their next
-// triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
-//
-// Corresponds with DELETE /auto-reserve (the `ReleaseAutoReserve` operationId).
-func (c *ControlClient) ReleaseAutoReserve(ctx context.Context, params *ReleaseAutoReserveParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReleaseAutoReserveRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
 // RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 //
 // Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
 func (c *ControlClient) RevokeClientKey(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRevokeClientKeyRequest(c.Server, id)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetClientAutoReserveWithBody Set whether requests of a client claim the server for its user.
-//
-// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-// is released when none of their clients claims the server anymore.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
-func (c *ControlClient) SetClientAutoReserveWithBody(ctx context.Context, id ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetClientAutoReserveRequestWithBody(c.Server, id, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetClientAutoReserve Set whether requests of a client claim the server for its user.
-//
-// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-// is released when none of their clients claims the server anymore.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
-func (c *ControlClient) SetClientAutoReserve(ctx context.Context, id ID, body SetClientAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetClientAutoReserveRequest(c.Server, id, body)
 	if err != nil {
 		return nil, err
 	}
@@ -1752,7 +1709,7 @@ func (c *ControlClient) GetConfig(ctx context.Context, reqEditors ...RequestEdit
 	return c.Client.Do(req)
 }
 
-// ResetGroupCapacity Reset a contention group back to its configured capacity and fair-queue limits.
+// ResetGroupCapacity Reset a contention group back to its configured capacity and queue limits.
 //
 // Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
 //
@@ -1769,9 +1726,9 @@ func (c *ControlClient) ResetGroupCapacity(ctx context.Context, group ID, reqEdi
 	return c.Client.Do(req)
 }
 
-// SetGroupCapacityWithBody Set runtime concurrency and fair-queue limits for a contention group.
+// SetGroupCapacityWithBody Set runtime concurrency and queue limits for a contention group.
 //
-// Overrides the configured concurrency limit and fair-queue settings for the named group and
+// Overrides the configured concurrency limit and queue settings for the named group and
 // persists the override in state.yaml. When the submitted values match the configured defaults,
 // any existing override is removed.
 //
@@ -1790,9 +1747,9 @@ func (c *ControlClient) SetGroupCapacityWithBody(ctx context.Context, group ID, 
 	return c.Client.Do(req)
 }
 
-// SetGroupCapacity Set runtime concurrency and fair-queue limits for a contention group.
+// SetGroupCapacity Set runtime concurrency and queue limits for a contention group.
 //
-// Overrides the configured concurrency limit and fair-queue settings for the named group and
+// Overrides the configured concurrency limit and queue settings for the named group and
 // persists the override in state.yaml. When the submitted values match the configured defaults,
 // any existing override is removed.
 //
@@ -1983,10 +1940,10 @@ func (c *ControlClient) GetOpenAPISpec(ctx context.Context, reqEditors ...Reques
 	return c.Client.Do(req)
 }
 
-// AbortRequests Cancel in-flight and queued requests.
+// AbortRequests Cancel running requests.
 //
-// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
-// holder, if any, keep running or waiting.
+// Requests which wait in the queue are not canceled. Except during maintenance, the requests of
+// users with `high` or `top` access keep running, or only those of the user with `exclusive` access.
 //
 // Corresponds with DELETE /requests (the `AbortRequests` operationId).
 func (c *ControlClient) AbortRequests(ctx context.Context, params *AbortRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2121,30 +2078,17 @@ func (c *ControlClient) RenameUser(ctx context.Context, user UserID, body Rename
 	return c.Client.Do(req)
 }
 
-// ResetUserAutoReserveCooldown Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
+// SetAccessLevelWithBody Set the access level of a user in a group.
 //
-// Corresponds with DELETE /users/{user}/auto-reserve-cooldown (the `ResetUserAutoReserveCooldown` operationId).
-func (c *ControlClient) ResetUserAutoReserveCooldown(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewResetUserAutoReserveCooldownRequest(c.Server, user)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SetUserAutoReserveCooldownWithBody Set how long the server is held after a user's last triggering request.
-//
-// The change applies when the next triggering request ends, without extending a hold that is already running out.
+// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 //
 // Takes any type of body and a specified content type.
 //
-// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
-func (c *ControlClient) SetUserAutoReserveCooldownWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetUserAutoReserveCooldownRequestWithBody(c.Server, user, contentType, body)
+// Corresponds with PUT /users/{user}/access-level (the `SetAccessLevel` operationId).
+func (c *ControlClient) SetAccessLevelWithBody(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetAccessLevelRequestWithBody(c.Server, user, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2155,15 +2099,17 @@ func (c *ControlClient) SetUserAutoReserveCooldownWithBody(ctx context.Context, 
 	return c.Client.Do(req)
 }
 
-// SetUserAutoReserveCooldown Set how long the server is held after a user's last triggering request.
+// SetAccessLevel Set the access level of a user in a group.
 //
-// The change applies when the next triggering request ends, without extending a hold that is already running out.
+// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 //
 // Takes a body of the `application/json` content type.
 //
-// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
-func (c *ControlClient) SetUserAutoReserveCooldown(ctx context.Context, user UserID, body SetUserAutoReserveCooldownJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSetUserAutoReserveCooldownRequest(c.Server, user, body)
+// Corresponds with PUT /users/{user}/access-level (the `SetAccessLevel` operationId).
+func (c *ControlClient) SetAccessLevel(ctx context.Context, user UserID, body SetAccessLevelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetAccessLevelRequest(c.Server, user, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2209,7 +2155,7 @@ func (c *ControlClient) ResumeUser(ctx context.Context, user UserID, reqEditors 
 
 // PauseUserWithBody Pause a user's inference.
 //
-// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+// Without `duration` the pause is indefinite. An access level above `normal` ends.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2228,7 +2174,7 @@ func (c *ControlClient) PauseUserWithBody(ctx context.Context, user UserID, cont
 
 // PauseUser Pause a user's inference.
 //
-// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+// Without `duration` the pause is indefinite. An access level above `normal` ends.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2248,7 +2194,7 @@ func (c *ControlClient) PauseUser(ctx context.Context, user UserID, body PauseUs
 // GetUserPortalPreview Return the server-computed member portal status projection for one user.
 //
 // Used by the admin UI "View as user" preview so it shares the exact same server-side
-// access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
+// access, group, access level, and budget evaluation as /api/v1/me/status.
 //
 // Corresponds with GET /users/{user}/portal-preview (the `GetUserPortalPreview` operationId).
 func (c *ControlClient) GetUserPortalPreview(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2534,72 +2480,6 @@ func NewGetActivityRequest(server string, id int64, params *GetActivityParams) (
 	return req, nil
 }
 
-// NewReleaseAutoReserveRequest constructs an http.Request for the ReleaseAutoReserve method
-func NewReleaseAutoReserveRequest(server string, params *ReleaseAutoReserveParams) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/auto-reserve"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		// queryValues collects non-styled parameters (passthrough, JSON)
-		// that are safe to round-trip through url.Values.Encode().
-		queryValues := queryURL.Query()
-		// rawQueryFragments collects pre-encoded query fragments from
-		// styled parameters, preserving literal commas as delimiters
-		// per the OpenAPI spec (e.g. "color=blue,black,brown").
-		var rawQueryFragments []string
-
-		if params.User != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "user", *params.User, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.Group != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "group", *params.Group, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if encoded := queryValues.Encode(); encoded != "" {
-			rawQueryFragments = append(rawQueryFragments, encoded)
-		}
-		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
-	}
-
-	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
 // NewRevokeClientKeyRequest constructs an http.Request for the RevokeClientKey method
 func NewRevokeClientKeyRequest(server string, id ID) (*http.Request, error) {
 	var err error
@@ -2630,53 +2510,6 @@ func NewRevokeClientKeyRequest(server string, id ID) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	return req, nil
-}
-
-// NewSetClientAutoReserveRequest calls the generic SetClientAutoReserve builder with application/json body
-func NewSetClientAutoReserveRequest(server string, id ID, body SetClientAutoReserveJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewSetClientAutoReserveRequestWithBody(server, id, "application/json", bodyReader)
-}
-
-// NewSetClientAutoReserveRequestWithBody constructs an http.Request for the SetClientAutoReserve method, with any body, and a specified content type
-func NewSetClientAutoReserveRequestWithBody(server string, id ID, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/clients/" + pathParam0 + "/auto-reserve"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -3464,53 +3297,19 @@ func NewRenameUserRequestWithBody(server string, user UserID, contentType string
 	return req, nil
 }
 
-// NewResetUserAutoReserveCooldownRequest constructs an http.Request for the ResetUserAutoReserveCooldown method
-func NewResetUserAutoReserveCooldownRequest(server string, user UserID) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/users/" + pathParam0 + "/auto-reserve-cooldown"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewSetUserAutoReserveCooldownRequest calls the generic SetUserAutoReserveCooldown builder with application/json body
-func NewSetUserAutoReserveCooldownRequest(server string, user UserID, body SetUserAutoReserveCooldownJSONRequestBody) (*http.Request, error) {
+// NewSetAccessLevelRequest calls the generic SetAccessLevel builder with application/json body
+func NewSetAccessLevelRequest(server string, user UserID, body SetAccessLevelJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewSetUserAutoReserveCooldownRequestWithBody(server, user, "application/json", bodyReader)
+	return NewSetAccessLevelRequestWithBody(server, user, "application/json", bodyReader)
 }
 
-// NewSetUserAutoReserveCooldownRequestWithBody constructs an http.Request for the SetUserAutoReserveCooldown method, with any body, and a specified content type
-func NewSetUserAutoReserveCooldownRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
+// NewSetAccessLevelRequestWithBody constructs an http.Request for the SetAccessLevel method, with any body, and a specified content type
+func NewSetAccessLevelRequestWithBody(server string, user UserID, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -3525,7 +3324,7 @@ func NewSetUserAutoReserveCooldownRequestWithBody(server string, user UserID, co
 		return nil, err
 	}
 
-	operationPath := "/users/" + pathParam0 + "/auto-reserve-cooldown"
+	operationPath := "/users/" + pathParam0 + "/access-level"
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -3752,44 +3551,12 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /activity/{id} (the `GetActivity` operationId).
 	GetActivityWithResponse(ctx context.Context, id int64, params *GetActivityParams, reqEditors ...RequestEditorFn) (*GetActivityHTTPResponse, error)
 
-	// ReleaseAutoReserveWithResponse Release the active Auto-Reserve hold.
-	//
-	// Opens the group to other users right away. The holder's running requests continue, and their next
-	// triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with DELETE /auto-reserve (the `ReleaseAutoReserve` operationId).
-	ReleaseAutoReserveWithResponse(ctx context.Context, params *ReleaseAutoReserveParams, reqEditors ...RequestEditorFn) (*ReleaseAutoReserveHTTPResponse, error)
-
 	// RevokeClientKeyWithResponse Revoke a runtime-created API key client belonging to any user.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /clients/{id} (the `RevokeClientKey` operationId).
 	RevokeClientKeyWithResponse(ctx context.Context, id ID, reqEditors ...RequestEditorFn) (*RevokeClientKeyHTTPResponse, error)
-
-	// SetClientAutoReserveWithBodyWithResponse Set whether requests of a client claim the server for its user.
-	//
-	// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-	// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-	// is released when none of their clients claims the server anymore.
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
-	SetClientAutoReserveWithBodyWithResponse(ctx context.Context, id ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetClientAutoReserveHTTPResponse, error)
-
-	// SetClientAutoReserveWithResponse Set whether requests of a client claim the server for its user.
-	//
-	// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-	// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-	// is released when none of their clients claims the server anymore.
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
-	SetClientAutoReserveWithResponse(ctx context.Context, id ID, body SetClientAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetClientAutoReserveHTTPResponse, error)
 
 	// GetConfigWithResponse Return the effective configuration with secrets redacted.
 	//
@@ -3798,7 +3565,7 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /config (the `GetConfig` operationId).
 	GetConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetConfigHTTPResponse, error)
 
-	// ResetGroupCapacityWithResponse Reset a contention group back to its configured capacity and fair-queue limits.
+	// ResetGroupCapacityWithResponse Reset a contention group back to its configured capacity and queue limits.
 	//
 	// Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
 	//
@@ -3807,9 +3574,9 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with DELETE /groups/{group}/capacity (the `ResetGroupCapacity` operationId).
 	ResetGroupCapacityWithResponse(ctx context.Context, group ID, reqEditors ...RequestEditorFn) (*ResetGroupCapacityHTTPResponse, error)
 
-	// SetGroupCapacityWithBodyWithResponse Set runtime concurrency and fair-queue limits for a contention group.
+	// SetGroupCapacityWithBodyWithResponse Set runtime concurrency and queue limits for a contention group.
 	//
-	// Overrides the configured concurrency limit and fair-queue settings for the named group and
+	// Overrides the configured concurrency limit and queue settings for the named group and
 	// persists the override in state.yaml. When the submitted values match the configured defaults,
 	// any existing override is removed.
 	//
@@ -3818,9 +3585,9 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /groups/{group}/capacity (the `SetGroupCapacity` operationId).
 	SetGroupCapacityWithBodyWithResponse(ctx context.Context, group ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetGroupCapacityHTTPResponse, error)
 
-	// SetGroupCapacityWithResponse Set runtime concurrency and fair-queue limits for a contention group.
+	// SetGroupCapacityWithResponse Set runtime concurrency and queue limits for a contention group.
 	//
-	// Overrides the configured concurrency limit and fair-queue settings for the named group and
+	// Overrides the configured concurrency limit and queue settings for the named group and
 	// persists the override in state.yaml. When the submitted values match the configured defaults,
 	// any existing override is removed.
 	//
@@ -3909,10 +3676,10 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /openapi.yaml (the `GetOpenAPISpec` operationId).
 	GetOpenAPISpecWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOpenAPISpecHTTPResponse, error)
 
-	// AbortRequestsWithResponse Cancel in-flight and queued requests.
+	// AbortRequestsWithResponse Cancel running requests.
 	//
-	// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
-	// holder, if any, keep running or waiting.
+	// Requests which wait in the queue are not canceled. Except during maintenance, the requests of
+	// users with `high` or `top` access keep running, or only those of the user with `exclusive` access.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -3979,30 +3746,27 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PATCH /users/{user} (the `RenameUser` operationId).
 	RenameUserWithResponse(ctx context.Context, user UserID, body RenameUserJSONRequestBody, reqEditors ...RequestEditorFn) (*RenameUserHTTPResponse, error)
 
-	// ResetUserAutoReserveCooldownWithResponse Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
+	// SetAccessLevelWithBodyWithResponse Set the access level of a user in a group.
 	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with DELETE /users/{user}/auto-reserve-cooldown (the `ResetUserAutoReserveCooldown` operationId).
-	ResetUserAutoReserveCooldownWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserAutoReserveCooldownHTTPResponse, error)
-
-	// SetUserAutoReserveCooldownWithBodyWithResponse Set how long the server is held after a user's last triggering request.
-	//
-	// The change applies when the next triggering request ends, without extending a hold that is already running out.
+	// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+	// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+	// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
-	SetUserAutoReserveCooldownWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserAutoReserveCooldownHTTPResponse, error)
+	// Corresponds with PUT /users/{user}/access-level (the `SetAccessLevel` operationId).
+	SetAccessLevelWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetAccessLevelHTTPResponse, error)
 
-	// SetUserAutoReserveCooldownWithResponse Set how long the server is held after a user's last triggering request.
+	// SetAccessLevelWithResponse Set the access level of a user in a group.
 	//
-	// The change applies when the next triggering request ends, without extending a hold that is already running out.
+	// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+	// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+	// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
-	// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
-	SetUserAutoReserveCooldownWithResponse(ctx context.Context, user UserID, body SetUserAutoReserveCooldownJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserAutoReserveCooldownHTTPResponse, error)
+	// Corresponds with PUT /users/{user}/access-level (the `SetAccessLevel` operationId).
+	SetAccessLevelWithResponse(ctx context.Context, user UserID, body SetAccessLevelJSONRequestBody, reqEditors ...RequestEditorFn) (*SetAccessLevelHTTPResponse, error)
 
 	// ResetUserBudgetsWithResponse Reset all rolling usage budgets for one user.
 	//
@@ -4023,7 +3787,7 @@ type ClientWithResponsesInterface interface {
 
 	// PauseUserWithBodyWithResponse Pause a user's inference.
 	//
-	// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+	// Without `duration` the pause is indefinite. An access level above `normal` ends.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4032,7 +3796,7 @@ type ClientWithResponsesInterface interface {
 
 	// PauseUserWithResponse Pause a user's inference.
 	//
-	// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+	// Without `duration` the pause is indefinite. An access level above `normal` ends.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4042,7 +3806,7 @@ type ClientWithResponsesInterface interface {
 	// GetUserPortalPreviewWithResponse Return the server-computed member portal status projection for one user.
 	//
 	// Used by the admin UI "View as user" preview so it shares the exact same server-side
-	// access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
+	// access, group, access level, and budget evaluation as /api/v1/me/status.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -4153,54 +3917,6 @@ func (r GetActivityHTTPResponse) ContentType() string {
 	return ""
 }
 
-type ReleaseAutoReserveHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON400 the response for an HTTP 400 `application/json` response
-	JSON400 *BadRequest
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
-}
-
-// GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r ReleaseAutoReserveHTTPResponse) GetJSON400() *BadRequest {
-	return r.JSON400
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r ReleaseAutoReserveHTTPResponse) GetJSON404() *NotFound {
-	return r.JSON404
-}
-
-// GetBody returns the raw response body bytes
-func (r ReleaseAutoReserveHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r ReleaseAutoReserveHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r ReleaseAutoReserveHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ReleaseAutoReserveHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
 type RevokeClientKeyHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4243,54 +3959,6 @@ func (r RevokeClientKeyHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r RevokeClientKeyHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type SetClientAutoReserveHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON400 the response for an HTTP 400 `application/json` response
-	JSON400 *BadRequest
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
-}
-
-// GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r SetClientAutoReserveHTTPResponse) GetJSON400() *BadRequest {
-	return r.JSON400
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r SetClientAutoReserveHTTPResponse) GetJSON404() *NotFound {
-	return r.JSON404
-}
-
-// GetBody returns the raw response body bytes
-func (r SetClientAutoReserveHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r SetClientAutoReserveHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r SetClientAutoReserveHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetClientAutoReserveHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -5113,48 +4781,7 @@ func (r RenameUserHTTPResponse) ContentType() string {
 	return ""
 }
 
-type ResetUserAutoReserveCooldownHTTPResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r ResetUserAutoReserveCooldownHTTPResponse) GetJSON404() *NotFound {
-	return r.JSON404
-}
-
-// GetBody returns the raw response body bytes
-func (r ResetUserAutoReserveCooldownHTTPResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r ResetUserAutoReserveCooldownHTTPResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r ResetUserAutoReserveCooldownHTTPResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ResetUserAutoReserveCooldownHTTPResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type SetUserAutoReserveCooldownHTTPResponse struct {
+type SetAccessLevelHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON400 the response for an HTTP 400 `application/json` response
@@ -5164,22 +4791,22 @@ type SetUserAutoReserveCooldownHTTPResponse struct {
 }
 
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
-func (r SetUserAutoReserveCooldownHTTPResponse) GetJSON400() *BadRequest {
+func (r SetAccessLevelHTTPResponse) GetJSON400() *BadRequest {
 	return r.JSON400
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r SetUserAutoReserveCooldownHTTPResponse) GetJSON404() *NotFound {
+func (r SetAccessLevelHTTPResponse) GetJSON404() *NotFound {
 	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
-func (r SetUserAutoReserveCooldownHTTPResponse) GetBody() []byte {
+func (r SetAccessLevelHTTPResponse) GetBody() []byte {
 	return r.Body
 }
 
 // Status returns HTTPResponse.Status
-func (r SetUserAutoReserveCooldownHTTPResponse) Status() string {
+func (r SetAccessLevelHTTPResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -5187,7 +4814,7 @@ func (r SetUserAutoReserveCooldownHTTPResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r SetUserAutoReserveCooldownHTTPResponse) StatusCode() int {
+func (r SetAccessLevelHTTPResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -5195,7 +4822,7 @@ func (r SetUserAutoReserveCooldownHTTPResponse) StatusCode() int {
 }
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r SetUserAutoReserveCooldownHTTPResponse) ContentType() string {
+func (r SetAccessLevelHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -5413,22 +5040,6 @@ func (c *ClientWithResponses) GetActivityWithResponse(ctx context.Context, id in
 	return ParseGetActivityHTTPResponse(rsp)
 }
 
-// ReleaseAutoReserveWithResponse Release the active Auto-Reserve hold.
-//
-// Opens the group to other users right away. The holder's running requests continue, and their next
-// triggering request claims the group again. Turn Auto-Reserve off for the client to prevent that.
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with DELETE /auto-reserve (the `ReleaseAutoReserve` operationId).
-func (c *ClientWithResponses) ReleaseAutoReserveWithResponse(ctx context.Context, params *ReleaseAutoReserveParams, reqEditors ...RequestEditorFn) (*ReleaseAutoReserveHTTPResponse, error) {
-	rsp, err := c.ReleaseAutoReserve(ctx, params, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseReleaseAutoReserveHTTPResponse(rsp)
-}
-
 // RevokeClientKeyWithResponse Revoke a runtime-created API key client belonging to any user.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -5440,40 +5051,6 @@ func (c *ClientWithResponses) RevokeClientKeyWithResponse(ctx context.Context, i
 		return nil, err
 	}
 	return ParseRevokeClientKeyHTTPResponse(rsp)
-}
-
-// SetClientAutoReserveWithBodyWithResponse Set whether requests of a client claim the server for its user.
-//
-// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-// is released when none of their clients claims the server anymore.
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
-func (c *ClientWithResponses) SetClientAutoReserveWithBodyWithResponse(ctx context.Context, id ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetClientAutoReserveHTTPResponse, error) {
-	rsp, err := c.SetClientAutoReserveWithBody(ctx, id, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSetClientAutoReserveHTTPResponse(rsp)
-}
-
-// SetClientAutoReserveWithResponse Set whether requests of a client claim the server for its user.
-//
-// Works for clients from the config file, auto-provisioned clients, and portal API keys. The value is
-// stored in state.yaml only while it differs from `clients.<id>.auto_reserve`. The user's active hold
-// is released when none of their clients claims the server anymore.
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /clients/{id}/auto-reserve (the `SetClientAutoReserve` operationId).
-func (c *ClientWithResponses) SetClientAutoReserveWithResponse(ctx context.Context, id ID, body SetClientAutoReserveJSONRequestBody, reqEditors ...RequestEditorFn) (*SetClientAutoReserveHTTPResponse, error) {
-	rsp, err := c.SetClientAutoReserve(ctx, id, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSetClientAutoReserveHTTPResponse(rsp)
 }
 
 // GetConfigWithResponse Return the effective configuration with secrets redacted.
@@ -5489,7 +5066,7 @@ func (c *ClientWithResponses) GetConfigWithResponse(ctx context.Context, reqEdit
 	return ParseGetConfigHTTPResponse(rsp)
 }
 
-// ResetGroupCapacityWithResponse Reset a contention group back to its configured capacity and fair-queue limits.
+// ResetGroupCapacityWithResponse Reset a contention group back to its configured capacity and queue limits.
 //
 // Removes any persisted runtime capacity override for the named group. Idempotent for known groups.
 //
@@ -5504,9 +5081,9 @@ func (c *ClientWithResponses) ResetGroupCapacityWithResponse(ctx context.Context
 	return ParseResetGroupCapacityHTTPResponse(rsp)
 }
 
-// SetGroupCapacityWithBodyWithResponse Set runtime concurrency and fair-queue limits for a contention group.
+// SetGroupCapacityWithBodyWithResponse Set runtime concurrency and queue limits for a contention group.
 //
-// Overrides the configured concurrency limit and fair-queue settings for the named group and
+// Overrides the configured concurrency limit and queue settings for the named group and
 // persists the override in state.yaml. When the submitted values match the configured defaults,
 // any existing override is removed.
 //
@@ -5521,9 +5098,9 @@ func (c *ClientWithResponses) SetGroupCapacityWithBodyWithResponse(ctx context.C
 	return ParseSetGroupCapacityHTTPResponse(rsp)
 }
 
-// SetGroupCapacityWithResponse Set runtime concurrency and fair-queue limits for a contention group.
+// SetGroupCapacityWithResponse Set runtime concurrency and queue limits for a contention group.
 //
-// Overrides the configured concurrency limit and fair-queue settings for the named group and
+// Overrides the configured concurrency limit and queue settings for the named group and
 // persists the override in state.yaml. When the submitted values match the configured defaults,
 // any existing override is removed.
 //
@@ -5678,10 +5255,10 @@ func (c *ClientWithResponses) GetOpenAPISpecWithResponse(ctx context.Context, re
 	return ParseGetOpenAPISpecHTTPResponse(rsp)
 }
 
-// AbortRequestsWithResponse Cancel in-flight and queued requests.
+// AbortRequestsWithResponse Cancel running requests.
 //
-// During maintenance every in-flight and queued request is canceled. Otherwise the requests of the Auto-Reserve
-// holder, if any, keep running or waiting.
+// Requests which wait in the queue are not canceled. Except during maintenance, the requests of
+// users with `high` or `top` access keep running, or only those of the user with `exclusive` access.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -5796,47 +5373,38 @@ func (c *ClientWithResponses) RenameUserWithResponse(ctx context.Context, user U
 	return ParseRenameUserHTTPResponse(rsp)
 }
 
-// ResetUserAutoReserveCooldownWithResponse Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
+// SetAccessLevelWithBodyWithResponse Set the access level of a user in a group.
 //
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with DELETE /users/{user}/auto-reserve-cooldown (the `ResetUserAutoReserveCooldown` operationId).
-func (c *ClientWithResponses) ResetUserAutoReserveCooldownWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserAutoReserveCooldownHTTPResponse, error) {
-	rsp, err := c.ResetUserAutoReserveCooldown(ctx, user, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseResetUserAutoReserveCooldownHTTPResponse(rsp)
-}
-
-// SetUserAutoReserveCooldownWithBodyWithResponse Set how long the server is held after a user's last triggering request.
-//
-// The change applies when the next triggering request ends, without extending a hold that is already running out.
+// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
-func (c *ClientWithResponses) SetUserAutoReserveCooldownWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetUserAutoReserveCooldownHTTPResponse, error) {
-	rsp, err := c.SetUserAutoReserveCooldownWithBody(ctx, user, contentType, body, reqEditors...)
+// Corresponds with PUT /users/{user}/access-level (the `SetAccessLevel` operationId).
+func (c *ClientWithResponses) SetAccessLevelWithBodyWithResponse(ctx context.Context, user UserID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetAccessLevelHTTPResponse, error) {
+	rsp, err := c.SetAccessLevelWithBody(ctx, user, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetUserAutoReserveCooldownHTTPResponse(rsp)
+	return ParseSetAccessLevelHTTPResponse(rsp)
 }
 
-// SetUserAutoReserveCooldownWithResponse Set how long the server is held after a user's last triggering request.
+// SetAccessLevelWithResponse Set the access level of a user in a group.
 //
-// The change applies when the next triggering request ends, without extending a hold that is already running out.
+// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
+// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
-// Corresponds with PUT /users/{user}/auto-reserve-cooldown (the `SetUserAutoReserveCooldown` operationId).
-func (c *ClientWithResponses) SetUserAutoReserveCooldownWithResponse(ctx context.Context, user UserID, body SetUserAutoReserveCooldownJSONRequestBody, reqEditors ...RequestEditorFn) (*SetUserAutoReserveCooldownHTTPResponse, error) {
-	rsp, err := c.SetUserAutoReserveCooldown(ctx, user, body, reqEditors...)
+// Corresponds with PUT /users/{user}/access-level (the `SetAccessLevel` operationId).
+func (c *ClientWithResponses) SetAccessLevelWithResponse(ctx context.Context, user UserID, body SetAccessLevelJSONRequestBody, reqEditors ...RequestEditorFn) (*SetAccessLevelHTTPResponse, error) {
+	rsp, err := c.SetAccessLevel(ctx, user, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseSetUserAutoReserveCooldownHTTPResponse(rsp)
+	return ParseSetAccessLevelHTTPResponse(rsp)
 }
 
 // ResetUserBudgetsWithResponse Reset all rolling usage budgets for one user.
@@ -5870,7 +5438,7 @@ func (c *ClientWithResponses) ResumeUserWithResponse(ctx context.Context, user U
 
 // PauseUserWithBodyWithResponse Pause a user's inference.
 //
-// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+// Without `duration` the pause is indefinite. An access level above `normal` ends.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5885,7 +5453,7 @@ func (c *ClientWithResponses) PauseUserWithBodyWithResponse(ctx context.Context,
 
 // PauseUserWithResponse Pause a user's inference.
 //
-// Without `duration` the pause is indefinite. An active Auto-Reserve held by the user is released.
+// Without `duration` the pause is indefinite. An access level above `normal` ends.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5901,7 +5469,7 @@ func (c *ClientWithResponses) PauseUserWithResponse(ctx context.Context, user Us
 // GetUserPortalPreviewWithResponse Return the server-computed member portal status projection for one user.
 //
 // Used by the admin UI "View as user" preview so it shares the exact same server-side
-// access, group, Auto-Reserve, and budget evaluation as /api/v1/me/status.
+// access, group, access level, and budget evaluation as /api/v1/me/status.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -5987,42 +5555,6 @@ func ParseGetActivityHTTPResponse(rsp *http.Response) (*GetActivityHTTPResponse,
 	return response, nil
 }
 
-// ParseReleaseAutoReserveHTTPResponse parses an HTTP response from a ReleaseAutoReserveWithResponse call
-func ParseReleaseAutoReserveHTTPResponse(rsp *http.Response) (*ReleaseAutoReserveHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &ReleaseAutoReserveHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
-		var dest BadRequest
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON400 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	}
-
-	return response, nil
-}
-
 // ParseRevokeClientKeyHTTPResponse parses an HTTP response from a RevokeClientKeyWithResponse call
 func ParseRevokeClientKeyHTTPResponse(rsp *http.Response) (*RevokeClientKeyHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -6032,42 +5564,6 @@ func ParseRevokeClientKeyHTTPResponse(rsp *http.Response) (*RevokeClientKeyHTTPR
 	}
 
 	response := &RevokeClientKeyHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
-		var dest BadRequest
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON400 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseSetClientAutoReserveHTTPResponse parses an HTTP response from a SetClientAutoReserveWithResponse call
-func ParseSetClientAutoReserveHTTPResponse(rsp *http.Response) (*SetClientAutoReserveHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &SetClientAutoReserveHTTPResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -6677,44 +6173,15 @@ func ParseRenameUserHTTPResponse(rsp *http.Response) (*RenameUserHTTPResponse, e
 	return response, nil
 }
 
-// ParseResetUserAutoReserveCooldownHTTPResponse parses an HTTP response from a ResetUserAutoReserveCooldownWithResponse call
-func ParseResetUserAutoReserveCooldownHTTPResponse(rsp *http.Response) (*ResetUserAutoReserveCooldownHTTPResponse, error) {
+// ParseSetAccessLevelHTTPResponse parses an HTTP response from a SetAccessLevelWithResponse call
+func ParseSetAccessLevelHTTPResponse(rsp *http.Response) (*SetAccessLevelHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ResetUserAutoReserveCooldownHTTPResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseSetUserAutoReserveCooldownHTTPResponse parses an HTTP response from a SetUserAutoReserveCooldownWithResponse call
-func ParseSetUserAutoReserveCooldownHTTPResponse(rsp *http.Response) (*SetUserAutoReserveCooldownHTTPResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &SetUserAutoReserveCooldownHTTPResponse{
+	response := &SetAccessLevelHTTPResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -6884,22 +6351,16 @@ type ServerInterface interface {
 	// GetActivity Return one retained request record by ID.
 	// (GET /activity/{id})
 	GetActivity(w http.ResponseWriter, r *http.Request, id int64, params GetActivityParams)
-	// ReleaseAutoReserve Release the active Auto-Reserve hold.
-	// (DELETE /auto-reserve)
-	ReleaseAutoReserve(w http.ResponseWriter, r *http.Request, params ReleaseAutoReserveParams)
 	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 	// (DELETE /clients/{id})
 	RevokeClientKey(w http.ResponseWriter, r *http.Request, id ID)
-	// SetClientAutoReserve Set whether requests of a client claim the server for its user.
-	// (PUT /clients/{id}/auto-reserve)
-	SetClientAutoReserve(w http.ResponseWriter, r *http.Request, id ID)
 	// GetConfig Return the effective configuration with secrets redacted.
 	// (GET /config)
 	GetConfig(w http.ResponseWriter, r *http.Request)
-	// ResetGroupCapacity Reset a contention group back to its configured capacity and fair-queue limits.
+	// ResetGroupCapacity Reset a contention group back to its configured capacity and queue limits.
 	// (DELETE /groups/{group}/capacity)
 	ResetGroupCapacity(w http.ResponseWriter, r *http.Request, group ID)
-	// SetGroupCapacity Set runtime concurrency and fair-queue limits for a contention group.
+	// SetGroupCapacity Set runtime concurrency and queue limits for a contention group.
 	// (PUT /groups/{group}/capacity)
 	SetGroupCapacity(w http.ResponseWriter, r *http.Request, group ID)
 	// DisableMaintenance End maintenance drain mode.
@@ -6923,7 +6384,7 @@ type ServerInterface interface {
 	// GetOpenAPISpec This OpenAPI document.
 	// (GET /openapi.yaml)
 	GetOpenAPISpec(w http.ResponseWriter, r *http.Request)
-	// AbortRequests Cancel in-flight and queued requests.
+	// AbortRequests Cancel running requests.
 	// (DELETE /requests)
 	AbortRequests(w http.ResponseWriter, r *http.Request, params AbortRequestsParams)
 	// CancelRequest Cancel one in-flight or queued request.
@@ -6944,12 +6405,9 @@ type ServerInterface interface {
 	// RenameUser Rename an auto-provisioned user.
 	// (PATCH /users/{user})
 	RenameUser(w http.ResponseWriter, r *http.Request, user UserID)
-	// ResetUserAutoReserveCooldown Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
-	// (DELETE /users/{user}/auto-reserve-cooldown)
-	ResetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request, user UserID)
-	// SetUserAutoReserveCooldown Set how long the server is held after a user's last triggering request.
-	// (PUT /users/{user}/auto-reserve-cooldown)
-	SetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request, user UserID)
+	// SetAccessLevel Set the access level of a user in a group.
+	// (PUT /users/{user}/access-level)
+	SetAccessLevel(w http.ResponseWriter, r *http.Request, user UserID)
 	// ResetUserBudgets Reset all rolling usage budgets for one user.
 	// (POST /users/{user}/budgets/reset)
 	ResetUserBudgets(w http.ResponseWriter, r *http.Request, user UserID)
@@ -7217,52 +6675,6 @@ func (siw *ServerInterfaceWrapper) GetActivity(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
-// ReleaseAutoReserve operation middleware
-func (siw *ServerInterfaceWrapper) ReleaseAutoReserve(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// Parameter object where we will unmarshal all parameters from the context
-	var params ReleaseAutoReserveParams
-
-	// ------------- Optional query parameter "user" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "user", r.URL.Query(), &params.User, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
-		}
-		return
-	}
-
-	// ------------- Optional query parameter "group" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "group", r.URL.Query(), &params.Group, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "group"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "group", Err: err})
-		}
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ReleaseAutoReserve(w, r, params)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
 // RevokeClientKey operation middleware
 func (siw *ServerInterfaceWrapper) RevokeClientKey(w http.ResponseWriter, r *http.Request) {
 
@@ -7280,32 +6692,6 @@ func (siw *ServerInterfaceWrapper) RevokeClientKey(w http.ResponseWriter, r *htt
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RevokeClientKey(w, r, id)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// SetClientAutoReserve operation middleware
-func (siw *ServerInterfaceWrapper) SetClientAutoReserve(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// ------------- Path parameter "id" -------------
-	var id ID
-
-	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SetClientAutoReserve(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7819,8 +7205,8 @@ func (siw *ServerInterfaceWrapper) RenameUser(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
-// ResetUserAutoReserveCooldown operation middleware
-func (siw *ServerInterfaceWrapper) ResetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request) {
+// SetAccessLevel operation middleware
+func (siw *ServerInterfaceWrapper) SetAccessLevel(w http.ResponseWriter, r *http.Request) {
 
 	var err error
 	_ = err
@@ -7835,33 +7221,7 @@ func (siw *ServerInterfaceWrapper) ResetUserAutoReserveCooldown(w http.ResponseW
 	}
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ResetUserAutoReserveCooldown(w, r, user)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// SetUserAutoReserveCooldown operation middleware
-func (siw *ServerInterfaceWrapper) SetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// ------------- Path parameter "user" -------------
-	var user UserID
-
-	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SetUserAutoReserveCooldown(w, r, user)
+		siw.Handler.SetAccessLevel(w, r, user)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8104,17 +7464,14 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/config", wrapper.GetConfig)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/maintenance", wrapper.DisableMaintenance)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/maintenance", wrapper.EnableMaintenance)
-	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/auto-reserve", wrapper.ReleaseAutoReserve)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}", wrapper.DeleteUser)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/users/{user}", wrapper.RenameUser)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/access-level", wrapper.SetAccessLevel)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/pause", wrapper.ResumeUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/pause", wrapper.PauseUser)
-	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/auto-reserve-cooldown", wrapper.ResetUserAutoReserveCooldown)
-	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/auto-reserve-cooldown", wrapper.SetUserAutoReserveCooldown)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users/{user}/budgets/reset", wrapper.ResetUserBudgets)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/users/{user}/portal-preview", wrapper.GetUserPortalPreview)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clients/{id}", wrapper.RevokeClientKey)
-	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/clients/{id}/auto-reserve", wrapper.SetClientAutoReserve)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/models", wrapper.PruneModel)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models", wrapper.SetModelAccess)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/models/access", wrapper.SetUserModelAccess)
@@ -8222,50 +7579,6 @@ func (response GetActivity404JSONResponse) VisitGetActivityResponse(w http.Respo
 	return err
 }
 
-type ReleaseAutoReserveRequestObject struct {
-	Params ReleaseAutoReserveParams
-}
-
-type ReleaseAutoReserveResponseObject interface {
-	VisitReleaseAutoReserveResponse(w http.ResponseWriter) error
-}
-
-type ReleaseAutoReserve204Response struct {
-}
-
-func (response ReleaseAutoReserve204Response) VisitReleaseAutoReserveResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type ReleaseAutoReserve400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response ReleaseAutoReserve400JSONResponse) VisitReleaseAutoReserveResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type ReleaseAutoReserve404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response ReleaseAutoReserve404JSONResponse) VisitReleaseAutoReserveResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
 type RevokeClientKeyRequestObject struct {
 	Id ID `json:"id"`
 }
@@ -8299,51 +7612,6 @@ func (response RevokeClientKey400JSONResponse) VisitRevokeClientKeyResponse(w ht
 type RevokeClientKey404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response RevokeClientKey404JSONResponse) VisitRevokeClientKeyResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetClientAutoReserveRequestObject struct {
-	Id   ID `json:"id"`
-	Body *SetClientAutoReserveJSONRequestBody
-}
-
-type SetClientAutoReserveResponseObject interface {
-	VisitSetClientAutoReserveResponse(w http.ResponseWriter) error
-}
-
-type SetClientAutoReserve204Response struct {
-}
-
-func (response SetClientAutoReserve204Response) VisitSetClientAutoReserveResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type SetClientAutoReserve400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response SetClientAutoReserve400JSONResponse) VisitSetClientAutoReserveResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(400)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetClientAutoReserve404JSONResponse struct{ NotFoundJSONResponse }
-
-func (response SetClientAutoReserve404JSONResponse) VisitSetClientAutoReserveResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -9042,56 +8310,26 @@ func (response RenameUser409JSONResponse) VisitRenameUserResponse(w http.Respons
 	return err
 }
 
-type ResetUserAutoReserveCooldownRequestObject struct {
+type SetAccessLevelRequestObject struct {
 	User UserID `json:"user"`
+	Body *SetAccessLevelJSONRequestBody
 }
 
-type ResetUserAutoReserveCooldownResponseObject interface {
-	VisitResetUserAutoReserveCooldownResponse(w http.ResponseWriter) error
+type SetAccessLevelResponseObject interface {
+	VisitSetAccessLevelResponse(w http.ResponseWriter) error
 }
 
-type ResetUserAutoReserveCooldown204Response struct {
+type SetAccessLevel204Response struct {
 }
 
-func (response ResetUserAutoReserveCooldown204Response) VisitResetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
+func (response SetAccessLevel204Response) VisitSetAccessLevelResponse(w http.ResponseWriter) error {
 	w.WriteHeader(204)
 	return nil
 }
 
-type ResetUserAutoReserveCooldown404JSONResponse struct{ NotFoundJSONResponse }
+type SetAccessLevel400JSONResponse struct{ BadRequestJSONResponse }
 
-func (response ResetUserAutoReserveCooldown404JSONResponse) VisitResetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type SetUserAutoReserveCooldownRequestObject struct {
-	User UserID `json:"user"`
-	Body *SetUserAutoReserveCooldownJSONRequestBody
-}
-
-type SetUserAutoReserveCooldownResponseObject interface {
-	VisitSetUserAutoReserveCooldownResponse(w http.ResponseWriter) error
-}
-
-type SetUserAutoReserveCooldown204Response struct {
-}
-
-func (response SetUserAutoReserveCooldown204Response) VisitSetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
-	w.WriteHeader(204)
-	return nil
-}
-
-type SetUserAutoReserveCooldown400JSONResponse struct{ BadRequestJSONResponse }
-
-func (response SetUserAutoReserveCooldown400JSONResponse) VisitSetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
+func (response SetAccessLevel400JSONResponse) VisitSetAccessLevelResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
@@ -9103,9 +8341,9 @@ func (response SetUserAutoReserveCooldown400JSONResponse) VisitSetUserAutoReserv
 	return err
 }
 
-type SetUserAutoReserveCooldown404JSONResponse struct{ NotFoundJSONResponse }
+type SetAccessLevel404JSONResponse struct{ NotFoundJSONResponse }
 
-func (response SetUserAutoReserveCooldown404JSONResponse) VisitSetUserAutoReserveCooldownResponse(w http.ResponseWriter) error {
+func (response SetAccessLevel404JSONResponse) VisitSetAccessLevelResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
@@ -9280,22 +8518,16 @@ type StrictServerInterface interface {
 	// GetActivity Return one retained request record by ID.
 	// (GET /activity/{id})
 	GetActivity(ctx context.Context, request GetActivityRequestObject) (GetActivityResponseObject, error)
-	// ReleaseAutoReserve Release the active Auto-Reserve hold.
-	// (DELETE /auto-reserve)
-	ReleaseAutoReserve(ctx context.Context, request ReleaseAutoReserveRequestObject) (ReleaseAutoReserveResponseObject, error)
 	// RevokeClientKey Revoke a runtime-created API key client belonging to any user.
 	// (DELETE /clients/{id})
 	RevokeClientKey(ctx context.Context, request RevokeClientKeyRequestObject) (RevokeClientKeyResponseObject, error)
-	// SetClientAutoReserve Set whether requests of a client claim the server for its user.
-	// (PUT /clients/{id}/auto-reserve)
-	SetClientAutoReserve(ctx context.Context, request SetClientAutoReserveRequestObject) (SetClientAutoReserveResponseObject, error)
 	// GetConfig Return the effective configuration with secrets redacted.
 	// (GET /config)
 	GetConfig(ctx context.Context, request GetConfigRequestObject) (GetConfigResponseObject, error)
-	// ResetGroupCapacity Reset a contention group back to its configured capacity and fair-queue limits.
+	// ResetGroupCapacity Reset a contention group back to its configured capacity and queue limits.
 	// (DELETE /groups/{group}/capacity)
 	ResetGroupCapacity(ctx context.Context, request ResetGroupCapacityRequestObject) (ResetGroupCapacityResponseObject, error)
-	// SetGroupCapacity Set runtime concurrency and fair-queue limits for a contention group.
+	// SetGroupCapacity Set runtime concurrency and queue limits for a contention group.
 	// (PUT /groups/{group}/capacity)
 	SetGroupCapacity(ctx context.Context, request SetGroupCapacityRequestObject) (SetGroupCapacityResponseObject, error)
 	// DisableMaintenance End maintenance drain mode.
@@ -9319,7 +8551,7 @@ type StrictServerInterface interface {
 	// GetOpenAPISpec This OpenAPI document.
 	// (GET /openapi.yaml)
 	GetOpenAPISpec(ctx context.Context, request GetOpenAPISpecRequestObject) (GetOpenAPISpecResponseObject, error)
-	// AbortRequests Cancel in-flight and queued requests.
+	// AbortRequests Cancel running requests.
 	// (DELETE /requests)
 	AbortRequests(ctx context.Context, request AbortRequestsRequestObject) (AbortRequestsResponseObject, error)
 	// CancelRequest Cancel one in-flight or queued request.
@@ -9340,12 +8572,9 @@ type StrictServerInterface interface {
 	// RenameUser Rename an auto-provisioned user.
 	// (PATCH /users/{user})
 	RenameUser(ctx context.Context, request RenameUserRequestObject) (RenameUserResponseObject, error)
-	// ResetUserAutoReserveCooldown Reset a user's Auto-Reserve cooldown to `policy.auto_reserve_cooldown`.
-	// (DELETE /users/{user}/auto-reserve-cooldown)
-	ResetUserAutoReserveCooldown(ctx context.Context, request ResetUserAutoReserveCooldownRequestObject) (ResetUserAutoReserveCooldownResponseObject, error)
-	// SetUserAutoReserveCooldown Set how long the server is held after a user's last triggering request.
-	// (PUT /users/{user}/auto-reserve-cooldown)
-	SetUserAutoReserveCooldown(ctx context.Context, request SetUserAutoReserveCooldownRequestObject) (SetUserAutoReserveCooldownResponseObject, error)
+	// SetAccessLevel Set the access level of a user in a group.
+	// (PUT /users/{user}/access-level)
+	SetAccessLevel(ctx context.Context, request SetAccessLevelRequestObject) (SetAccessLevelResponseObject, error)
 	// ResetUserBudgets Reset all rolling usage budgets for one user.
 	// (POST /users/{user}/budgets/reset)
 	ResetUserBudgets(ctx context.Context, request ResetUserBudgetsRequestObject) (ResetUserBudgetsResponseObject, error)
@@ -9455,32 +8684,6 @@ func (sh *strictHandler) GetActivity(w http.ResponseWriter, r *http.Request, id 
 	}
 }
 
-// ReleaseAutoReserve operation middleware
-func (sh *strictHandler) ReleaseAutoReserve(w http.ResponseWriter, r *http.Request, params ReleaseAutoReserveParams) {
-	var request ReleaseAutoReserveRequestObject
-
-	request.Params = params
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.ReleaseAutoReserve(ctx, request.(ReleaseAutoReserveRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "ReleaseAutoReserve")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(ReleaseAutoReserveResponseObject); ok {
-		if err := validResponse.VisitReleaseAutoReserveResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
 // RevokeClientKey operation middleware
 func (sh *strictHandler) RevokeClientKey(w http.ResponseWriter, r *http.Request, id ID) {
 	var request RevokeClientKeyRequestObject
@@ -9500,39 +8703,6 @@ func (sh *strictHandler) RevokeClientKey(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RevokeClientKeyResponseObject); ok {
 		if err := validResponse.VisitRevokeClientKeyResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// SetClientAutoReserve operation middleware
-func (sh *strictHandler) SetClientAutoReserve(w http.ResponseWriter, r *http.Request, id ID) {
-	var request SetClientAutoReserveRequestObject
-
-	request.Id = id
-
-	var body SetClientAutoReserveJSONRequestBody
-	if err := runtime.BindJSONBody(r, &body); err != nil {
-		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
-		return
-	}
-	request.Body = &body
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.SetClientAutoReserve(ctx, request.(SetClientAutoReserveRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "SetClientAutoReserve")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(SetClientAutoReserveResponseObject); ok {
-		if err := validResponse.VisitSetClientAutoReserveResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -10004,39 +9174,13 @@ func (sh *strictHandler) RenameUser(w http.ResponseWriter, r *http.Request, user
 	}
 }
 
-// ResetUserAutoReserveCooldown operation middleware
-func (sh *strictHandler) ResetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request, user UserID) {
-	var request ResetUserAutoReserveCooldownRequestObject
+// SetAccessLevel operation middleware
+func (sh *strictHandler) SetAccessLevel(w http.ResponseWriter, r *http.Request, user UserID) {
+	var request SetAccessLevelRequestObject
 
 	request.User = user
 
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.ResetUserAutoReserveCooldown(ctx, request.(ResetUserAutoReserveCooldownRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "ResetUserAutoReserveCooldown")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(ResetUserAutoReserveCooldownResponseObject); ok {
-		if err := validResponse.VisitResetUserAutoReserveCooldownResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
-// SetUserAutoReserveCooldown operation middleware
-func (sh *strictHandler) SetUserAutoReserveCooldown(w http.ResponseWriter, r *http.Request, user UserID) {
-	var request SetUserAutoReserveCooldownRequestObject
-
-	request.User = user
-
-	var body SetUserAutoReserveCooldownJSONRequestBody
+	var body SetAccessLevelJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
 		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
 		return
@@ -10044,18 +9188,18 @@ func (sh *strictHandler) SetUserAutoReserveCooldown(w http.ResponseWriter, r *ht
 	request.Body = &body
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		return sh.ssi.SetUserAutoReserveCooldown(ctx, request.(SetUserAutoReserveCooldownRequestObject))
+		return sh.ssi.SetAccessLevel(ctx, request.(SetAccessLevelRequestObject))
 	}
 	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "SetUserAutoReserveCooldown")
+		handler = middleware(handler, "SetAccessLevel")
 	}
 
 	response, err := handler(r.Context(), w, r, request)
 
 	if err != nil {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(SetUserAutoReserveCooldownResponseObject); ok {
-		if err := validResponse.VisitSetUserAutoReserveCooldownResponse(w); err != nil {
+	} else if validResponse, ok := response.(SetAccessLevelResponseObject); ok {
+		if err := validResponse.VisitSetAccessLevelResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
