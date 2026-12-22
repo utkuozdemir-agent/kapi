@@ -37,6 +37,9 @@ func newTestAdminServer(t *testing.T) (*httptest.Server, *policy.Engine) {
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
 	cfg.Policy.MaxUserAPIKeys = 5
 	cfg.Policy.DefaultMemberAccess = config.MemberAccessAllow
+	cfg.Policy.Budgets = map[string]config.BudgetConfig{
+		"session": {Window: 5 * time.Hour, MaxActiveTime: time.Hour},
+	}
 	cfg.Users = map[string]config.UserConfig{
 		"admin": {Name: "Admin", Role: config.RoleAdmin},
 		"alice": {Name: "Alice", Role: config.RoleMember},
@@ -128,6 +131,15 @@ func TestCTLCommandsAndExitCodes(t *testing.T) {
 	require.Equal(t, 0, code, errOut)
 	code, _, errOut = runCTL(t, "user", "reset-budgets", "alice")
 	require.Equal(t, 0, code, errOut)
+	for _, state := range []string{"off", "on"} {
+		code, _, errOut = runCTL(t, "user", "enforce-budget", "alice", "session", state)
+		require.Equal(t, 0, code, errOut)
+		require.Equal(t, state == "on", eng.StatusForUser("alice", "alice_cli").Budgets[0].Enforced)
+	}
+	code, _, _ = runCTL(t, "user", "enforce-budget", "alice", "session", "maybe")
+	require.NotEqual(t, 0, code)
+	code, _, _ = runCTL(t, "user", "enforce-budget", "alice", "missing", "off")
+	require.Equal(t, 1, code)
 
 	// Model ID containing slash works cleanly.
 	code, _, errOut = runCTL(t, "model", "deny", "org/model-a", "--clear-overrides")

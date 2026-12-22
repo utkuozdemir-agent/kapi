@@ -40,7 +40,7 @@ Evaluated atomically under one lock against `time.Now()` for the selected upstre
 1. Exclusive access of another **User** to the target group. The request waits when Exclusive ends within `queue_timeout`, otherwise it gets `503`.
 2. **Pause** (timed or indefinite). Paused users get `503`.
 3. **Model** member access (`admin` exempt). Denied requests get `403`.
-4. Rolling active-time **Budgets** (`admin` exempt). Exhausted budgets get `429`.
+4. Rolling active-time **Budgets** which are enforced for the **User** (by default for `member` only, or for nobody with `enforce: false`). Exhausted budgets get `429`.
 
 A request which passes these checks starts when its **Model** fits into memory and a slot is free. Otherwise it waits in the queue of the **Group** ([ADR 0016](adr/0016-fair-turns-instead-of-auto-reserve.md)), and the checks run again before it starts:
 

@@ -390,6 +390,7 @@ type deleteUserRollback struct {
 	hadPause        bool
 	prevBudgetReset time.Time
 	hadBudgetReset  bool
+	budgetEnforced  map[string]bool
 	prevModelAccess []UserModelAccessRule
 	prevLevels      map[string]map[string]UserAccessLevel
 }
@@ -404,6 +405,7 @@ func (e *Engine) snapshotDeleteUserLocked(userID string, ru RuntimeUser) deleteU
 	rb.prevLevels = e.dropAccessLevelsLocked(func(_, uid string, _ UserAccessLevel) bool { return uid == userID })
 	rb.prevPause, rb.hadPause = e.state.UserPauses[userID]
 	rb.prevBudgetReset, rb.hadBudgetReset = e.state.BudgetResetAt[userID]
+	rb.budgetEnforced = e.state.BudgetEnforced[userID]
 	for cid, rc := range e.state.RuntimeClients {
 		if rc.User == userID {
 			rb.removedClients[cid] = rc
@@ -422,6 +424,9 @@ func (e *Engine) restoreDeleteUserLocked(rb deleteUserRollback) {
 	}
 	if rb.hadBudgetReset {
 		e.state.BudgetResetAt[rb.userID] = rb.prevBudgetReset
+	}
+	if len(rb.budgetEnforced) > 0 {
+		e.state.BudgetEnforced[rb.userID] = rb.budgetEnforced
 	}
 	e.state.UserModelAccess = rb.prevModelAccess
 	e.state.AccessLevels = rb.prevLevels
@@ -450,6 +455,7 @@ func (e *Engine) DeleteProvisionedUser(userID string) error {
 	delete(e.state.RuntimeUsers, userID)
 	delete(e.state.UserPauses, userID)
 	delete(e.state.BudgetResetAt, userID)
+	delete(e.state.BudgetEnforced, userID)
 
 	if len(e.state.UserModelAccess) > 0 {
 		filtered := make([]UserModelAccessRule, 0, len(e.state.UserModelAccess))

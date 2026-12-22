@@ -15,7 +15,8 @@ import { ModelDetailDrawer, type ModelPerfSummary } from '../components/ModelDet
 import { ModelRuntimeBadge } from '../components/ModelRuntimeBadge'
 import { OverviewPulse } from '../components/OverviewPulse'
 import { ReasonPill } from '../components/ReasonPill'
-import { exhaustedBudgetSummary, UsageLimitsCard } from '../components/UsageLimitsCard'
+import { exhaustedBudgetSummary } from '../budgets'
+import { UsageLimitsCard } from '../components/UsageLimitsCard'
 import {
   computeScoreRanges,
   formatAge,

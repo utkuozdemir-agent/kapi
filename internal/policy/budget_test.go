@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestBudgetEnforcementAndReset(t *testing.T) {
 	eng.UpdateDiscoveredModels([]string{"m1"})
 	require.NoError(t, eng.SetModelMemberEnabled("m1", true))
 
-	// Seed 20s for bob (below 30s session limit) and 60s for alice (admin, always exempt).
+	// Seed 20s for bob (below 30s session limit) and 60s for alice (admin).
 	eng.SeedBudgetUsage([]policy.ActiveTimeBucket{
 		{
 			UserID:     "bob",
@@ -54,11 +55,16 @@ func TestBudgetEnforcementAndReset(t *testing.T) {
 		},
 	})
 
-	// Admin is always exempt.
+	// The usage of an admin is counted, but not blocked.
 	dec, lease := eng.Admit("alice", "alice_cli", "m1", nil)
 	require.True(t, dec.Allowed)
 	lease.Release()
-	require.Empty(t, eng.StatusForUser("alice", "alice_cli").Budgets)
+	alice := eng.StatusForUser("alice", "alice_cli")
+	require.True(t, alice.Available)
+	require.InDelta(t, 2.0, alice.Budgets[0].Utilization, 0.001)
+	require.False(t, alice.Budgets[0].Enforced)
+	require.False(t, alice.Budgets[0].Exhausted)
+	require.Zero(t, alice.Budgets[0].AvailableAt)
 
 	// Bob runs a 15s request which exhausts the 30s session budget upon release.
 	dec, lease = eng.Admit("bob", "bob_cli", "m1", nil)
@@ -107,6 +113,80 @@ func TestBudgetEnforcementAndReset(t *testing.T) {
 	st2 := eng2.StatusForUser("bob", "bob_cli")
 	require.True(t, st2.Available)
 	require.Zero(t, st2.Budgets[0].UsedSeconds)
+}
+
+func TestBudgetEnforcedPerUser(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	statePath := filepath.Join(t.TempDir(), "state.yaml")
+	allowed := func(eng *policy.Engine, user string) bool {
+		dec, lease := eng.Admit(user, user+"_cli", "m1", nil)
+		if lease != nil {
+			lease.Release()
+		}
+
+		return dec.Allowed
+	}
+	start := func(cfg config.Config) *policy.Engine {
+		eng, err := policy.New(cfg, statePath, clock)
+		require.NoError(t, err)
+		require.Empty(t, eng.StartupWarnings())
+		eng.UpdateDiscoveredModels([]string{"m1"})
+		require.NoError(t, eng.SetModelMemberEnabled("m1", true))
+		eng.RecordBudgetUsage("alice", now, 36*time.Second)
+		eng.RecordBudgetUsage("bob", now, 36*time.Second)
+
+		return eng
+	}
+
+	eng := start(budgetTestConfig())
+	require.False(t, allowed(eng, "bob"))
+	require.ErrorIs(t, eng.SetBudgetEnforced("nobody", "session", false), policy.ErrUnknownUser)
+	require.ErrorIs(t, eng.SetBudgetEnforced("bob", "nothing", false), policy.ErrUnknownBudget)
+
+	require.NoError(t, eng.SetBudgetEnforced("bob", "session", false))
+	require.True(t, allowed(eng, "bob"))
+	budgets := eng.StatusForUser("bob", "bob_cli").Budgets
+	require.InDelta(t, 1.2, budgets[0].Utilization, 0.001)
+	require.False(t, budgets[0].Enforced)
+	require.True(t, budgets[1].Enforced, "the other budget is still enforced")
+
+	require.NoError(t, eng.SetBudgetEnforced("alice", "session", true))
+	require.False(t, allowed(eng, "alice"), "a budget can be enforced for an admin too")
+
+	eng = start(budgetTestConfig())
+	require.True(t, allowed(eng, "bob"), "the setting survives a restart")
+	require.False(t, allowed(eng, "alice"))
+	require.NoError(t, eng.SetBudgetEnforced("bob", "session", true))
+	require.NoError(t, eng.SetBudgetEnforced("alice", "session", false))
+	require.False(t, allowed(eng, "bob"))
+	raw, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "budget_enforced", "defaults are not stored")
+
+	cfg := budgetTestConfig()
+	session := cfg.Policy.Budgets["session"]
+	session.Enforce = new(false)
+	cfg.Policy.Budgets["session"] = session
+	eng = start(cfg)
+	require.True(t, allowed(eng, "bob"), "the config changes the default for members")
+	require.NoError(t, eng.SetBudgetEnforced("bob", "session", true))
+	require.False(t, allowed(eng, "bob"))
+
+	require.False(t, allowed(start(budgetTestConfig()), "bob"))
+	require.False(t, allowed(start(cfg), "bob"), "the stored setting stays when the default changes")
+}
+
+func TestBudgetEnforcedSaveFailure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	eng, err := policy.New(budgetTestConfig(), filepath.Join(dir, "state.yaml"), time.Now)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(dir))
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+
+	require.Error(t, eng.SetBudgetEnforced("bob", "session", false))
+	require.True(t, eng.StatusForUser("bob", "bob_cli").Budgets[0].Enforced)
 }
 
 func TestBudgetRoundTwoInvariants(t *testing.T) {
@@ -176,7 +256,7 @@ func FuzzBudgetLedger(f *testing.F) {
 		require.NoError(t, eng.SetModelMemberEnabled("m1", true))
 
 		for _, op := range ops {
-			switch op % 7 {
+			switch op % 8 {
 			case 0:
 				eng.SeedBudgetUsage([]policy.ActiveTimeBucket{
 					{
@@ -206,6 +286,12 @@ func FuzzBudgetLedger(f *testing.F) {
 				}
 			case 6:
 				assertBudgetClearsAtAvailableAt(t, eng, &now)
+			case 7:
+				enforced := op&8 != 0
+				require.NoError(t, eng.SetBudgetEnforced("bob", "session", enforced))
+				bs := eng.StatusForUser("bob", "bob_cli").Budgets[0]
+				require.Equal(t, enforced, bs.Enforced)
+				require.Equal(t, enforced && bs.UsedSeconds >= bs.LimitSeconds, bs.Exhausted)
 			}
 		}
 	})
@@ -360,6 +446,11 @@ func TestBudgetExhaustionForecast(t *testing.T) {
 	st = eng.StatusForUser("bob", "bob_cli")
 	require.False(t, st.Budgets[0].Exhausted)
 	require.Greater(t, st.Budgets[0].EstimatedExhaustionAt, now.Unix())
+
+	// Not enforced, so there is no moment when requests stop.
+	require.NoError(t, eng.SetBudgetEnforced("bob", "hourly", false))
+	require.Zero(t, eng.StatusForUser("bob", "bob_cli").Budgets[0].EstimatedExhaustionAt)
+	require.NoError(t, eng.SetBudgetEnforced("bob", "hourly", true))
 
 	// Idle for 6 minutes suppresses the forecast.
 	now = now.Add(6 * time.Minute)

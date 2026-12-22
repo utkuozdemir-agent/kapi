@@ -924,17 +924,22 @@ type UsageTimeseries struct {
 type UserBudget struct {
 	AvailableAt *time.Time `json:"available_at,omitempty"`
 
-	// EstimatedExhaustionAt Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
-	EstimatedExhaustionAt *time.Time       `json:"estimated_exhaustion_at,omitempty"`
-	Exhausted             bool             `json:"exhausted"`
-	Id                    ID               `json:"id"`
-	Label                 string           `json:"label"`
-	LimitSeconds          float64          `json:"limit_seconds"`
-	OldestExpires         *time.Time       `json:"oldest_expires,omitempty"`
-	Releases              *[]BudgetRelease `json:"releases,omitempty"`
-	UsedSeconds           float64          `json:"used_seconds"`
-	Utilization           float64          `json:"utilization"`
-	WindowSeconds         int64            `json:"window_seconds"`
+	// Enforced Whether requests are blocked when the budget is used up. If not, `utilization` can be above 1.
+	Enforced bool `json:"enforced"`
+
+	// EstimatedExhaustionAt Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, not enforced, or low confidence.
+	EstimatedExhaustionAt *time.Time `json:"estimated_exhaustion_at,omitempty"`
+
+	// Exhausted Whether the budget blocks new requests now. Always false when it is not enforced.
+	Exhausted     bool             `json:"exhausted"`
+	Id            ID               `json:"id"`
+	Label         string           `json:"label"`
+	LimitSeconds  float64          `json:"limit_seconds"`
+	OldestExpires *time.Time       `json:"oldest_expires,omitempty"`
+	Releases      *[]BudgetRelease `json:"releases,omitempty"`
+	UsedSeconds   float64          `json:"used_seconds"`
+	Utilization   float64          `json:"utilization"`
+	WindowSeconds int64            `json:"window_seconds"`
 }
 
 // UserUsage defines model for UserUsage.

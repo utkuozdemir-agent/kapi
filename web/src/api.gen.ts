@@ -247,6 +247,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/users/{user}/budgets/{budget}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+                budget: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose whether a budget blocks one user.
+         * @description The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+         *     their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+         *     config, and not enforced for admins.
+         */
+        put: operations["setBudgetEnforced"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users/{user}/portal-preview": {
         parameters: {
             query?: never;
@@ -449,6 +474,9 @@ export interface components {
              *     `duration`.
              */
             indefinite?: boolean;
+        };
+        BudgetEnforcementRequest: {
+            enforced: boolean;
         };
         UserAccessLevel: {
             user: components["schemas"]["ID"];
@@ -653,6 +681,9 @@ export interface components {
             limit_seconds: number;
             /** Format: double */
             utilization: number;
+            /** @description Whether requests are blocked when the budget is used up. If not, `utilization` can be above 1. */
+            enforced: boolean;
+            /** @description Whether the budget blocks new requests now. Always false when it is not enforced. */
             exhausted: boolean;
             /**
              * Format: date-time
@@ -666,7 +697,7 @@ export interface components {
             oldest_expires?: string;
             /**
              * Format: date-time
-             * @description Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
+             * @description Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, not enforced, or low confidence.
              */
             estimated_exhaustion_at?: string;
             releases?: components["schemas"]["BudgetRelease"][];
@@ -1228,6 +1259,8 @@ export interface components {
         ConfigBudget: {
             window: string;
             max_active_time: string;
+            /** @description Whether the budget blocks members by default. */
+            enforce: boolean;
         };
         ConfigStorage: {
             path?: string;
@@ -1703,6 +1736,33 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setBudgetEnforced: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user: components["parameters"]["UserID"];
+                budget: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetEnforcementRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting is stored. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
         };
     };

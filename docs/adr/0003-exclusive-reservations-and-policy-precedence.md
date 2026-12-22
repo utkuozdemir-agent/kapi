@@ -34,3 +34,7 @@ Manual Reservations, Auto-Reserve holds, and `max_concurrent_requests` are now s
 ## Addendum (2026-12-22, ADR 0016)
 
 [ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) removes **Auto-Reserve**. The order of the policy checks is now maintenance, Exclusive of another **User**, **Pause**, **Model** member access, and **Budgets**. A request which passes them waits in the queue until its **Model** fits into memory and a slot is free.
+
+## Addendum (2026-12-22, Budget enforcement per User)
+
+`admin` **Users** are no longer exempt from **Budgets** by role. Whether a **Budget** blocks a **User** is a setting, see [ADR 0011](0011-rolling-active-time-budgets.md).

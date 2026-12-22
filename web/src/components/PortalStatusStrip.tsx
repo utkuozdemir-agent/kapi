@@ -4,7 +4,7 @@ import { accessLevelLabel, accessLevelTone, isRaised, type AccessLevel } from '.
 import { formatClockWithRemaining, formatTokens, waitReasonLabel } from '../format'
 import type { MemberStatus } from '../portalApi'
 import { InfoTip } from './InfoTip'
-import { exhaustedBudgetSummary } from './UsageLimitsCard'
+import { exhaustedBudgetSummary } from '../budgets'
 
 interface PortalStatusStripProps {
   status: MemberStatus
@@ -155,7 +155,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify, o
     stateClass = 'state-maint'
     badgeTone = 'warn'
     badgeText = 'ON HOLD'
-    detail = `Another user has exclusive access.${me.available_at ? ` Available again by ${formatClockWithRemaining(me.available_at, nowMs)} at the latest.` : ''}`
+    detail = `Another user has exclusive access.${me.available_at ? ` It ends by ${formatClockWithRemaining(me.available_at, nowMs)} at the latest.` : ''}`
   } else if (exhaustedBudget) {
     stateClass = 'state-maint'
     badgeTone = 'warn'

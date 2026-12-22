@@ -34,6 +34,7 @@ policy:
     weekly:
       window: 7d
       max_active_time: 4h
+      # enforce: false # count the usage without blocking members by default
 
 users:
   alice:

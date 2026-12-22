@@ -1,6 +1,6 @@
 # Rolling Active-Time Budgets
 
-`kapi` supports optional rolling active-time **Budgets** configured under `policy.budgets.<id>` (`window` and `max_active_time`), empty by default so existing deployments are unaffected on upgrade. Every budget applies to all `member` **Users** across all **Models**, and `admin` **Users** are always exempt by role.
+`kapi` supports optional rolling active-time **Budgets** configured under `policy.budgets.<id>` (`window` and `max_active_time`), empty by default so existing deployments are unaffected on upgrade. Every budget covers all **Models**. The usage of every **User** is counted, and by default only `member` **Users** are blocked (see the addendum about enforcement).
 
 ## Rationale
 
@@ -28,3 +28,16 @@ Summed active request time (matching the Usage tab's `Active Compute` metric, wh
 ## Addendum (2026-12-22, ADR 0016)
 
 [ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) removes **Auto-Reserve**, so there is no hold to release when a **Budget** is exhausted. No **Access Level** exempts a **User** from **Budgets**.
+
+## Addendum (2026-12-22, enforcement per User)
+
+An `admin` was exempt from **Budgets**, which meant both "never blocked" and "not counted". There was also no way to watch the usage without blocking anyone. Counting and blocking are now separate:
+
+- The usage of every **User** is counted and shown, also for an `admin`.
+- Each **Budget** is enforced or not enforced for each **User**. When it is not enforced, the usage can go above 100% and requests continue. `exhausted` always means that the **Budget** blocks new requests now, so it stays `false` in this case.
+- The default for `member` **Users** is `policy.budgets.<id>.enforce` (`true` when omitted), so it also applies to **Users** who are auto-provisioned later. The default for an `admin` is not enforced.
+- An admin can change it for one **User** and one **Budget** with `PUT /api/v1/users/{user}/budgets/{budget}`. `state.yaml` stores it under `budget_enforced`, and only when it differs from the default. A stored value stays when the default changes later, and setting the current default again removes it.
+
+A **Budget** has no effect on the place of a **User** in the queue, also above 100%.
+
+Only a setting in the config file was considered, but it cannot make an exception for one **User**.

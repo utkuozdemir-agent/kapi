@@ -278,7 +278,8 @@ func (r runner) cmdMaintenance(ctx context.Context, args []string) error {
 
 func (r runner) cmdUser(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errUsage("user requires a subcommand: access, pause, resume, reset-budgets, delete")
+		return errUsage("user requires a subcommand: " +
+			"access, pause, resume, enforce-budget, reset-budgets, rename, delete")
 	}
 	switch args[0] {
 	case "access":
@@ -290,6 +291,17 @@ func (r runner) cmdUser(ctx context.Context, args []string) error {
 			return errUsage("usage: user resume <user>")
 		}
 		resp, err := r.client.ResumeUserWithResponse(ctx, args[1])
+		if err != nil {
+			return err
+		}
+
+		return r.checkStatus(resp.StatusCode(), resp.Body)
+	case "enforce-budget":
+		if len(args) != 4 || (args[3] != "on" && args[3] != "off") {
+			return errUsage("usage: user enforce-budget <user> <budget> <on|off>")
+		}
+		resp, err := r.client.SetBudgetEnforcedWithResponse(ctx, args[1], args[2],
+			api.SetBudgetEnforcedJSONRequestBody{Enforced: args[3] == "on"})
 		if err != nil {
 			return err
 		}
@@ -751,9 +763,10 @@ Commands:
   status
   config
   maintenance on [--reason <text>] | off
-  user access <user> <low|normal|high|top|exclusive> [--group <id>] [--duration <dur>]
+  user access <user> <low|normal|high|top|exclusive> [--group <id>] [--duration <dur> | --indefinite]
   user pause <user> (--duration <dur> | --indefinite) [--reason <text>]
   user resume <user>
+  user enforce-budget <user> <budget> <on|off>
   user reset-budgets <user>
   user rename <user> <name>
   user delete <user>

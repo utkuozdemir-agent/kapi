@@ -32,7 +32,8 @@ type BudgetStatus struct {
 	UsedSeconds           float64         `json:"used_seconds"`
 	LimitSeconds          float64         `json:"limit_seconds"`
 	Utilization           float64         `json:"utilization"`
-	Exhausted             bool            `json:"exhausted"`
+	Enforced              bool            `json:"enforced"`
+	Exhausted             bool            `json:"exhausted"` // the budget blocks new requests
 	AvailableAt           int64           `json:"available_at,omitempty"`
 	OldestExpires         int64           `json:"oldest_expires,omitempty"`
 	EstimatedExhaustionAt int64           `json:"estimated_exhaustion_at,omitempty"`
@@ -196,8 +197,7 @@ func (e *Engine) recordBudgetUsageLocked(userID string, at time.Time, dur time.D
 		return
 	}
 
-	u, ok := e.cfg.Users[userID]
-	if !ok || u.Role == config.RoleAdmin {
+	if _, ok := e.cfg.Users[userID]; !ok {
 		return
 	}
 
@@ -364,13 +364,65 @@ func (e *Engine) ResetUserBudgets(userID string) error {
 	return nil
 }
 
+// budgetEnforcedLocked reports whether a budget blocks the User when it is used up.
+func (e *Engine) budgetEnforcedLocked(userID, budgetID string) bool {
+	if enforced, ok := e.state.BudgetEnforced[userID][budgetID]; ok {
+		return enforced
+	}
+
+	return e.cfg.Policy.Budgets[budgetID].EnforcedFor(e.cfg.Users[userID].Role)
+}
+
+// SetBudgetEnforced changes whether a budget blocks one User. The value is stored only when it is not the default.
+func (e *Engine) SetBudgetEnforced(userID, budgetID string, enforced bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	u, ok := e.cfg.Users[userID]
+	if !ok {
+		return fmt.Errorf("%w %q", ErrUnknownUser, userID)
+	}
+	budget, ok := e.cfg.Policy.Budgets[budgetID]
+	if !ok {
+		return fmt.Errorf("%w %q", ErrUnknownBudget, budgetID)
+	}
+
+	next := maps.Clone(e.state.BudgetEnforced[userID])
+	if next == nil {
+		next = make(map[string]bool)
+	}
+	if enforced == budget.EnforcedFor(u.Role) {
+		delete(next, budgetID)
+	} else {
+		next[budgetID] = enforced
+	}
+
+	prev := e.state.BudgetEnforced
+	e.state.BudgetEnforced = maps.Clone(prev)
+	if e.state.BudgetEnforced == nil {
+		e.state.BudgetEnforced = make(map[string]map[string]bool)
+	}
+	if len(next) == 0 {
+		delete(e.state.BudgetEnforced, userID)
+	} else {
+		e.state.BudgetEnforced[userID] = next
+	}
+	if err := e.saveStateLocked(); err != nil {
+		e.state.BudgetEnforced = prev
+
+		return err
+	}
+	e.dispatchAllLocked()
+
+	return nil
+}
+
 func (e *Engine) userBudgetStatusesLocked(userID string, now time.Time, includeReleases bool) []BudgetStatus {
 	if len(e.budgetDefs) == 0 {
 		return nil
 	}
 
-	u, ok := e.cfg.Users[userID]
-	if !ok || u.Role == config.RoleAdmin {
+	if _, ok := e.cfg.Users[userID]; !ok {
 		return nil
 	}
 
@@ -378,7 +430,7 @@ func (e *Engine) userBudgetStatusesLocked(userID string, now time.Time, includeR
 
 	out := make([]BudgetStatus, 0, len(e.budgetDefs))
 	for _, d := range e.budgetDefs {
-		out = append(out, evalBudgetStatus(d, list, now, includeReleases))
+		out = append(out, evalBudgetStatus(d, list, now, e.budgetEnforcedLocked(userID, d.id), includeReleases))
 	}
 
 	return out
@@ -388,6 +440,7 @@ func evalBudgetStatus(
 	d budgetDef,
 	buckets []budgetBucket,
 	now time.Time,
+	enforced bool,
 	includeReleases bool,
 ) BudgetStatus {
 	cutoffMin := minuteOf(now.Add(-d.window))
@@ -418,6 +471,7 @@ func evalBudgetStatus(
 		UsedSeconds:   usedSec,
 		LimitSeconds:  limitSec,
 		Utilization:   util,
+		Enforced:      enforced,
 	}
 
 	if usedNs > 0 {
@@ -427,6 +481,9 @@ func evalBudgetStatus(
 		}
 	}
 
+	if !enforced {
+		return status
+	}
 	if usedNs >= limitNs {
 		status.Exhausted = true
 		status.AvailableAt = budgetAvailableAt(buckets, cutoffMin, windowMin, usedNs, limitNs, now)

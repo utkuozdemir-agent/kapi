@@ -756,7 +756,7 @@ func buildMemberCaller(
 		me.Name = meSnap.Name
 	}
 
-	me.Budgets = mapUserBudgets(
+	me.Budgets = mapUserBudgets( //nolint:dupl // the types of the two APIs differ
 		meSnap.Budgets,
 		func(bs policy.BudgetStatus, availAt, oldestExp, estExhaust *time.Time) portalapi.UserBudget {
 			b := portalapi.UserBudget{
@@ -766,6 +766,7 @@ func buildMemberCaller(
 				UsedSeconds:           bs.UsedSeconds,
 				LimitSeconds:          bs.LimitSeconds,
 				Utilization:           bs.Utilization,
+				Enforced:              bs.Enforced,
 				Exhausted:             bs.Exhausted,
 				AvailableAt:           availAt,
 				OldestExpires:         oldestExp,

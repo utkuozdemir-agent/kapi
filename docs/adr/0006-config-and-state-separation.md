@@ -24,3 +24,7 @@ Administrators can adjust each contention group's `max_concurrent_requests` and 
 ## Addendum (2026-12-22, ADR 0016)
 
 [ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) removes the **Auto-Reserve** settings from the config file and from `state.yaml`. The **Access Levels** of **Users** persist in `state.yaml` under `access_levels`, for each **Group**, together with their end time.
+
+## Addendum (2026-12-22, Budget enforcement per User)
+
+`policy.budgets.<id>.enforce` in the config file is the default. Changes for one **User** persist in `state.yaml` under `budget_enforced` ([ADR 0011](0011-rolling-active-time-budgets.md)).

@@ -211,6 +211,7 @@ func (s *Server) writeAPIErrorFor(w http.ResponseWriter, r *http.Request, err er
 		errors.Is(err, policy.ErrInvalidAccessLevel):
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, policy.ErrUnknownUser),
+		errors.Is(err, policy.ErrUnknownBudget),
 		errors.Is(err, policy.ErrGroupNotFound),
 		errors.Is(err, policy.ErrUnknownModel),
 		errors.Is(err, policy.ErrUnknownClient),
@@ -541,6 +542,16 @@ func (c controlAPI) ResumeUser(
 	}
 
 	return api.ResumeUser204Response{}, nil
+}
+
+func (c controlAPI) SetBudgetEnforced(
+	_ context.Context, req api.SetBudgetEnforcedRequestObject,
+) (api.SetBudgetEnforcedResponseObject, error) {
+	if err := c.s.engine.SetBudgetEnforced(req.User, req.Budget, req.Body.Enforced); err != nil {
+		return nil, err
+	}
+
+	return api.SetBudgetEnforced204Response{}, nil
 }
 
 func (c controlAPI) ResetUserBudgets(
@@ -1137,7 +1148,7 @@ func apiUser(u policy.UserSnapshot) api.User {
 		out.Clients = append(out.Clients, entry)
 	}
 
-	out.Budgets = mapUserBudgets(
+	out.Budgets = mapUserBudgets( //nolint:dupl // the types of the two APIs differ
 		u.Budgets,
 		func(bs policy.BudgetStatus, availAt, oldestExp, estExhaust *time.Time) api.UserBudget {
 			b := api.UserBudget{
@@ -1147,6 +1158,7 @@ func apiUser(u policy.UserSnapshot) api.User {
 				UsedSeconds:           bs.UsedSeconds,
 				LimitSeconds:          bs.LimitSeconds,
 				Utilization:           bs.Utilization,
+				Enforced:              bs.Enforced,
 				Exhausted:             bs.Exhausted,
 				AvailableAt:           availAt,
 				OldestExpires:         oldestExp,
@@ -1438,6 +1450,7 @@ func BuildConfigSummary(cfg *config.Config) api.ConfigSummary {
 			bm[id] = api.ConfigBudget{
 				Window:        b.Window.String(),
 				MaxActiveTime: b.MaxActiveTime.String(),
+				Enforce:       b.EnforcedFor(config.RoleMember),
 			}
 		}
 		budgets = &bm

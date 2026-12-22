@@ -262,6 +262,12 @@ type setAccessLevelInput struct {
 	Indefinite *bool   `json:"indefinite,omitempty" jsonschema:"Keep high or top until it is changed, also without requests. Not together with duration"`
 }
 
+type setBudgetEnforcedInput struct {
+	User     string `json:"user"     jsonschema:"User ID"`
+	Budget   string `json:"budget"   jsonschema:"Budget ID"`
+	Enforced bool   `json:"enforced" jsonschema:"Whether requests of the user are blocked when the budget is used up. If not, the usage is still counted"`
+}
+
 type setGroupCapacityInput struct {
 	Group                 string  `json:"group"                   jsonschema:"Contention group ID"`
 	MaxConcurrentRequests int     `json:"max_concurrent_requests" jsonschema:"Max parallel counted inference requests (0 for unlimited)"`
@@ -462,6 +468,20 @@ func registerUserAndModelTools(
 		Annotations: writeAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in userIDInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.ResumeUserWithResponse(ctx, in.User)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return jsonResult(resp.StatusCode(), resp.Body)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "set_budget_enforced",
+		Description: "Choose whether a rolling active-time budget blocks one user.",
+		Annotations: writeAnn,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setBudgetEnforcedInput) (*mcp.CallToolResult, any, error) {
+		resp, err := client.SetBudgetEnforcedWithResponse(ctx, in.User, in.Budget,
+			api.SetBudgetEnforcedJSONRequestBody{Enforced: in.Enforced})
 		if err != nil {
 			return nil, nil, err
 		}

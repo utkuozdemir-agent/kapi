@@ -466,6 +466,11 @@ type ActivityPage struct {
 	Total int `json:"total"`
 }
 
+// BudgetEnforcementRequest defines model for BudgetEnforcementRequest.
+type BudgetEnforcementRequest struct {
+	Enforced bool `json:"enforced"`
+}
+
 // BudgetRelease defines model for BudgetRelease.
 type BudgetRelease struct {
 	// At UTC timestamp when this budget capacity becomes free again.
@@ -519,6 +524,8 @@ type Concurrency struct {
 
 // ConfigBudget defines model for ConfigBudget.
 type ConfigBudget struct {
+	// Enforce Whether the budget blocks members by default.
+	Enforce       bool   `json:"enforce"`
 	MaxActiveTime string `json:"max_active_time"`
 	Window        string `json:"window"`
 }
@@ -1189,12 +1196,17 @@ type UserBudget struct {
 	// AvailableAt When an exhausted rolling budget drops below its limit.
 	AvailableAt *time.Time `json:"available_at,omitempty"`
 
-	// EstimatedExhaustionAt Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
+	// Enforced Whether requests are blocked when the budget is used up. If not, `utilization` can be above 1.
+	Enforced bool `json:"enforced"`
+
+	// EstimatedExhaustionAt Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, not enforced, or low confidence.
 	EstimatedExhaustionAt *time.Time `json:"estimated_exhaustion_at,omitempty"`
-	Exhausted             bool       `json:"exhausted"`
-	Id                    ID         `json:"id"`
-	Label                 string     `json:"label"`
-	LimitSeconds          float64    `json:"limit_seconds"`
+
+	// Exhausted Whether the budget blocks new requests now. Always false when it is not enforced.
+	Exhausted    bool    `json:"exhausted"`
+	Id           ID      `json:"id"`
+	Label        string  `json:"label"`
+	LimitSeconds float64 `json:"limit_seconds"`
 
 	// OldestExpires When the oldest active charge in this window expires.
 	OldestExpires *time.Time       `json:"oldest_expires,omitempty"`
@@ -1334,6 +1346,9 @@ type RenameUserJSONRequestBody = RenameUserRequest
 
 // SetAccessLevelJSONRequestBody defines body for SetAccessLevel for application/json ContentType.
 type SetAccessLevelJSONRequestBody = AccessLevelRequest
+
+// SetBudgetEnforcedJSONRequestBody defines body for SetBudgetEnforced for application/json ContentType.
+type SetBudgetEnforcedJSONRequestBody = BudgetEnforcementRequest
 
 // PauseUserJSONRequestBody defines body for PauseUser for application/json ContentType.
 type PauseUserJSONRequestBody = PauseRequest
@@ -1622,6 +1637,28 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /users/{user}/budgets/reset (the `ResetUserBudgets` operationId).
 	ResetUserBudgets(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetBudgetEnforcedWithBody Choose whether a budget blocks one user.
+	//
+	// The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+	// their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+	// config, and not enforced for admins.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /users/{user}/budgets/{budget} (the `SetBudgetEnforced` operationId).
+	SetBudgetEnforcedWithBody(ctx context.Context, user UserID, budget ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetBudgetEnforced Choose whether a budget blocks one user.
+	//
+	// The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+	// their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+	// config, and not enforced for admins.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /users/{user}/budgets/{budget} (the `SetBudgetEnforced` operationId).
+	SetBudgetEnforced(ctx context.Context, user UserID, budget ID, body SetBudgetEnforcedJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ResumeUser End a user's pause.
 	//
@@ -2136,6 +2173,48 @@ func (c *ControlClient) SetAccessLevel(ctx context.Context, user UserID, body Se
 // Corresponds with POST /users/{user}/budgets/reset (the `ResetUserBudgets` operationId).
 func (c *ControlClient) ResetUserBudgets(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewResetUserBudgetsRequest(c.Server, user)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetBudgetEnforcedWithBody Choose whether a budget blocks one user.
+//
+// The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+// their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+// config, and not enforced for admins.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /users/{user}/budgets/{budget} (the `SetBudgetEnforced` operationId).
+func (c *ControlClient) SetBudgetEnforcedWithBody(ctx context.Context, user UserID, budget ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetBudgetEnforcedRequestWithBody(c.Server, user, budget, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetBudgetEnforced Choose whether a budget blocks one user.
+//
+// The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+// their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+// config, and not enforced for admins.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /users/{user}/budgets/{budget} (the `SetBudgetEnforced` operationId).
+func (c *ControlClient) SetBudgetEnforced(ctx context.Context, user UserID, budget ID, body SetBudgetEnforcedJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetBudgetEnforcedRequest(c.Server, user, budget, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3386,6 +3465,60 @@ func NewResetUserBudgetsRequest(server string, user UserID) (*http.Request, erro
 	return req, nil
 }
 
+// NewSetBudgetEnforcedRequest calls the generic SetBudgetEnforced builder with application/json body
+func NewSetBudgetEnforcedRequest(server string, user UserID, budget ID, body SetBudgetEnforcedJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetBudgetEnforcedRequestWithBody(server, user, budget, "application/json", bodyReader)
+}
+
+// NewSetBudgetEnforcedRequestWithBody constructs an http.Request for the SetBudgetEnforced method, with any body, and a specified content type
+func NewSetBudgetEnforcedRequestWithBody(server string, user UserID, budget ID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user", user, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "budget", budget, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/users/" + pathParam0 + "/budgets/" + pathParam1
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewResumeUserRequest constructs an http.Request for the ResumeUser method
 func NewResumeUserRequest(server string, user UserID) (*http.Request, error) {
 	var err error
@@ -3787,6 +3920,28 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /users/{user}/budgets/reset (the `ResetUserBudgets` operationId).
 	ResetUserBudgetsWithResponse(ctx context.Context, user UserID, reqEditors ...RequestEditorFn) (*ResetUserBudgetsHTTPResponse, error)
+
+	// SetBudgetEnforcedWithBodyWithResponse Choose whether a budget blocks one user.
+	//
+	// The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+	// their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+	// config, and not enforced for admins.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /users/{user}/budgets/{budget} (the `SetBudgetEnforced` operationId).
+	SetBudgetEnforcedWithBodyWithResponse(ctx context.Context, user UserID, budget ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetBudgetEnforcedHTTPResponse, error)
+
+	// SetBudgetEnforcedWithResponse Choose whether a budget blocks one user.
+	//
+	// The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+	// their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+	// config, and not enforced for admins.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /users/{user}/budgets/{budget} (the `SetBudgetEnforced` operationId).
+	SetBudgetEnforcedWithResponse(ctx context.Context, user UserID, budget ID, body SetBudgetEnforcedJSONRequestBody, reqEditors ...RequestEditorFn) (*SetBudgetEnforcedHTTPResponse, error)
 
 	// ResumeUserWithResponse End a user's pause.
 	//
@@ -4880,6 +5035,54 @@ func (r ResetUserBudgetsHTTPResponse) ContentType() string {
 	return ""
 }
 
+type SetBudgetEnforcedHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetBudgetEnforcedHTTPResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetBudgetEnforcedHTTPResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetBudgetEnforcedHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetBudgetEnforcedHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetBudgetEnforcedHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetBudgetEnforcedHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ResumeUserHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5433,6 +5636,40 @@ func (c *ClientWithResponses) ResetUserBudgetsWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParseResetUserBudgetsHTTPResponse(rsp)
+}
+
+// SetBudgetEnforcedWithBodyWithResponse Choose whether a budget blocks one user.
+//
+// The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+// their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+// config, and not enforced for admins.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /users/{user}/budgets/{budget} (the `SetBudgetEnforced` operationId).
+func (c *ClientWithResponses) SetBudgetEnforcedWithBodyWithResponse(ctx context.Context, user UserID, budget ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetBudgetEnforcedHTTPResponse, error) {
+	rsp, err := c.SetBudgetEnforcedWithBody(ctx, user, budget, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetBudgetEnforcedHTTPResponse(rsp)
+}
+
+// SetBudgetEnforcedWithResponse Choose whether a budget blocks one user.
+//
+// The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+// their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+// config, and not enforced for admins.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /users/{user}/budgets/{budget} (the `SetBudgetEnforced` operationId).
+func (c *ClientWithResponses) SetBudgetEnforcedWithResponse(ctx context.Context, user UserID, budget ID, body SetBudgetEnforcedJSONRequestBody, reqEditors ...RequestEditorFn) (*SetBudgetEnforcedHTTPResponse, error) {
+	rsp, err := c.SetBudgetEnforced(ctx, user, budget, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetBudgetEnforcedHTTPResponse(rsp)
 }
 
 // ResumeUserWithResponse End a user's pause.
@@ -6250,6 +6487,42 @@ func ParseResetUserBudgetsHTTPResponse(rsp *http.Response) (*ResetUserBudgetsHTT
 	return response, nil
 }
 
+// ParseSetBudgetEnforcedHTTPResponse parses an HTTP response from a SetBudgetEnforcedWithResponse call
+func ParseSetBudgetEnforcedHTTPResponse(rsp *http.Response) (*SetBudgetEnforcedHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetBudgetEnforcedHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseResumeUserHTTPResponse parses an HTTP response from a ResumeUserWithResponse call
 func ParseResumeUserHTTPResponse(rsp *http.Response) (*ResumeUserHTTPResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -6423,6 +6696,9 @@ type ServerInterface interface {
 	// ResetUserBudgets Reset all rolling usage budgets for one user.
 	// (POST /users/{user}/budgets/reset)
 	ResetUserBudgets(w http.ResponseWriter, r *http.Request, user UserID)
+	// SetBudgetEnforced Choose whether a budget blocks one user.
+	// (PUT /users/{user}/budgets/{budget})
+	SetBudgetEnforced(w http.ResponseWriter, r *http.Request, user UserID, budget ID)
 	// ResumeUser End a user's pause.
 	// (DELETE /users/{user}/pause)
 	ResumeUser(w http.ResponseWriter, r *http.Request, user UserID)
@@ -7269,6 +7545,41 @@ func (siw *ServerInterfaceWrapper) ResetUserBudgets(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// SetBudgetEnforced operation middleware
+func (siw *ServerInterfaceWrapper) SetBudgetEnforced(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user UserID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "budget" -------------
+	var budget ID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "budget", r.PathValue("budget"), &budget, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "budget", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetBudgetEnforced(w, r, user, budget)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ResumeUser operation middleware
 func (siw *ServerInterfaceWrapper) ResumeUser(w http.ResponseWriter, r *http.Request) {
 
@@ -7482,6 +7793,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/pause", wrapper.ResumeUser)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/pause", wrapper.PauseUser)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users/{user}/budgets/reset", wrapper.ResetUserBudgets)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/users/{user}/budgets/{budget}", wrapper.SetBudgetEnforced)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/users/{user}/portal-preview", wrapper.GetUserPortalPreview)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clients/{id}", wrapper.RevokeClientKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/models", wrapper.PruneModel)
@@ -8397,6 +8709,52 @@ func (response ResetUserBudgets404JSONResponse) VisitResetUserBudgetsResponse(w 
 	return err
 }
 
+type SetBudgetEnforcedRequestObject struct {
+	User   UserID `json:"user"`
+	Budget ID     `json:"budget"`
+	Body   *SetBudgetEnforcedJSONRequestBody
+}
+
+type SetBudgetEnforcedResponseObject interface {
+	VisitSetBudgetEnforcedResponse(w http.ResponseWriter) error
+}
+
+type SetBudgetEnforced204Response struct {
+}
+
+func (response SetBudgetEnforced204Response) VisitSetBudgetEnforcedResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type SetBudgetEnforced400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response SetBudgetEnforced400JSONResponse) VisitSetBudgetEnforcedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetBudgetEnforced404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response SetBudgetEnforced404JSONResponse) VisitSetBudgetEnforcedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ResumeUserRequestObject struct {
 	User UserID `json:"user"`
 }
@@ -8590,6 +8948,9 @@ type StrictServerInterface interface {
 	// ResetUserBudgets Reset all rolling usage budgets for one user.
 	// (POST /users/{user}/budgets/reset)
 	ResetUserBudgets(ctx context.Context, request ResetUserBudgetsRequestObject) (ResetUserBudgetsResponseObject, error)
+	// SetBudgetEnforced Choose whether a budget blocks one user.
+	// (PUT /users/{user}/budgets/{budget})
+	SetBudgetEnforced(ctx context.Context, request SetBudgetEnforcedRequestObject) (SetBudgetEnforcedResponseObject, error)
 	// ResumeUser End a user's pause.
 	// (DELETE /users/{user}/pause)
 	ResumeUser(ctx context.Context, request ResumeUserRequestObject) (ResumeUserResponseObject, error)
@@ -9238,6 +9599,40 @@ func (sh *strictHandler) ResetUserBudgets(w http.ResponseWriter, r *http.Request
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ResetUserBudgetsResponseObject); ok {
 		if err := validResponse.VisitResetUserBudgetsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetBudgetEnforced operation middleware
+func (sh *strictHandler) SetBudgetEnforced(w http.ResponseWriter, r *http.Request, user UserID, budget ID) {
+	var request SetBudgetEnforcedRequestObject
+
+	request.User = user
+	request.Budget = budget
+
+	var body SetBudgetEnforcedJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetBudgetEnforced(ctx, request.(SetBudgetEnforcedRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetBudgetEnforced")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetBudgetEnforcedResponseObject); ok {
+		if err := validResponse.VisitSetBudgetEnforcedResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

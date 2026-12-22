@@ -910,6 +910,7 @@ policy:
     weekly:
       window: 7d
       max_active_time: 4h
+      enforce: false
 `
 	cfg, err := config.LoadBytes([]byte(valid))
 	require.NoError(t, err)
@@ -917,6 +918,9 @@ policy:
 	require.Equal(t, 5*time.Hour, cfg.Policy.Budgets["session"].Window)
 	require.Equal(t, 30*time.Minute, cfg.Policy.Budgets["session"].MaxActiveTime)
 	require.Equal(t, 7*24*time.Hour, cfg.Policy.MaxBudgetWindow())
+	require.True(t, cfg.Policy.Budgets["session"].EnforcedFor(config.RoleMember))
+	require.False(t, cfg.Policy.Budgets["session"].EnforcedFor(config.RoleAdmin))
+	require.False(t, cfg.Policy.Budgets["weekly"].EnforcedFor(config.RoleMember))
 
 	for _, tc := range []struct {
 		name string

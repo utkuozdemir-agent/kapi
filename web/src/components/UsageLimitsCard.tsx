@@ -1,3 +1,4 @@
+import { budgetPercentLabel, budgetPercentValue, budgetTone } from '../budgets'
 import { formatElapsedMs } from '../format'
 import type { PortalUserBudget } from '../portalApi'
 import { InfoTip } from './InfoTip'
@@ -5,61 +6,6 @@ import { InfoTip } from './InfoTip'
 interface UsageLimitsCardProps {
   budgets?: PortalUserBudget[]
   nowMs: number
-}
-
-export interface BudgetLike {
-  exhausted: boolean
-  utilization: number
-  available_at?: string
-  label: string
-}
-
-export function budgetTone(b: BudgetLike): 'ok' | 'warn' | 'fail' {
-  if (b.exhausted || b.utilization >= 0.9) {
-    return 'fail'
-  }
-  if (b.utilization >= 0.7) {
-    return 'warn'
-  }
-  return 'ok'
-}
-
-export function budgetPercentValue(b: BudgetLike): number {
-  const raw = Math.max(0, b.utilization * 100)
-  if (!b.exhausted && raw >= 99) {
-    return 99
-  }
-  return Math.min(100, raw)
-}
-
-export function budgetPercentLabel(b: BudgetLike): string {
-  if (b.utilization > 1) {
-    return `${Math.round(b.utilization * 100)}%`
-  }
-  const pct = budgetPercentValue(b)
-  if (!b.exhausted && pct >= 99) {
-    return '99%'
-  }
-  return `${pct.toFixed(pct > 0 && pct < 10 ? 1 : 0)}%`
-}
-
-export function exhaustedBudgetSummary(budgets?: BudgetLike[]): BudgetLike | null {
-  if (!budgets || budgets.length === 0) {
-    return null
-  }
-  let blocking: BudgetLike | null = null
-  let latestAvail = -1
-  for (const b of budgets) {
-    if (!b.exhausted) {
-      continue
-    }
-    const avail = b.available_at ? Date.parse(b.available_at) : 0
-    if (!blocking || avail > latestAvail) {
-      blocking = b
-      latestAvail = avail
-    }
-  }
-  return blocking
 }
 
 function formatBudgetDuration(ms: number): string {
@@ -110,7 +56,7 @@ function formatResetSub(b: PortalUserBudget, nowMs: number): string {
     return `Available again in ${formatBudgetDuration(remainMs)} (${clock})`
   }
   if (b.used_seconds <= 0) {
-    return 'Quota available'
+    return 'No recent usage'
   }
   if (!b.exhausted && b.estimated_exhaustion_at) {
     const targetMs = Date.parse(b.estimated_exhaustion_at)
@@ -140,7 +86,7 @@ export function UsageLimitsCard({ budgets, nowMs }: UsageLimitsCardProps) {
         <h2 class="panel-title">
           Usage Limits
           <InfoTip
-            text="Rolling active request-time allowances across all models. Usage expires in one-minute steps after its window ends. Admins are exempt."
+            text="Rolling active request-time allowances across all models. Usage expires in one-minute steps after its window ends."
             label="About usage limits"
           />
         </h2>
@@ -161,6 +107,7 @@ export function UsageLimitsCard({ budgets, nowMs }: UsageLimitsCardProps) {
                 <div class="limit-meta">
                   <span class="limit-name">{b.label}</span>
                   <span class="limit-sub muted">{formatResetSub(b, nowMs)}</span>
+                  {!b.enforced && <span class="limit-sub muted">This limit does not block requests</span>}
                 </div>
                 <div
                   class="limit-track"
@@ -181,7 +128,7 @@ export function UsageLimitsCard({ budgets, nowMs }: UsageLimitsCardProps) {
               </div>
               {releases.length > 0 && maxRelSec > 0 && (
                 <div class="limit-releases">
-                  <div class="limit-release-bars" aria-label={`Upcoming quota releases for ${b.label}`}>
+                  <div class="limit-release-bars" aria-label={`Upcoming releases for ${b.label}`}>
                     {releases.map((rel) => {
                       const hPct = Math.max(18, Math.round((rel.seconds / maxRelSec) * 100))
                       const clock = formatBudgetClock(Date.parse(rel.at), nowMs)

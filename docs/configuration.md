@@ -137,7 +137,7 @@ With `queue_timeout: 0s` nothing waits. Only `max_concurrent_requests` applies t
 | `default_member_access` | `deny` | Whether a model is open to `member` users when `kapi` sees it for the first time. `allow` or `deny`. The result is saved in the state file, so a later change here only applies to new models. An admin can change every model in the control UI. Admins can always use every model. |
 | `max_user_api_keys` | `0` | Maximum number of self-service API keys each user may create from the member portal. `0` disables creating new keys (existing keys remain usable and revocable). Paused users cannot create new keys. Keys authenticate only on `--proxy-listen`, so offboarding a user from your trusted auth proxy also requires revoking their keys or removing the user from config. |
 | `activity_buffer_size` | `1000` | Maximum recent requests kept when `storage.path` is empty (in-memory mode), up to `10000`. `0` means the default. Disk-backed deployments use `storage.retention` instead. |
-| `budgets` | `{}` | Optional map of rolling active-time budgets applied to every `member` user across all models (`admin` users are exempt). Each entry takes `window` (whole minutes, at least `1m`, supports `d` such as `7d`) and `max_active_time` (positive duration). Active time sums elapsed request duration per request, approximately matching the Usage tab's `Active Compute` metric. When `storage.path` is on disk and `storage.retention` is positive, retention must be at least the longest budget window. With `:memory:` storage, budgets reset on restart. |
+| `budgets` | `{}` | Optional map of rolling active-time budgets across all models. The usage of every user is counted. Each entry takes `window` (whole minutes, at least `1m`, supports `d` such as `7d`), `max_active_time` (positive duration), and `enforce` (default `true`). When a budget is used up, requests of `member` users are blocked by default. With `enforce: false` they continue by default, and the usage can go above 100%. `admin` users are not blocked by default. An admin can change this for each user and budget in the control UI, with `kapi ctl user enforce-budget`, or with `PUT /api/v1/users/{user}/budgets/{budget}`. Changing the default keeps the settings which were stored for single users. Setting a user back to the current default removes the stored one. Active time sums elapsed request duration per request, approximately matching the Usage tab's `Active Compute` metric. When `storage.path` is on disk and `storage.retention` is positive, retention must be at least the longest budget window. With `:memory:` storage, budgets reset on restart. |
 
 ## `mcp`
 
@@ -154,7 +154,7 @@ A map from user ID to user. IDs are lowercase letters and digits, with single un
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | required | Display name, unique across users. |
-| `role` | required | `admin` or `member`. Admins can use every model and are exempt from budgets. In the queue they are treated like everyone else. Members see only the models enabled for them. |
+| `role` | required | `admin` or `member`. Admins can use every model and are not blocked by budgets by default. In the queue they are treated like everyone else. Members see only the models enabled for them. |
 
 ## `clients`
 
@@ -218,4 +218,4 @@ models:
 
 ## State file
 
-The state file holds what changes at runtime: maintenance mode, user Pauses, per-model member toggles (`model_member_enabled`, `model_member_changed_at`), per-user per-model access overrides (`user_model_access`), access levels with their end time, if they have one (`access_levels`), capacity overrides (`group_capacity_overrides`), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. The queue and the turns are kept in memory only.
+The state file holds what changes at runtime: maintenance mode, user Pauses, per-model member toggles (`model_member_enabled`, `model_member_changed_at`), per-user per-model access overrides (`user_model_access`), access levels with their end time, if they have one (`access_levels`), budgets which are enforced differently for a user (`budget_enforced`), capacity overrides (`group_capacity_overrides`), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. The queue and the turns are kept in memory only.

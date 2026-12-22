@@ -271,6 +271,14 @@ func TestPortalStructuralIsolation(t *testing.T) {
 	missingReset := doReq(f.adminH, http.MethodPost, "/api/v1/users/missing/budgets/reset", "", "", nil)
 	require.Equal(t, http.StatusNotFound, missingReset.Code)
 
+	// The same for the enforcement of one budget.
+	const sessionPath = "/api/v1/users/bob/budgets/session"
+	enforceRec := doReq(f.trustedH, http.MethodPut, sessionPath, portalAliceIdentity, `{"enforced":false}`, nil)
+	require.Equal(t, http.StatusNotFound, enforceRec.Code)
+	require.Equal(t, http.StatusBadRequest, doReq(f.adminH, http.MethodPut, sessionPath, "", `{}`, nil).Code)
+	require.Equal(t, http.StatusNotFound,
+		doReq(f.adminH, http.MethodPut, "/api/v1/users/bob/budgets/missing", "", `{"enforced":false}`, nil).Code)
+
 	// /openai/* without /v1/ must reach inference instead of the portal mux.
 	openaiModels := doReq(f.trustedH, http.MethodGet, "/openai/models", portalBobIdentity, "", nil)
 	require.NotEqual(t, http.StatusNotFound, openaiModels.Code)

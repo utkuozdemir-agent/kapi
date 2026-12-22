@@ -152,7 +152,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		userBudgetAvailDesc: prometheus.NewDesc(
 			"kapi_user_budget_available_timestamp_seconds",
-			"Unix timestamp when an exhausted user budget becomes available again (0=not exhausted).",
+			"Unix timestamp when a user budget stops blocking requests (0=not blocking).",
 			[]string{"user", "budget"}, nil,
 		),
 		upstreamMemoryUsedDesc: prometheus.NewDesc(

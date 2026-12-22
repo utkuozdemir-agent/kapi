@@ -395,10 +395,16 @@ func stringToDurationWithDaysHook() mapstructure.DecodeHookFuncType {
 	}
 }
 
-// BudgetConfig defines one rolling active-time budget window applied to every non-admin User.
+// BudgetConfig defines one rolling active-time budget window. The usage of every User is counted.
 type BudgetConfig struct {
 	Window        time.Duration `koanf:"window"`
 	MaxActiveTime time.Duration `koanf:"max_active_time"`
+	Enforce       *bool         `koanf:"enforce"` // nil means true
+}
+
+// EnforcedFor reports whether the budget blocks Users with the given role, unless an admin changed it for a User.
+func (b BudgetConfig) EnforcedFor(role Role) bool {
+	return role != RoleAdmin && (b.Enforce == nil || *b.Enforce)
 }
 
 // MCPConfig controls the optional Streamable HTTP MCP endpoint on --admin-listen.

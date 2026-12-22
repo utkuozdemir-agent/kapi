@@ -25,6 +25,7 @@ func newMCPTestServer(t *testing.T, mode string) (*httptest.Server, *policy.Engi
 	cfg := config.Default()
 	cfg.Upstream.URL = "http://127.0.0.1:8000"
 	cfg.MCP.Mode = mode
+	cfg.Policy.Budgets = map[string]config.BudgetConfig{"session": {Window: time.Hour, MaxActiveTime: time.Minute}}
 	cfg.Users = map[string]config.UserConfig{
 		"alice": {Name: "Alice", Role: config.RoleMember},
 	}
@@ -150,7 +151,7 @@ func TestMCPReadOnlyAndReadWrite(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, status)
 	rwTools := out["result"].(map[string]any)["tools"].([]any)
-	require.Len(t, rwTools, 23)
+	require.Len(t, rwTools, 24)
 
 	toolNames := make(map[string]bool, len(rwTools))
 	for _, item := range rwTools {
@@ -169,6 +170,17 @@ func TestMCPReadOnlyAndReadWrite(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.NotEqual(t, true, out["result"].(map[string]any)["isError"])
 	require.True(t, rwEng.Snapshot().Maintenance)
+
+	status, out = mcpPost(t, rwURL, "", map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "set_budget_enforced",
+			"arguments": map[string]any{"user": "alice", "budget": "session", "enforced": false},
+		},
+	})
+	require.Equal(t, http.StatusOK, status)
+	require.NotEqual(t, true, out["result"].(map[string]any)["isError"])
+	require.False(t, rwEng.StatusForUser("alice", "").Budgets[0].Enforced)
 }
 
 func FuzzMCPHandler(f *testing.F) {

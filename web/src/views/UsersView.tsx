@@ -12,13 +12,14 @@ import {
   type ModelAccess,
   type Status,
   type User,
+  type UserBudget,
 } from '../api'
 import { AccessLevelControl } from '../components/AccessLevelControl'
 import { Drawer } from '../components/Drawer'
 import { InfoTip } from '../components/InfoTip'
 import { Popover } from '../components/Popover'
 import { ReasonPill } from '../components/ReasonPill'
-import { budgetPercentLabel, budgetTone } from '../components/UsageLimitsCard'
+import { budgetPercentLabel, budgetTone, exhaustedBudgetSummary } from '../budgets'
 import { formatAge, formatClockWithRemaining, formatElapsedMs, formatTokens } from '../format'
 import { rowKeys } from '../components/rowKeys'
 
@@ -52,7 +53,9 @@ function userBadgeInfo(user: User, maintenance: boolean): { tone: string; label:
     case 'paused':
       return { tone: user.indefinite ? 'fail' : 'warn', label: 'PAUSED' }
     default:
-      return { tone: 'ok', label: 'ALLOWED' }
+      return exhaustedBudgetSummary(user.budgets)
+        ? { tone: 'warn', label: 'LIMIT REACHED' }
+        : { tone: 'ok', label: 'ALLOWED' }
   }
 }
 
@@ -157,6 +160,19 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
       await deleteUser(u.id)
       setSelectedUserId(null)
       onNotify('ok', `Removed user ${u.name}`)
+      await onRefresh()
+    } catch (err: unknown) {
+      onNotify('err', err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyUser(null)
+    }
+  }
+
+  const setBudgetEnforced = async (u: User, budget: UserBudget, enforced: boolean) => {
+    setBusyUser(u.id)
+    try {
+      await apiRequest('PUT', `/users/${encodeURIComponent(u.id)}/budgets/${encodeURIComponent(budget.id)}`, { enforced })
+      onNotify('ok', `${budget.label} is ${enforced ? 'enforced' : 'not enforced'} for ${u.name}`)
       await onRefresh()
     } catch (err: unknown) {
       onNotify('err', err instanceof Error ? err.message : String(err))
@@ -294,7 +310,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   <span class="th-label">
                     Status
                     <InfoTip
-                      text="Whether requests of the user can start: Allowed, On hold while another user has exclusive access, Paused, or Maintenance."
+                      text="Whether requests of the user can start: Allowed, On hold while another user has exclusive access, Paused, Limit reached when a usage limit blocks new requests, or Maintenance."
                       label="About user status"
                     />
                   </span>
@@ -330,6 +346,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
               ) : (
                 filteredUsers.map((u) => {
                   const badge = userBadgeInfo(u, status.maintenance.enabled)
+                  const limitEnd = exhaustedBudgetSummary(u.budgets)?.available_at
                   const modelExceptions =
                     u.role === 'admin' ? 0 : status.user_model_access.filter((r) => r.user === u.id).length
                   const subText =
@@ -341,7 +358,9 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                           ? `${u.access === 'waiting' ? 'Free by' : 'Available'} ${formatClockWithRemaining(u.available_at, nowMs)}`
                           : u.indefinite
                             ? 'Indefinite'
-                            : ''
+                            : limitEnd
+                              ? `Available ${formatClockWithRemaining(limitEnd, nowMs)}`
+                              : ''
 
                   return (
                     <tr
@@ -404,7 +423,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                                 <span
                                   key={b.id}
                                   class={`pill ${tone} num`}
-                                  title={`${b.label}: ${Math.round(b.used_seconds)}s / ${Math.round(b.limit_seconds)}s`}
+                                  title={`${b.label}: ${formatElapsedMs(b.used_seconds * 1000)} / ${formatElapsedMs(b.limit_seconds * 1000)}${b.enforced ? '' : ' (not enforced)'}`}
                                 >
                                   {b.id} {pctLabel}
                                 </span>
@@ -608,21 +627,27 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   <dt>Usage limits</dt>
                   <dd>
                     <div class="drawer-budgets">
-                      {selectedUser.budgets.map((b) => {
-                        const pct = Math.round(b.utilization * 100)
-                        const tone =
-                          b.exhausted || b.utilization >= 0.9
-                            ? 'fail'
-                            : b.utilization >= 0.7
-                              ? 'warn'
-                              : 'ok'
-                        return (
-                          <div key={b.id} class="drawer-budget-row">
-                            <span>{b.label}</span>
-                            <span class={`pill ${tone} num`}>{pct}% used</span>
-                          </div>
-                        )
-                      })}
+                      {selectedUser.budgets.map((b) => (
+                        <div key={b.id} class="drawer-budget-row">
+                          <span>{b.label}</span>
+                          <span class={`pill ${budgetTone(b)} num`}>{budgetPercentLabel(b)} used</span>
+                          <button
+                            type="button"
+                            class="switch-btn"
+                            role="switch"
+                            aria-checked={b.enforced}
+                            aria-label={`Enforce ${b.label} for ${selectedUser.name}`}
+                            title={b.enforced ? 'This limit blocks requests at 100%' : 'This limit does not block requests'}
+                            disabled={busyUser === selectedUser.id}
+                            onClick={() => void setBudgetEnforced(selectedUser, b, !b.enforced)}
+                          >
+                            <span class="switch-track">
+                              <span class="switch-thumb" />
+                            </span>
+                            <span>{b.enforced ? 'Enforced' : 'Not enforced'}</span>
+                          </button>
+                        </div>
+                      ))}
                       <button
                         type="button"
                         class="btn sm"

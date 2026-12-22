@@ -221,6 +221,9 @@ runtime_clients:
 func TestDeleteProvisionedUserCleanupAndRollback(t *testing.T) {
 	stateFile := filepath.Join(t.TempDir(), "state.yaml")
 	cfg := testProvisionConfig(config.TrustedAutoProvisionAllow)
+	cfg.Policy.Budgets = map[string]config.BudgetConfig{
+		"session": {Window: time.Hour, MaxActiveTime: time.Minute, Enforce: new(false)},
+	}
 	eng, err := policy.New(cfg, stateFile, time.Now)
 	require.NoError(t, err)
 
@@ -238,6 +241,8 @@ func TestDeleteProvisionedUserCleanupAndRollback(t *testing.T) {
 	}))
 
 	require.NoError(t, eng.SetAccessLevel("", bob.UserID, policy.AccessLevelHigh, 0))
+	require.False(t, eng.StatusForUser(bob.UserID, bob.ClientID).Budgets[0].Enforced)
+	require.NoError(t, eng.SetBudgetEnforced(bob.UserID, "session", true))
 	ctx, cancel := context.WithCancel(context.Background())
 	dec, lease := eng.Admit(bob.UserID, bob.ClientID, "m1", cancel)
 	require.True(t, dec.Allowed)
@@ -260,6 +265,9 @@ func TestDeleteProvisionedUserCleanupAndRollback(t *testing.T) {
 	_, ok = eng.LookupTrustedIdentity("bob@example.com")
 	require.False(t, ok)
 	require.NotEmpty(t, keySummary.ID)
+	raw, err := os.ReadFile(stateFile)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "budget_enforced")
 
 	// Session stats after deletion do not recreate zombie entries.
 	eng.RecordSessionStats(bob.UserID, "m1", time.Now(), false, 100)
@@ -273,9 +281,12 @@ func TestDeleteProvisionedUserCleanupAndRollback(t *testing.T) {
 	_, carolSecret, err := eng.CreateUserAPIKey(carol.UserID, "desktop")
 	require.NoError(t, err)
 
+	require.NoError(t, eng.SetBudgetEnforced(carol.UserID, "session", true))
+
 	require.NoError(t, os.Remove(stateFile))
 	require.NoError(t, os.Mkdir(stateFile, 0o700))
 	require.Error(t, eng.DeleteProvisionedUser(carol.UserID))
+	require.True(t, eng.StatusForUser(carol.UserID, carol.ClientID).Budgets[0].Enforced)
 
 	_, ok = eng.LookupTrustedIdentity("carol@example.com")
 	require.True(t, ok)

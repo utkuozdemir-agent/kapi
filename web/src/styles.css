@@ -924,6 +924,12 @@ input[type="search"].input {
   border-color: transparent;
 }
 
+.pill.fail {
+  color: var(--fail);
+  background: var(--fail-bg);
+  border-color: transparent;
+}
+
 .pill.purple {
   color: var(--purple);
   background: var(--purple-bg);
@@ -2095,16 +2101,29 @@ table.data tbody tr.upstream-detail-row:hover td {
 }
 
 .drawer-budgets {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  gap: 6px 8px;
+  align-items: center;
+  justify-items: start;
 }
 
 .drawer-budget-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: contents;
+}
+
+.drawer-budgets > .btn {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 640px) {
+  .drawer-budgets {
+    grid-template-columns: auto max-content;
+  }
+
+  .drawer-budget-row .switch-btn {
+    grid-column: 1 / -1;
+  }
 }
 
 .pagination {

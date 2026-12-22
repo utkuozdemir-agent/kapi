@@ -37,7 +37,7 @@ A stop on one **User**'s inference, either until a set end time or indefinitely,
 _Avoid_: block, ban, mute, user access
 
 **Budget**:
-An optional rolling active-time allowance configured under `policy.budgets.<id>` (`window` and `max_active_time`) applied to every `member` **User** across all **Models**. `admin` **Users** are exempt.
+An optional rolling active-time allowance configured under `policy.budgets.<id>` (`window` and `max_active_time`) across all **Models**. The usage of every **User** is counted. A **Budget** which is enforced for a **User** blocks new requests when it is used up, otherwise the usage can go above 100%. By default it is enforced for `member` **Users**, unless its `enforce` is `false`, and not for `admin` **Users**.
 _Avoid_: quota, credit, token cap
 
 **Member Portal**:

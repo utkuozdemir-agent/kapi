@@ -405,6 +405,35 @@ paths:
           description: The user's budgets are reset.
         "404":
           $ref: "#/components/responses/NotFound"
+  /users/{user}/budgets/{budget}:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+      - name: budget
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/ID"
+    put:
+      operationId: setBudgetEnforced
+      summary: Choose whether a budget blocks one user.
+      description: |
+        The usage of every user is counted. When a budget is not enforced for a user, their usage can go above 100% and
+        their requests continue. By default a budget is enforced for members, unless it has `enforce: false` in the
+        config, and not enforced for admins.
+      tags: [users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BudgetEnforcementRequest"
+      responses:
+        "204":
+          description: The setting is stored.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /users/{user}/portal-preview:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -705,6 +734,13 @@ components:
           description: |
             Keep `high` or `top` until it is changed, also when the user sends no requests. Cannot be combined with
             `duration`.
+    BudgetEnforcementRequest:
+      type: object
+      additionalProperties: false
+      required: [enforced]
+      properties:
+        enforced:
+          type: boolean
     UserAccessLevel:
       type: object
       required: [user, user_name, level]
@@ -1060,7 +1096,7 @@ components:
             $ref: "#/components/schemas/UserBudget"
     UserBudget:
       type: object
-      required: [id, label, window_seconds, used_seconds, limit_seconds, utilization, exhausted]
+      required: [id, label, window_seconds, used_seconds, limit_seconds, utilization, enforced, exhausted]
       properties:
         id:
           $ref: "#/components/schemas/ID"
@@ -1078,8 +1114,12 @@ components:
         utilization:
           type: number
           format: double
+        enforced:
+          type: boolean
+          description: Whether requests are blocked when the budget is used up. If not, `utilization` can be above 1.
         exhausted:
           type: boolean
+          description: Whether the budget blocks new requests now. Always false when it is not enforced.
         available_at:
           type: string
           format: date-time
@@ -1091,7 +1131,7 @@ components:
         estimated_exhaustion_at:
           type: string
           format: date-time
-          description: Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
+          description: Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, not enforced, or low confidence.
         releases:
           type: array
           items:
@@ -2214,12 +2254,15 @@ components:
           enum: [disabled, read_only, read_write]
     ConfigBudget:
       type: object
-      required: [window, max_active_time]
+      required: [window, max_active_time, enforce]
       properties:
         window:
           type: string
         max_active_time:
           type: string
+        enforce:
+          type: boolean
+          description: Whether the budget blocks members by default.
     ConfigStorage:
       type: object
       required: [retention]

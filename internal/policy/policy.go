@@ -83,6 +83,7 @@ type PersistedState struct {
 	UserModelAccess        []UserModelAccessRule                 `yaml:"user_model_access,omitempty"`
 	AccessLevels           map[string]map[string]UserAccessLevel `yaml:"access_levels,omitempty"`
 	BudgetResetAt          map[string]time.Time                  `yaml:"budget_reset_at,omitempty"`
+	BudgetEnforced         map[string]map[string]bool            `yaml:"budget_enforced,omitempty"` // by user and budget
 	RuntimeUsers           map[string]RuntimeUser                `yaml:"runtime_users,omitempty"`
 	RuntimeClients         map[string]RuntimeClient              `yaml:"runtime_clients,omitempty"`
 }
@@ -1387,6 +1388,8 @@ func (e *Engine) ResetGroupCapacity(groupID string) error {
 var (
 	// ErrUnknownUser is returned when a User ID is not configured.
 	ErrUnknownUser = errors.New("unknown user")
+	// ErrUnknownBudget is returned when a budget ID is not configured.
+	ErrUnknownBudget = errors.New("unknown budget")
 	// ErrGroupRequired is returned when a multi-group mutation omits the target group.
 	ErrGroupRequired = errors.New("group is required when multiple groups are configured")
 	// ErrGroupNotFound is returned when a mutation targets an unknown group ID.

@@ -285,7 +285,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
               <dd class="mono">
                 {Object.entries(cfg.policy.budgets)
                   .sort(([a], [b]) => a.localeCompare(b))
-                  .map(([id, b]) => `${id}: ${b.max_active_time} / ${b.window}`)
+                  .map(([id, b]) => `${id}: ${b.max_active_time} / ${b.window}${b.enforce ? '' : ' (not enforced by default)'}`)
                   .join(', ')}
               </dd>
             </>

@@ -227,6 +227,9 @@ export interface components {
             limit_seconds: number;
             /** Format: double */
             utilization: number;
+            /** @description Whether requests are blocked when the budget is used up. If not, `utilization` can be above 1. */
+            enforced: boolean;
+            /** @description Whether the budget blocks new requests now. Always false when it is not enforced. */
             exhausted: boolean;
             /** Format: date-time */
             available_at?: string;
@@ -234,7 +237,7 @@ export interface components {
             oldest_expires?: string;
             /**
              * Format: date-time
-             * @description Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
+             * @description Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, not enforced, or low confidence.
              */
             estimated_exhaustion_at?: string;
             releases?: components["schemas"]["BudgetRelease"][];

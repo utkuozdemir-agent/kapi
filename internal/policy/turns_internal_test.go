@@ -790,6 +790,21 @@ func TestPolicyChangesReachWaitingRequests(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		cfg := turnsTestConfig(0)
+		cfg.Policy.Budgets = map[string]config.BudgetConfig{
+			"session": {Window: time.Hour, MaxActiveTime: time.Minute, Enforce: new(false)},
+		}
+		tt := newTurnsTest(t, cfg, "")
+		tt.eng.RecordBudgetUsage("bob", time.Now(), 2*time.Minute)
+		_ = tt.send("alice", "big-a")
+		waiting := tt.send("bob", "big-b")
+		require.False(t, waiting.isDone())
+		require.NoError(t, tt.eng.SetBudgetEnforced("bob", "session", true))
+		synctest.Wait()
+		require.Equal(t, "budget_exceeded", waiting.dec.Reason)
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		cfg := turnsTestConfig(0)
 		cfg.Groups = nil
 		cfg.Models = nil
 		tt := newTurnsTest(t, cfg, "")

@@ -464,7 +464,7 @@ components:
             $ref: "#/components/schemas/UserBudget"
     UserBudget:
       type: object
-      required: [id, label, window_seconds, used_seconds, limit_seconds, utilization, exhausted]
+      required: [id, label, window_seconds, used_seconds, limit_seconds, utilization, enforced, exhausted]
       properties:
         id:
           $ref: "#/components/schemas/ID"
@@ -482,8 +482,12 @@ components:
         utilization:
           type: number
           format: double
+        enforced:
+          type: boolean
+          description: Whether requests are blocked when the budget is used up. If not, `utilization` can be above 1.
         exhausted:
           type: boolean
+          description: Whether the budget blocks new requests now. Always false when it is not enforced.
         available_at:
           type: string
           format: date-time
@@ -493,7 +497,7 @@ components:
         estimated_exhaustion_at:
           type: string
           format: date-time
-          description: Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, or low confidence.
+          description: Approximate UTC timestamp when this rolling budget reaches its limit at recent pace. Omitted when idle, exhausted, not enforced, or low confidence.
         releases:
           type: array
           items:
