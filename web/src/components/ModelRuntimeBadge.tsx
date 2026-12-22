@@ -41,7 +41,7 @@ export function ModelRuntimeBadge({ runtime, upstream }: ModelRuntimeBadgeProps)
         }
         content={
           <div class="live-hover-rows">
-            <div class="live-hover-title">Loaded and ready</div>
+            <div class="live-hover-title">Loaded</div>
             <div class="live-hover-row">
               <span class="muted">Footprint</span>
               <span class="num">{memDetail}</span>

@@ -229,7 +229,7 @@ export function ModelDetailDrawer({
 
           {model.enabled && (myStats || serverStats) && (
             <div class="drawer-section">
-              <h3 class="drawer-section-title">7-Day Performance (You vs Server)</h3>
+              <h3 class="drawer-section-title">7-day performance compared to the server</h3>
               <div class="table-wrap">
                 <table class="data compact">
                   <thead>

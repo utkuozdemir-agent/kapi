@@ -146,7 +146,7 @@ export function CapacityPopover({
             <div class="popover-title" style={{ marginBottom: 0 }}>{title}</div>
             <InfoTip
               label="About capacity"
-              text="How many requests the server works on at the same time. They all share the same hardware, so the more run at once, the slower each one gets."
+              text="Maximum number of parallel requests. More parallel requests make each one slower."
             />
           </div>
           <div class="capacity-now num">{nowText}</div>
@@ -154,13 +154,13 @@ export function CapacityPopover({
 
         <div class="popover-field">
           <div class="capacity-label-row">
-            <span class="capacity-label">Requests at the same time</span>
+            <span class="capacity-label">Parallel requests</span>
             <InfoTip
-              label="About requests at the same time"
+              label="About parallel requests"
               text="Counts requests from all users together. Embedding requests are not counted. Active users share the limit equally, and a user who is alone can use all of it. Lowering the limit does not stop requests that are already running."
             />
           </div>
-          <div class="capacity-segmented" role="group" aria-label="Requests at the same time">
+          <div class="capacity-segmented" role="group" aria-label="Parallel requests">
             <button
               type="button"
               class={`capacity-seg-btn${unlimited ? ' selected' : ''}`}
@@ -206,7 +206,7 @@ export function CapacityPopover({
               >
                 +
               </button>
-              <span class="capacity-hint">at most, for everyone together</span>
+              <span class="capacity-hint">total for all users</span>
             </div>
           )}
           {unlimited && (
@@ -222,7 +222,7 @@ export function CapacityPopover({
               <span class="capacity-label">Queue</span>
               <InfoTip
                 label="About the queue"
-                text={`A request waits here when its model does not fit into RAM beside the models in use, or when the limit is reached. Users take turns of ${group.turn_duration} while models compete for RAM. The next free slot goes to the user with the fewest running requests. Users with a higher access level go first. Up to ${QUEUE_PLACES} requests can wait. Some clients give up after five minutes.`}
+                text={`A request waits here when its model does not fit into RAM beside the models in use, or when the limit is reached. Users take turns of ${group.turn_duration} while models compete for RAM. The next free slot goes to the user with the fewest running requests. Users with a higher access level go first. Up to ${QUEUE_PLACES} requests can wait. Some clients time out after five minutes.`}
               />
             </div>
             <button
@@ -242,7 +242,7 @@ export function CapacityPopover({
           <div class="capacity-hint">
             {queueEnabled
               ? `Requests which cannot start yet wait. A request that waits longer than ${queueTimeout} gets a "server busy" error (503).`
-              : `Nothing waits, and of the access levels only exclusive has an effect. ${unlimited ? '' : `When ${draftMax} ${draftMax === 1 ? 'is' : 'are'} running, the next request gets a "server busy" error (503). `}When models do not fit into RAM together, the upstream decides, and requests can fail.`}
+              : `Requests are not queued. Only exclusive access has an effect. ${unlimited ? '' : `When ${draftMax} ${draftMax === 1 ? 'is' : 'are'} running, the next request gets a "server busy" error (503). `}When models do not fit into RAM together, the upstream decides, and requests can fail.`}
           </div>
           {queueEnabled && (
             <div class="capacity-queue-grid">

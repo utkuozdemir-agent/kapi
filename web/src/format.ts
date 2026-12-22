@@ -262,7 +262,7 @@ export function waitReasonDescription(reason: 'memory' | 'slot' | 'exclusive', o
     case 'memory':
       return 'This model does not fit into RAM beside the models in use, or the model of another user is next. Users take turns, and a higher access level goes first. A request which cannot start within the longest wait fails with a "server busy" error.'
     case 'exclusive':
-      return 'Another user has exclusive access for a while. The request starts when that ends.'
+      return 'Another user has exclusive access. The request starts after it ends.'
     default:
       return `All slots are taken, or ${own ? 'you already run as many requests as your share allows' : 'this user already runs as many requests as their share allows'}. Active users share the slots.`
   }
@@ -316,7 +316,7 @@ export function denialReasonDescription(reason: string | undefined): string {
     case 'budget_exceeded':
       return 'This user hit a rolling active-time budget limit.'
     case 'server_busy':
-      return 'The request could not start within the longest wait of the queue, or the queue was off or full. Safe to retry.'
+      return 'The request could not start within the longest wait of the queue, or the queue was off or full. The request can be retried.'
     case 'upstream_capacity':
       return 'The upstream rejected the request for lack of RAM, also when no other request was running.'
     case 'upstream_response_too_large':

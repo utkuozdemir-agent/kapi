@@ -86,7 +86,7 @@ func (e *Engine) busyDecisionLocked(groupID string, waitedFor WaitReason, now ti
 	cause := "is at capacity"
 	switch waitedFor {
 	case WaitForMemory:
-		cause = "has no room in RAM for this model yet"
+		cause = "does not have enough free RAM for this model yet"
 	case WaitForExclusive:
 		cause = "is used exclusively by another user"
 	case WaitForSlot:

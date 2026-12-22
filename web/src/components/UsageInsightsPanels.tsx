@@ -42,9 +42,9 @@ function actionHintForReason(reason: string): string {
     case 'exclusive':
       return 'Another user had exclusive access. The status banner shows when it ends.'
     case 'budget_exceeded':
-      return 'Wait for your oldest rolling budget bucket to age out, shown on Overview under Usage Limits.'
+      return 'Wait until older usage expires. The time is shown on Overview under Usage Limits.'
     case 'server_busy':
-      return 'Send fewer requests at the same time, or retry. A retry keeps your place in the order of turns.'
+      return 'Send fewer parallel requests, or retry. A retry keeps your place in the order of turns.'
     case 'model_disabled':
       return 'Pick an enabled model from Available Models or ask your admin to enable this one.'
     case 'paused':
@@ -87,13 +87,13 @@ export function UsageInsightsPanels({
     return (
       <>
         {self && (
-          <section class="panel" aria-label="You versus server comparison">
+          <section class="panel" aria-label="Your usage compared to the server">
             <div class="panel-head">
               <h2 class="panel-title">
-                You vs Server
+                Your usage compared to the server
                 <InfoTip
                   text="Compares your own metrics against anonymous server-wide totals over the selected window."
-                  label="About You vs Server"
+                  label="About the comparison to the server"
                 />
               </h2>
               {self.rank && self.peer_count ? (
@@ -130,7 +130,7 @@ export function UsageInsightsPanels({
                   {' vs '}
                   {srv.avg_decode_tps > 0 ? `${srv.avg_decode_tps.toFixed(1)} tok/s` : '-'}
                 </strong>
-                <span class="muted">You vs server weighted average</span>
+                <span class="muted">You and server, weighted average</span>
               </div>
               <div class="highlight-item">
                 <span class="highlight-label">TTFT p50</span>
@@ -160,8 +160,8 @@ export function UsageInsightsPanels({
                   <InfoTip
                     text={
                       isPortal
-                        ? 'Anonymous weekday-by-hour active compute across the models available to you so you can spot quiet windows for long runs.'
-                        : 'Anonymous weekday-by-hour active compute across all enabled models so you can spot quiet windows for long runs.'
+                        ? 'Anonymous weekday-by-hour active compute across the models available to you to find hours with low usage.'
+                        : 'Anonymous weekday-by-hour active compute across all enabled models to find hours with low usage.'
                     }
                     label="About server busy hours"
                   />
@@ -200,13 +200,13 @@ export function UsageInsightsPanels({
   return (
     <>
       {records && (
-        <section class="panel" aria-label="Highlights and records">
+        <section class="panel" aria-label="Statistics">
           <div class="panel-head">
             <h2 class="panel-title">
-              {isPortal ? 'Personal Highlights & Records' : 'Window Highlights & Records'}
+              Statistics
               <InfoTip
                 text="Activity streaks, cache tokens reused, warm vs cold start latency, and notable requests in this window. Token figures count tokens only, never currency."
-                label="About highlights and records"
+                label="About statistics"
               />
             </h2>
             {report.summary.cache_read_tokens > 0 && (
@@ -288,13 +288,13 @@ export function UsageInsightsPanels({
             return null
           }
           return (
-            <section class="panel" aria-label="Activity rhythm heatmap">
+            <section class="panel" aria-label="Usage by hour">
               <div class="panel-head">
                 <h2 class="panel-title">
-                  {isPortal ? 'My Usage Rhythm' : 'Usage Rhythm'}
+                  Usage by hour
                   <InfoTip
                     text="Active compute grouped by weekday and hour in your local browser timezone."
-                    label="About usage rhythm"
+                    label="About usage by hour"
                   />
                 </h2>
               </div>
@@ -486,7 +486,7 @@ export function UsageInsightsPanels({
                 <h2 class="panel-title">
                   Denials &amp; Errors Guide
                   <InfoTip
-                    text="Plain-language breakdown of policy denials and non-denied failures with next steps. Click any row to inspect the matching requests."
+                    text="Denied and failed requests by reason, with suggested actions. Click any row to inspect the matching requests."
                     label="About denials and errors guide"
                   />
                 </h2>

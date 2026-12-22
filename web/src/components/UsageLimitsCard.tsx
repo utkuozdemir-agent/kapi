@@ -116,7 +116,7 @@ function formatResetSub(b: PortalUserBudget, nowMs: number): string {
     const targetMs = Date.parse(b.estimated_exhaustion_at)
     const remainMs = targetMs - nowMs
     if (remainMs > 0) {
-      return `At recent pace, hits limit in ~${formatBudgetDuration(remainMs)} (${formatBudgetClock(targetMs, nowMs)})`
+      return `At the current rate, limit reached in ~${formatBudgetDuration(remainMs)} (${formatBudgetClock(targetMs, nowMs)})`
     }
   }
   if (b.oldest_expires) {
@@ -140,7 +140,7 @@ export function UsageLimitsCard({ budgets, nowMs }: UsageLimitsCardProps) {
         <h2 class="panel-title">
           Usage Limits
           <InfoTip
-            text="Rolling active request-time allowances across all models. Usage ages out in one-minute buckets once its window passes, and admins are exempt."
+            text="Rolling active request-time allowances across all models. Usage expires in one-minute steps after its window ends. Admins are exempt."
             label="About usage limits"
           />
         </h2>

@@ -21,7 +21,7 @@ function ownLevelEffect(level: AccessLevel): string {
     case 'exclusive':
       return 'Only you can start requests.'
     case 'top':
-      return 'Your requests start as soon as there is room.'
+      return 'Your requests have priority.'
     default:
       return 'Your model stays loaded between requests, even when RAM is short.'
   }
@@ -62,10 +62,10 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify, o
         // Ignore storage restrictions.
       }
       if (wasBlocked) {
-        onNotify('ok', 'Server is open and ready for your requests')
+        onNotify('ok', 'Server is available')
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           try {
-            new Notification('kapi: server is open', {
+            new Notification('kapi: server is available', {
               body: 'Your access is available again.',
             })
           } catch {
@@ -120,7 +120,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify, o
     } catch {
       // Ignore storage restrictions.
     }
-    onNotify('info', 'Will notify you as soon as the server opens')
+    onNotify('info', 'You will be notified when the server is available')
   }
 
   const access = status.access_level
@@ -155,7 +155,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify, o
     stateClass = 'state-maint'
     badgeTone = 'warn'
     badgeText = 'ON HOLD'
-    detail = `Another user has the server for themselves.${me.available_at ? ` Free again by ${formatClockWithRemaining(me.available_at, nowMs)}, or earlier.` : ''}`
+    detail = `Another user has exclusive access.${me.available_at ? ` Available again by ${formatClockWithRemaining(me.available_at, nowMs)} at the latest.` : ''}`
   } else if (exhaustedBudget) {
     stateClass = 'state-maint'
     badgeTone = 'warn'
@@ -300,7 +300,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify, o
             onClick={() => void toggleNotifyWhenOpen()}
             title="Show a browser alert and toast as soon as your access becomes available"
           >
-            {watchOpen ? 'Alert armed' : 'Notify when open'}
+            {watchOpen ? 'Alert on' : 'Notify when available'}
           </button>
         )}
       </div>

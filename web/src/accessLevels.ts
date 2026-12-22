@@ -24,11 +24,11 @@ export function accessLevelTone(level: AccessLevel): string {
 export function accessLevelHint(level: AccessLevel): string {
   switch (level) {
     case 'low':
-      return 'For background jobs. Requests can wait longer while the server is busy. This level stays until you change it.'
+      return 'For background jobs. Requests can wait longer while the server is busy.'
     case 'high':
       return 'For work which should not wait long. The model stays loaded, even when RAM is short.'
     case 'top':
-      return 'For urgent work, starts as soon as there is room. The model stays loaded, even when RAM is short.'
+      return 'For urgent work. Requests start as soon as resources are free. The model stays loaded, even when RAM is short.'
     case 'exclusive':
       return 'Blocks all other users. Their running requests can finish, new ones wait or are rejected.'
     default:

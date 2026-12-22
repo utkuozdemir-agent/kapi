@@ -400,7 +400,7 @@ func TestQueueTimeoutTellsTheReason(t *testing.T) {
 			require.Positive(t, w.dec.RetryAfterSeconds)
 			require.False(t, w.dec.NoRetry)
 		}
-		require.Contains(t, memory.dec.Message, "has no room in RAM for this model yet")
+		require.Contains(t, memory.dec.Message, "does not have enough free RAM for this model yet")
 		t.finish(r)
 	})
 }

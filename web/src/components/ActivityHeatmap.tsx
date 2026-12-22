@@ -30,7 +30,7 @@ function formatHourRange(h: number): string {
 
 export function ActivityHeatmap({ cells, showQuietest = false }: ActivityHeatmapProps) {
   if (!cells || cells.length !== 168) {
-    return <div class="empty-state">Not enough activity yet to draw a weekly rhythm.</div>
+    return <div class="empty-state">Not enough data yet.</div>
   }
 
   let maxVal = 0
