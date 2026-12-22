@@ -56,6 +56,8 @@ function actionHintForReason(reason: string): string {
     case 'upstream_error':
     case 'stream_interrupted':
       return 'The upstream backend returned an error or dropped the stream. Try again shortly.'
+    case 'upstream_timeout':
+      return 'The upstream backend took too long to answer. Try again shortly.'
     case 'upstream_capacity':
       return 'The backend reported RAM or slot pressure. Retry once current runs finish.'
     default:

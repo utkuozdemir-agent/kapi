@@ -211,10 +211,22 @@ export function buildOpenCodeConfig(
   return lines.slice(1, -1).map((line) => line.replace(/^ {2}/, '')).join('\n')
 }
 
-export function buildClaudeCodeShell(target: ConnectTarget, modelId: string): string {
+// Claude Code does not read the limits of a model from the proxy.
+function claudeCodeLimits(model: ConnectModel): Record<string, string> {
+  const env: Record<string, string> = {}
+  if (model.context_window) {
+    env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(model.context_window)
+  }
+  if (model.max_output_tokens) {
+    env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(model.max_output_tokens)
+  }
+  return env
+}
+
+export function buildClaudeCodeShell(target: ConnectTarget, model: ConnectModel): string {
   const qOrigin = posixSingleQuote(target.anthropicBaseURL)
   const qKey = posixSingleQuote(target.apiKey)
-  const qModel = posixSingleQuote(modelId)
+  const qModel = posixSingleQuote(model.id)
   return [
     'unset ANTHROPIC_API_KEY',
     `ANTHROPIC_BASE_URL=${qOrigin} \\`,
@@ -224,23 +236,25 @@ export function buildClaudeCodeShell(target: ConnectTarget, modelId: string): st
     `ANTHROPIC_DEFAULT_SONNET_MODEL=${qModel} \\`,
     `ANTHROPIC_DEFAULT_OPUS_MODEL=${qModel} \\`,
     `CLAUDE_CODE_SUBAGENT_MODEL=${qModel} \\`,
+    ...Object.entries(claudeCodeLimits(model)).map(([key, value]) => `${key}=${value} \\`),
     'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \\',
     'claude',
   ].join('\n')
 }
 
-export function buildClaudeCodeSettings(target: ConnectTarget, modelId: string): string {
+export function buildClaudeCodeSettings(target: ConnectTarget, model: ConnectModel): string {
   return JSON.stringify(
     {
       env: {
         ANTHROPIC_API_KEY: '',
         ANTHROPIC_BASE_URL: target.anthropicBaseURL,
         ANTHROPIC_AUTH_TOKEN: target.apiKey,
-        ANTHROPIC_MODEL: modelId,
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: modelId,
-        ANTHROPIC_DEFAULT_SONNET_MODEL: modelId,
-        ANTHROPIC_DEFAULT_OPUS_MODEL: modelId,
-        CLAUDE_CODE_SUBAGENT_MODEL: modelId,
+        ANTHROPIC_MODEL: model.id,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: model.id,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: model.id,
+        ANTHROPIC_DEFAULT_OPUS_MODEL: model.id,
+        CLAUDE_CODE_SUBAGENT_MODEL: model.id,
+        ...claudeCodeLimits(model),
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       },
     },
@@ -251,7 +265,7 @@ export function buildClaudeCodeSettings(target: ConnectTarget, modelId: string):
 
 export function buildCodexConfig(
   target: ConnectTarget,
-  modelId: string,
+  model: ConnectModel,
 ): { topOfFile: string; providerTable: string; envHint?: string } {
   const lines = [
     '[model_providers.kapi]',
@@ -264,8 +278,12 @@ export function buildCodexConfig(
     lines.push('env_key = "KAPI_API_KEY"')
     envHint = `export KAPI_API_KEY=${posixSingleQuote(target.apiKey)}`
   }
+  const topOfFile = ['model_provider = "kapi"', `model = ${tomlString(model.id)}`]
+  if (model.context_window) {
+    topOfFile.push(`model_context_window = ${model.context_window}`)
+  }
   return {
-    topOfFile: ['model_provider = "kapi"', `model = ${tomlString(modelId)}`].join('\n'),
+    topOfFile: topOfFile.join('\n'),
     providerTable: lines.join('\n'),
     envHint,
   }

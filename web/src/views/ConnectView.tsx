@@ -392,18 +392,19 @@ export function ConnectView({
     [target, selectedOpenCodeModels, openCodeMode],
   )
 
+  const chatModel = chatModels.find((m) => m.id === selectedChatModel)
   const claudeOutput = useMemo(() => {
-    if (!selectedChatModel) {
+    if (!chatModel) {
       return ''
     }
     return claudeMode === 'shell'
-      ? buildClaudeCodeShell(target, selectedChatModel)
-      : buildClaudeCodeSettings(target, selectedChatModel)
-  }, [target, selectedChatModel, claudeMode])
+      ? buildClaudeCodeShell(target, chatModel)
+      : buildClaudeCodeSettings(target, chatModel)
+  }, [target, chatModel, claudeMode])
 
   const codexOutput = useMemo(
-    () => (selectedChatModel ? buildCodexConfig(target, selectedChatModel) : null),
-    [target, selectedChatModel],
+    () => (chatModel ? buildCodexConfig(target, chatModel) : null),
+    [target, chatModel],
   )
 
   const quickTest = useMemo(
@@ -896,8 +897,11 @@ export function ConnectView({
                     do not request unavailable Claude model IDs.
                   </li>
                   <li>
-                    <span class="mono">/v1/messages/count_tokens</span> is not allowlisted and
-                    returns <span class="mono">404</span> (Claude Code falls back automatically).
+                    Claude Code counts tokens with{' '}
+                    <span class="mono">/v1/messages/count_tokens</span>. When your AI server does
+                    not support it, Claude Code estimates the number.
+                  </li>
+                  <li>
                     If an upstream rejects experimental beta headers, also set{' '}
                     <span class="mono">CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1</span>.
                   </li>

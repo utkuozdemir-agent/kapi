@@ -278,12 +278,12 @@ func (s *Server) TrustedHeaderHandler() http.Handler {
 	cop := http.NewCrossOriginProtection()
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
-			writeOpenAIError(w, http.StatusForbidden, "forbidden", "cross-origin request rejected", false)
+			writeError(w, r, http.StatusForbidden, "forbidden", "cross-origin request rejected", false)
 
 			return
 		}
 
-		writeOpenAIError(w, http.StatusForbidden, "forbidden", "cross-origin browser requests are not allowed", false)
+		writeError(w, r, http.StatusForbidden, "forbidden", "cross-origin browser requests are not allowed", false)
 	}))
 
 	return s.wrapPanicRecovery(cop.Handler(inner))
@@ -306,8 +306,9 @@ func (s *Server) wrapPanicRecovery(next http.Handler) http.Handler {
 				)
 
 				if !tw.wroteHeader {
-					writeOpenAIError(
+					writeError(
 						tw,
+						r,
 						http.StatusInternalServerError,
 						"internal_error",
 						"internal server error",
@@ -331,16 +332,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, listener acti
 		return
 	}
 
-	canonicalPath := r.URL.Path
-	if after, ok := strings.CutPrefix(canonicalPath, "/openai"); ok {
-		canonicalPath = after
-		if canonicalPath == "" {
-			canonicalPath = "/"
-		} else if !strings.HasPrefix(canonicalPath, "/v1/") && canonicalPath != "/v1" {
-			canonicalPath = "/v1" + canonicalPath
-		}
-	}
-
+	canonicalPath := canonicalProxyPath(r.URL.Path)
 	if !isAllowedRoute(r.Method, canonicalPath) {
 		s.logger.Debug(
 			"rejected disallowed proxy route",
@@ -348,7 +340,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, listener acti
 			"path", r.URL.Path,
 			"remote", r.RemoteAddr,
 		)
-		writeOpenAIError(w, http.StatusNotFound, "not_found", "route not allowed", false)
+		writeError(w, r, http.StatusNotFound, "not_found", "route not allowed", false)
 
 		return
 	}
@@ -358,8 +350,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, listener acti
 		return
 	}
 
-	if r.Method == http.MethodGet && canonicalPath == "/v1/models" {
+	if r.Method == http.MethodGet && canonicalPath == modelsPath {
 		s.handleModels(w, r, cl)
+
+		return
+	}
+
+	if id, ok := strings.CutPrefix(canonicalPath, modelsPath+"/"); ok && r.Method == http.MethodGet {
+		s.handleModel(w, r, cl, id)
 
 		return
 	}
@@ -372,7 +370,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, listener acti
 
 	spec, ok := lookupInferenceRoute(r.Method, canonicalPath)
 	if !ok {
-		writeOpenAIError(w, http.StatusNotFound, "not_found", "route not allowed", false)
+		writeError(w, r, http.StatusNotFound, "not_found", "route not allowed", false)
 
 		return
 	}
@@ -409,7 +407,7 @@ func (s *Server) authenticateKeyRequest(w http.ResponseWriter, r *http.Request) 
 			s.metrics.RecordAuthRejected(string(activity.ListenerProxy), reason)
 		}
 
-		writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or missing API key", false)
+		writeError(w, r, http.StatusUnauthorized, "invalid_api_key", "invalid or missing API key", false)
 
 		return clientEntry{}, false
 	}
@@ -455,7 +453,7 @@ func (s *Server) writePortalAuthError(
 			pCode = "unauthorized"
 			pMsg = "invalid or missing credentials"
 		}
-		writeOpenAIError(w, status, pCode, pMsg, false)
+		writeError(w, r, status, pCode, pMsg, false)
 
 		return
 	}
@@ -538,7 +536,7 @@ func (s *Server) authenticateHeaderRequest(w http.ResponseWriter, r *http.Reques
 		if status == http.StatusUnauthorized {
 			msg = "invalid or missing credentials"
 		}
-		writeOpenAIError(w, status, code, msg, false)
+		writeError(w, r, status, code, msg, false)
 
 		return clientEntry{}, false
 	}
@@ -658,8 +656,8 @@ func (s *Server) authenticateHeader(
 
 func extractKey(r *http.Request) []byte {
 	if auth := r.Header.Get("Authorization"); auth != "" {
-		if after, ok := strings.CutPrefix(auth, "Bearer "); ok {
-			return []byte(strings.TrimSpace(after))
+		if scheme, token, ok := strings.Cut(auth, " "); ok && strings.EqualFold(scheme, "Bearer") {
+			return []byte(strings.TrimSpace(token))
 		}
 	}
 
@@ -1148,52 +1146,6 @@ func recordLlamaCPPRuntime(engine *policy.Engine, upstreamID string, models []po
 	engine.RecordUpstreamRuntime(upstreamID, policy.UpstreamRuntime{Models: states})
 }
 
-func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientEntry) {
-	s.routeMu.RLock()
-	hasHealthy := s.hasHealthyModels
-	cachedMerged := s.cachedModels
-	cachedRaw := s.cachedRawItems
-	s.routeMu.RUnlock()
-
-	if !hasHealthy {
-		_, healthyCount, err := s.fetchAllModels(r.Context())
-		if healthyCount == 0 {
-			if err != nil {
-				s.logger.Warn("upstream /v1/models discovery failed", "error", err)
-			}
-			writeOpenAIError(w, http.StatusBadGateway, "upstream_error", "upstream unreachable", false)
-
-			return
-		}
-
-		s.routeMu.RLock()
-		cachedMerged = s.cachedModels
-		cachedRaw = s.cachedRawItems
-		s.routeMu.RUnlock()
-	}
-
-	items := s.selectRawModelItemsFromCache(cachedMerged, cachedRaw, cl)
-
-	payload := struct {
-		Object string            `json:"object"`
-		Data   []json.RawMessage `json:"data"`
-	}{
-		Object: "list",
-		Data:   items,
-	}
-
-	out, marshalErr := json.Marshal(payload)
-	if marshalErr != nil {
-		writeOpenAIError(w, http.StatusInternalServerError, "internal_error", "failed to encode models", false)
-
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(out)
-}
-
 func indexRawModelItems(results []upstreamModelsResult) map[string]map[string]json.RawMessage {
 	rawByUpstream := make(map[string]map[string]json.RawMessage, len(results))
 	for _, res := range results {
@@ -1219,34 +1171,6 @@ func indexRawModelItems(results []upstreamModelsResult) map[string]map[string]js
 	return rawByUpstream
 }
 
-func (s *Server) selectRawModelItemsFromCache(
-	merged []policy.DiscoveredModel,
-	rawByUpstream map[string]map[string]json.RawMessage,
-	cl clientEntry,
-) []json.RawMessage {
-	items := make([]json.RawMessage, 0, len(merged))
-	for _, dm := range merged {
-		if cl.role != config.RoleAdmin && !s.engine.IsModelAllowedForUser(cl.userID, dm.ID) {
-			continue
-		}
-		if len(cl.modelKinds) > 0 && !slices.Contains(cl.modelKinds, s.engine.ResolvedModelKind(dm.ID, dm.Upstream)) {
-			continue
-		}
-		if item := rawByUpstream[dm.Upstream][dm.ID]; len(item) > 0 {
-			items = append(items, item)
-			continue
-		}
-		for _, up := range s.upstreams {
-			if item := rawByUpstream[up.id][dm.ID]; len(item) > 0 {
-				items = append(items, item)
-				break
-			}
-		}
-	}
-
-	return items
-}
-
 func (s *Server) defaultUpstreamID() string {
 	if len(s.upstreams) > 0 {
 		return s.upstreams[0].id
@@ -1256,6 +1180,10 @@ func (s *Server) defaultUpstreamID() string {
 }
 
 func (s *Server) recordRequest(cl clientEntry, rec activity.Record) {
+	if rec.Endpoint == string(usage.EndpointCountTokens) {
+		return // no inference
+	}
+
 	if rec.Upstream == "" {
 		rec.Upstream = s.defaultUpstreamID()
 	}
@@ -1300,8 +1228,9 @@ func (s *Server) handleInference(
 	}
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeOpenAIError(
+			writeError(
 				w,
+				r,
 				http.StatusRequestEntityTooLarge,
 				"request_too_large",
 				"request body exceeds limit",
@@ -1313,8 +1242,9 @@ func (s *Server) handleInference(
 
 		var netErr net.Error
 		if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-			writeOpenAIError(
+			writeError(
 				w,
+				r,
 				http.StatusRequestTimeout,
 				"request_timeout",
 				"request body read timed out",
@@ -1324,14 +1254,14 @@ func (s *Server) handleInference(
 			return
 		}
 
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", "failed to read request body", false)
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "failed to read request body", false)
 
 		return
 	}
 
 	meta, metaCode, metaMsg := extractInferenceMeta(spec, r.Header.Get("Content-Type"), body)
 	if metaMsg != "" {
-		writeOpenAIError(w, http.StatusBadRequest, metaCode, metaMsg, false)
+		writeError(w, r, http.StatusBadRequest, metaCode, metaMsg, false)
 
 		return
 	}
@@ -1456,7 +1386,7 @@ func (s *Server) runInference(
 	defer cancel()
 
 	if target == nil {
-		writeOpenAIError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q not found", model), false)
+		writeError(w, r, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q not found", model), false)
 
 		return
 	}
@@ -1467,8 +1397,16 @@ func (s *Server) runInference(
 		Upstream:          target.id,
 		BodyBytes:         len(rawBody),
 	}
-	dec, lease := s.engine.AdmitWait(r.Context(), cl.userID, cl.id, model, cancel, opts)
-	defer func() { lease.Release() }() // the lease changes when the request goes back into the queue
+	var (
+		dec   policy.Decision
+		lease *policy.Lease
+	)
+	if endpoint == usage.EndpointCountTokens {
+		dec = s.engine.CheckTokenCount(cl.userID, cl.id, model, target.id)
+	} else {
+		dec, lease = s.engine.AdmitWait(r.Context(), cl.userID, cl.id, model, cancel, opts)
+		defer func() { lease.Release() }() // the lease changes when the request goes back into the queue
+	}
 
 	var forwardBody []byte
 	if dec.Allowed {
@@ -1563,7 +1501,7 @@ func (s *Server) runInference(
 		ReasonDetail: reasonDetail,
 		Duration:     waitDur,
 	})
-	s.logger.Info("request denied",
+	s.logger.Log(r.Context(), logLevel(endpoint), "request denied",
 		"user", cl.userName,
 		"client", cl.id,
 		"model", model,
@@ -1579,8 +1517,9 @@ func (s *Server) runInference(
 		w.Header().Set("Retry-After", strconv.Itoa(dec.RetryAfterSeconds))
 	}
 	noRetry := dec.NoRetry || (dec.HTTPStatus == http.StatusServiceUnavailable && dec.RetryAfterSeconds == 0)
-	writeOpenAIError(
+	writeError(
 		w,
+		r,
 		dec.HTTPStatus,
 		dec.Reason,
 		dec.Message,
@@ -1616,6 +1555,10 @@ func (s *Server) handleUpstreamError(
 		status = http.StatusServiceUnavailable
 		code = "request_aborted"
 		msg = "request aborted"
+	} else if netErr, ok := errors.AsType[net.Error](upErr); ok && netErr.Timeout() {
+		status = http.StatusGatewayTimeout
+		code = "upstream_timeout"
+		msg = "upstream did not answer in time"
 	}
 
 	now := time.Now()
@@ -1641,7 +1584,7 @@ func (s *Server) handleUpstreamError(
 		LeaseDuration: leaseDur,
 	})
 	if writeResp {
-		writeOpenAIError(w, status, code, msg, code == "request_aborted")
+		writeError(w, r, status, code, msg, code == "request_aborted")
 	}
 }
 
@@ -1773,7 +1716,7 @@ func (s *Server) relayResponse(
 			LeaseDuration: leaseDur,
 		})
 		if writeResp {
-			writeOpenAIError(w, status, reason, msg, reason == "request_aborted")
+			writeError(w, r, status, reason, msg, reason == "request_aborted")
 		}
 
 		return
@@ -1805,7 +1748,7 @@ func (s *Server) relayResponse(
 			Duration:      dur,
 			LeaseDuration: leaseDur,
 		})
-		writeOpenAIError(w, http.StatusBadGateway, "upstream_response_too_large", "upstream response too large", false)
+		writeError(w, r, http.StatusBadGateway, "upstream_response_too_large", "upstream response too large", false)
 
 		return
 	}
@@ -1862,7 +1805,7 @@ func (s *Server) relayResponse(
 			"stream", false,
 		)
 	}
-	s.logger.Info("inference completed",
+	s.logger.Log(r.Context(), logLevel(endpoint), "inference completed",
 		"user", cl.userName,
 		"client", cl.id,
 		"model", model,
@@ -1874,6 +1817,15 @@ func (s *Server) relayResponse(
 		"output_tokens", sum.OutputTokens,
 		"duration_ms", int64(durSec*1000),
 	)
+}
+
+// logLevel is lower for token counts, because clients send many of them at once.
+func logLevel(endpoint usage.Endpoint) slog.Level {
+	if endpoint == usage.EndpointCountTokens {
+		return slog.LevelDebug
+	}
+
+	return slog.LevelInfo
 }
 
 func copyHeaders(dst, src http.Header) {
@@ -1907,7 +1859,8 @@ func writeRateLimitHeaders(w http.ResponseWriter, limit, avail int) {
 	w.Header().Set("Ratelimit", fmt.Sprintf("\"inference\";a=%d", max(avail, 0)))
 }
 
-func writeOpenAIError(w http.ResponseWriter, status int, code, msg string, noRetry bool) {
+// writeError writes an error in the format of the API which the request path belongs to.
+func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg string, noRetry bool) {
 	w.Header().Set("Content-Type", "application/json")
 	if noRetry {
 		w.Header().Set("X-Should-Retry", "false")
@@ -1915,19 +1868,55 @@ func writeOpenAIError(w http.ResponseWriter, status int, code, msg string, noRet
 
 	w.WriteHeader(status)
 
-	payload := struct {
-		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-		} `json:"error"`
-	}{}
-	payload.Error.Message = msg
-	payload.Error.Type = errorTypeForStatus(status, code)
-	payload.Error.Code = code
+	var payload any
+	if isAnthropicPath(canonicalProxyPath(r.URL.Path)) {
+		payload = anthropicError(status, code, msg)
+	} else {
+		payload = openAIError(status, code, msg)
+	}
 
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
 		return
+	}
+}
+
+func openAIError(status int, code, msg string) any {
+	return map[string]any{
+		"error": map[string]string{"message": msg, "type": errorTypeForStatus(status, code), "code": code},
+	}
+}
+
+func anthropicError(status int, code, msg string) any {
+	return map[string]any{
+		"type": "error",
+		"error": map[string]any{
+			"type":    anthropicErrorType(status, code),
+			"message": msg,
+			"details": map[string]string{"error_code": code},
+		},
+	}
+}
+
+func anthropicErrorType(status int, code string) string {
+	switch {
+	case status == http.StatusUnauthorized:
+		return "authentication_error"
+	case status == http.StatusForbidden:
+		return "permission_error"
+	case status == http.StatusNotFound:
+		return "not_found_error"
+	case status == http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case status == http.StatusTooManyRequests:
+		return "rate_limit_error"
+	case status == http.StatusGatewayTimeout:
+		return "timeout_error"
+	case code == "server_busy":
+		return "overloaded_error"
+	case status >= http.StatusInternalServerError:
+		return "api_error"
+	default:
+		return "invalid_request_error"
 	}
 }
 
@@ -1935,7 +1924,7 @@ func errorTypeForStatus(status int, code string) string {
 	switch status {
 	case http.StatusUnauthorized:
 		return "authentication_error"
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge:
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestTimeout, http.StatusRequestEntityTooLarge:
 		return "invalid_request_error"
 	case http.StatusForbidden:
 		return "access_denied"

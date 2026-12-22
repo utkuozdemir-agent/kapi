@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -860,35 +861,43 @@ func (e *Engine) groupMaxConcurrentLocked(groupID string) int {
 	return e.cfg.Upstream.MaxConcurrentRequests
 }
 
-// ResolvedModelKind returns the effective kind for a model on the given upstream,
-// falling back to "chat" when no kind is configured or discovered.
-func (e *Engine) ResolvedModelKind(model, upstreamID string) string {
+// ModelMetadata is what is known about a model on one upstream. The config goes before what the upstream reports.
+type ModelMetadata struct {
+	Kind            string // empty when unknown
+	ContextWindow   int    // 0 when unknown
+	MaxOutputTokens int    // 0 when unknown
+	Capabilities    config.ModelCapabilities
+}
+
+// ModelMetadata returns the metadata of a discovered model.
+func (e *Engine) ModelMetadata(dm DiscoveredModel) ModelMetadata {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	norm := e.normalizeModelLocked(model)
-	if k := strings.TrimSpace(e.cfg.Models[model].Kind); k != "" {
-		return k
-	}
-	if k := e.modelKinds[norm]; k != "" {
-		return k
-	}
-	uid := upstreamID
-	if uid == "" {
-		uid = e.modelUpstreams[norm]
-	}
-	if uid != "" {
-		if rt, ok := e.upstreamRuntime[uid]; ok && rt.Error == "" {
-			if mr, found := rt.Models[norm]; found && mr.Kind != "" {
-				return mr.Kind
-			}
-		}
-		if k := e.upstreamDefaultKinds[uid]; k != "" {
-			return k
-		}
+	var polled ModelRuntime
+	if rt, ok := e.upstreamRuntime[dm.Upstream]; ok && rt.Error == "" {
+		polled = rt.Models[dm.ID]
 	}
 
-	return string(config.ModelKindChat)
+	mc := e.cfg.Models[dm.ID]
+	meta := ModelMetadata{
+		Kind: cmp.Or(
+			strings.TrimSpace(mc.Kind),
+			config.NormalizeModelKind(dm.Kind),
+			polled.Kind,
+			e.upstreamDefaultKinds[dm.Upstream],
+		),
+		ContextWindow: cmp.Or(dm.ContextWindow, polled.ContextWindow),
+		Capabilities:  mc.Capabilities.MergeDefaults(dm.Capabilities).MergeDefaults(polled.Capabilities),
+	}
+	if mc.ContextWindow != nil {
+		meta.ContextWindow = *mc.ContextWindow
+	}
+	if mc.MaxOutputTokens != nil {
+		meta.MaxOutputTokens = *mc.MaxOutputTokens
+	}
+
+	return meta
 }
 
 func nextCapacityRetryAfterSecs() int {

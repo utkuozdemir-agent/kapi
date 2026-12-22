@@ -222,6 +222,8 @@ func FuzzProxyHTTP(f *testing.F) {
 	f.Add("POST", "/v1/images/edits", "not-multipart")
 	f.Add("GET", "/v1/models", "")
 	f.Add("GET", "/v1/kapi/status", "")
+	f.Add("GET", "/v1/models/org/m1", "")
+	f.Add("POST", "/v1/messages/count_tokens", `{"model":"m1","messages":[]}`)
 	f.Add("POST", "/v1/admin/hack", "{}")
 
 	up := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

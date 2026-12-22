@@ -91,10 +91,10 @@ func (e *Engine) ModelRuntimeStateForUpstream(upstreamID, modelID string) ModelL
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if len(e.upstreamRuntime) == 0 {
-		return ""
-	}
+	return e.modelStateLocked(upstreamID, modelID)
+}
 
+func (e *Engine) modelStateLocked(upstreamID, modelID string) ModelLoadState {
 	rt, ok := e.upstreamRuntime[upstreamID]
 	if !ok || rt.Error != "" {
 		return ""

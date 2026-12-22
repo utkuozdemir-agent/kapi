@@ -22,6 +22,7 @@ const (
 	EndpointCompletions         Endpoint = "/v1/completions"
 	EndpointEmbeddings          Endpoint = "/v1/embeddings"
 	EndpointMessages            Endpoint = "/v1/messages"
+	EndpointCountTokens         Endpoint = "/v1/messages/count_tokens" //nolint:gosec // a path
 	EndpointAudioTranscriptions Endpoint = "/v1/audio/transcriptions"
 	EndpointAudioSpeech         Endpoint = "/v1/audio/speech"
 	EndpointRerank              Endpoint = "/v1/rerank"
@@ -445,6 +446,7 @@ func (o *StreamObserver) processLine(line []byte) {
 	case EndpointMessages:
 		o.parseAnthropicStreamEvent(payload)
 	case EndpointEmbeddings,
+		EndpointCountTokens,
 		EndpointAudioTranscriptions,
 		EndpointAudioSpeech,
 		EndpointRerank,
@@ -741,7 +743,7 @@ func ParseJSONUsage(endpoint Endpoint, body []byte) Summary {
 			InputTokens: inTok,
 		}
 
-	case EndpointAudioSpeech, EndpointImagesGenerations, EndpointImagesEdits:
+	case EndpointCountTokens, EndpointAudioSpeech, EndpointImagesGenerations, EndpointImagesEdits:
 		return Summary{}
 	}
 

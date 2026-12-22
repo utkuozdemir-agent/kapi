@@ -1,0 +1,250 @@
+package proxy
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"github.com/utkuozdemir/kapi/internal/config"
+	"github.com/utkuozdemir/kapi/internal/policy"
+)
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, cl clientEntry) {
+	items, ok := s.modelItems(w, r, cl, "")
+	if !ok {
+		return
+	}
+
+	out, err := json.Marshal(struct {
+		Object string            `json:"object"`
+		Data   []json.RawMessage `json:"data"`
+	}{
+		Object: "list",
+		Data:   items,
+	})
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "failed to encode models", false)
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(out)
+}
+
+func (s *Server) handleModel(w http.ResponseWriter, r *http.Request, cl clientEntry, id string) {
+	items, ok := s.modelItems(w, r, cl, id)
+	if !ok {
+		return
+	}
+	if len(items) == 0 {
+		writeError(w, r, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q not found", id), false)
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(items[0])
+}
+
+// modelItems returns the models which the client may see, or only the one with the given ID. It writes the error
+// response and returns false when no upstream can be reached.
+func (s *Server) modelItems(
+	w http.ResponseWriter,
+	r *http.Request,
+	cl clientEntry,
+	id string,
+) ([]json.RawMessage, bool) {
+	s.routeMu.RLock()
+	hasHealthy := s.hasHealthyModels
+	s.routeMu.RUnlock()
+
+	if !hasHealthy {
+		_, healthyCount, err := s.fetchAllModels(r.Context())
+		if healthyCount == 0 {
+			if err != nil {
+				s.logger.Warn("upstream /v1/models discovery failed", "error", err)
+			}
+			writeError(w, r, http.StatusBadGateway, "upstream_error", "upstream unreachable", false)
+
+			return nil, false
+		}
+	}
+	if id != "" {
+		id = s.discoveredModelName(id)
+	}
+
+	s.routeMu.RLock()
+	merged := s.cachedModels
+	rawByUpstream := s.cachedRawItems
+	s.routeMu.RUnlock()
+
+	items := make([]json.RawMessage, 0, len(merged))
+	for _, dm := range merged {
+		if id != "" && dm.ID != id {
+			continue
+		}
+		if cl.role != config.RoleAdmin && !s.engine.IsModelAllowedForUser(cl.userID, dm.ID) {
+			continue
+		}
+		meta := s.engine.ModelMetadata(dm)
+		kind := cmp.Or(meta.Kind, string(config.ModelKindChat))
+		if len(cl.modelKinds) > 0 && !slices.Contains(cl.modelKinds, kind) {
+			continue
+		}
+
+		raw := rawByUpstream[dm.Upstream][dm.ID]
+		for i := 0; len(raw) == 0 && i < len(s.upstreams); i++ {
+			raw = rawByUpstream[s.upstreams[i].id][dm.ID]
+		}
+		if len(raw) > 0 {
+			kindIsSet := s.cfg.Models[dm.ID].Kind != ""
+			items = append(items, publicModelItem(raw, meta, kindIsSet))
+		}
+	}
+
+	return items, true
+}
+
+// publicModelItem adds the limits and capabilities to a model of the upstream, with the field names of OpenRouter.
+// Some clients ignore a model with an unexpected type in one of these fields, so such values are replaced or removed.
+func publicModelItem(raw json.RawMessage, meta policy.ModelMetadata, kindIsSet bool) json.RawMessage {
+	var item map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &item); err != nil || item == nil {
+		return raw
+	}
+
+	provider := jsonObject(item["top_provider"])
+	deleteInvalidLimit(item, "context_length")
+	deleteInvalidLimit(item, "max_input_tokens")
+	deleteInvalidLimit(item, "max_output_tokens")
+	deleteInvalidLimit(provider, "max_completion_tokens")
+
+	if limit := meta.ContextWindow; limit > 0 {
+		item["context_length"] = jsonOf(limit)
+		replaceExisting(item, "context_window", limit)
+		replaceExisting(item, "max_model_len", limit)
+
+		if parseOptionalPositiveInt(item["max_input_tokens"]) > limit {
+			item["max_input_tokens"] = jsonOf(limit)
+		}
+		if llamaMeta := jsonObject(item["meta"]); llamaMeta["n_ctx"] != nil {
+			llamaMeta["n_ctx"] = jsonOf(limit)
+			item["meta"] = jsonOf(llamaMeta)
+		}
+	}
+
+	if limit := meta.MaxOutputTokens; limit > 0 {
+		provider["max_completion_tokens"] = jsonOf(limit)
+		replaceExisting(item, "max_output_tokens", limit)
+	}
+	setOrDelete(item, "top_provider", provider)
+
+	architecture := jsonObject(item["architecture"])
+	inputs, inputsKnown := jsonStrings(architecture["input_modalities"])
+	if vision := meta.Capabilities.Vision; vision != nil {
+		if !inputsKnown {
+			inputs = []string{"text"}
+		}
+		architecture["input_modalities"] = jsonOf(withValue(inputs, "image", vision))
+	} else if !inputsKnown {
+		delete(architecture, "input_modalities")
+	}
+	output := outputModality(meta.Kind)
+	outputs, outputsKnown := jsonStrings(architecture["output_modalities"])
+	switch {
+	case output != "" && (!outputsKnown || (kindIsSet && !slices.Contains(outputs, output))):
+		architecture["output_modalities"] = jsonOf([]string{output})
+	case !outputsKnown:
+		delete(architecture, "output_modalities")
+	}
+	setOrDelete(item, "architecture", architecture)
+
+	// Clients read a missing "tools" as no tool support, so the list is only created when that is known.
+	params, known := jsonStrings(item["supported_parameters"])
+	if known || meta.Capabilities.Tools != nil {
+		params = withValue(params, "tools", meta.Capabilities.Tools)
+		params = withValue(params, "reasoning", meta.Capabilities.Reasoning)
+		item["supported_parameters"] = jsonOf(params)
+	} else {
+		delete(item, "supported_parameters")
+	}
+
+	return jsonOf(item)
+}
+
+func outputModality(kind string) string {
+	switch kind {
+	case string(config.ModelKindChat):
+		return "text"
+	case string(config.ModelKindEmbedding):
+		return "embeddings"
+	default:
+		return kind
+	}
+}
+
+// withValue adds or removes a value, and changes nothing when present is nil.
+func withValue(list []string, value string, present *bool) []string {
+	switch {
+	case present == nil:
+	case !*present:
+		list = slices.DeleteFunc(list, func(v string) bool { return v == value })
+	case !slices.Contains(list, value):
+		list = append(list, value)
+	}
+	if list == nil {
+		return []string{}
+	}
+
+	return list
+}
+
+func jsonOf(v any) json.RawMessage {
+	out, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+
+	return out
+}
+
+// jsonObject returns an empty map when raw is not an object.
+func jsonObject(raw json.RawMessage) map[string]json.RawMessage {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return make(map[string]json.RawMessage)
+	}
+
+	return obj
+}
+
+func jsonStrings(raw json.RawMessage) ([]string, bool) {
+	var list []string
+	err := json.Unmarshal(raw, &list)
+
+	return list, err == nil && list != nil
+}
+
+func deleteInvalidLimit(item map[string]json.RawMessage, field string) {
+	if parseOptionalPositiveInt(item[field]) == 0 {
+		delete(item, field)
+	}
+}
+
+func replaceExisting(item map[string]json.RawMessage, field string, value int) {
+	if _, ok := item[field]; ok {
+		item[field] = jsonOf(value)
+	}
+}
+
+func setOrDelete(item map[string]json.RawMessage, field string, obj map[string]json.RawMessage) {
+	if len(obj) == 0 {
+		delete(item, field)
+
+		return
+	}
+	item[field] = jsonOf(obj)
+}

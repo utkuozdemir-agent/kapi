@@ -81,6 +81,7 @@ const REASON_OPTIONS = [
   'request_aborted',
   'client_canceled',
   'upstream_error',
+  'upstream_timeout',
   'request_error',
 ]
 

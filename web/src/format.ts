@@ -296,6 +296,8 @@ export function denialReasonLabel(reason: string | undefined): string {
       return 'Canceled'
     case 'upstream_error':
       return 'Upstream error'
+    case 'upstream_timeout':
+      return 'Upstream timeout'
     case 'request_error':
       return 'Request error'
     default:
@@ -331,6 +333,8 @@ export function denialReasonDescription(reason: string | undefined): string {
       return 'The caller disconnected before the request finished.'
     case 'upstream_error':
       return 'kapi could not reach the upstream or received an unexpected transport error.'
+    case 'upstream_timeout':
+      return 'The upstream did not start to answer within header_timeout.'
     default:
       return reason ? `Request stopped with reason "${reason}".` : ''
   }

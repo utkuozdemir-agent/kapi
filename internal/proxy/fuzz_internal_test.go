@@ -3,6 +3,8 @@ package proxy
 import (
 	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -120,10 +122,17 @@ func FuzzModelsFilterByKind(f *testing.F) {
 		}
 		cl := clientEntry{id: "c", userID: "u", role: role, modelKinds: kinds}
 
-		raw := map[string]map[string]json.RawMessage{
+		srv.hasHealthyModels = true
+		srv.cachedModels = []policy.DiscoveredModel{dm}
+		srv.cachedRawItems = map[string]map[string]json.RawMessage{
 			"default": {modelID: json.RawMessage(`{"id":"m"}`)},
 		}
-		items := srv.selectRawModelItemsFromCache([]policy.DiscoveredModel{dm}, raw, cl)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, modelsPath, nil)
+		items, ok := srv.modelItems(httptest.NewRecorder(), req, cl, "")
+		require.True(t, ok)
+		one, ok := srv.modelItems(httptest.NewRecorder(), req, cl, modelID)
+		require.True(t, ok)
+		require.Equal(t, items, one)
 
 		expectedKind := normDisc
 		if expectedKind == "" {

@@ -110,6 +110,12 @@ Pausing a **User** ends High, Top, and Exclusive. This also applies to a level w
 
 The **Member Portal** shows a **User** their own waiting requests, how long they have waited, and the reason. The **User** can cancel them. Other **Users** stay anonymous.
 
+### 8. Counting tokens is not part of the queue
+
+A client can send many `/v1/messages/count_tokens` requests at once, and it can estimate the number when they fail. They pass the policy checks, but they do not take a slot, do not start or use **Turns**, and do not count as activity of the **User**. They also use no **Budget** time and are not recorded.
+
+The **Upstream** would load a **Model** to count tokens, and this could take the memory which other **Users** need. When the **Upstream** reports that the **Model** is not loaded, the client therefore gets a `503` with `x-should-retry: false`. Without this information the request goes to the **Upstream**.
+
 ## Consequences
 
 - Requests which failed before now wait. A **User** who is in the middle of a long session waits sometimes too, because others get their turn.

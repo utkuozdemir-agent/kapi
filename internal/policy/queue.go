@@ -115,6 +115,33 @@ func (e *Engine) AdmitWithOptions(
 	return e.admit(context.Background(), userID, clientID, model, cancel, opts, false)
 }
 
+// CheckTokenCount reports whether the user can count tokens now. It has the same access checks as a request, but
+// counting is not part of the schedule. It is denied while the model is not loaded, because loading it can take
+// the memory which the requests of other users need.
+func (e *Engine) CheckTokenCount(userID, clientID, model, upstream string) Decision {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.now()
+	e.expireLocked(now)
+	groupID := e.resolveAdmitGroupLocked(model, AdmitOptions{Upstream: upstream})
+	w := &queueWaiter{userID: userID, clientID: clientID, model: model}
+	if dec, denied := e.checkPolicyLocked(groupID, w, now); denied {
+		return dec
+	}
+
+	if state := e.modelStateLocked(upstream, model); state != "" && state != ModelStateLoaded {
+		return Decision{
+			HTTPStatus: http.StatusServiceUnavailable,
+			Reason:     "server_busy",
+			Message:    fmt.Sprintf("Tokens cannot be counted while model %q is not loaded", model),
+			NoRetry:    true,
+		}
+	}
+
+	return Decision{Allowed: true}
+}
+
 // AdmitWait starts a request when the policy allows it, or denies it. When the model does not fit into memory or
 // all slots are taken, it waits in the queue of the group until the request can start, the queue timeout
 // expires, or ctx is canceled.

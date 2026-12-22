@@ -2,10 +2,13 @@ package proxy
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/utkuozdemir/kapi/internal/activity"
 	"github.com/utkuozdemir/kapi/internal/usage"
 )
+
+const modelsPath = "/v1/models"
 
 type bodyFormat int
 
@@ -57,6 +60,11 @@ var inferenceRoutes = map[usage.Endpoint]routeSpec{
 		BodyFormat:        bodyFormatJSON,
 		ExpectsTokenUsage: true,
 	},
+	usage.EndpointCountTokens: {
+		Endpoint:   usage.EndpointCountTokens,
+		Kind:       activity.KindChat,
+		BodyFormat: bodyFormatJSON,
+	},
 	usage.EndpointAudioTranscriptions: {
 		Endpoint:   usage.EndpointAudioTranscriptions,
 		Kind:       activity.KindAudio,
@@ -101,11 +109,33 @@ func lookupInferenceRoute(method, path string) (routeSpec, bool) {
 }
 
 func isAllowedRoute(method, path string) bool {
-	if method == http.MethodGet && (path == "/v1/models" || path == "/v1/kapi/status") {
+	if method == http.MethodGet && (path == modelsPath || path == "/v1/kapi/status" ||
+		strings.HasPrefix(path, modelsPath+"/") && path != modelsPath+"/") {
 		return true
 	}
 
 	_, ok := lookupInferenceRoute(method, path)
 
 	return ok
+}
+
+// canonicalProxyPath removes the optional /openai prefix.
+func canonicalProxyPath(path string) string {
+	after, ok := strings.CutPrefix(path, "/openai")
+	switch {
+	case !ok:
+		return path
+	case after == "":
+		return "/"
+	case after == "/v1" || strings.HasPrefix(after, "/v1/"):
+		return after
+	default:
+		return "/v1" + after
+	}
+}
+
+func isAnthropicPath(path string) bool {
+	messages := string(usage.EndpointMessages)
+
+	return path == messages || strings.HasPrefix(path, messages+"/")
 }

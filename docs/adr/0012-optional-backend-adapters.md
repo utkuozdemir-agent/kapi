@@ -23,3 +23,7 @@ Local shared-hardware inference servers know which models are currently resident
 ## Addendum (2026-12-22, ADR 0016)
 
 With [ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) the reported **Model** sizes and memory limits decide when a request starts. The queue keeps the last known values after a failed poll, while the UI and the metrics still drop them. Telemetry stays read-only, never marks an **Upstream** as unhealthy, and an **Upstream** without it works as before. For `omlx`, the size comes from `estimated_size`, which is known before the **Model** is loaded.
+
+## Addendum: Metadata in the public model list (2026-12-22)
+
+`GET /v1/models` and `GET /v1/models/{id}` also return the known context window, output limit, and capabilities of a **Model**, with the field names of OpenRouter, because clients such as opencode read them. The values come from the config, then from discovery, then from the telemetry of the **Upstream** which serves the **Model**. A failed poll can therefore remove a value until the next successful one. Unknown values are left out instead of guessed. The list still contains only the **Models** which the caller may use, so the portal privacy boundary above does not change.

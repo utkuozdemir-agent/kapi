@@ -135,7 +135,7 @@ test('special-character model IDs serialize cleanly in trusted mode', () => {
   const merge = JSON.parse(`{\n${mergeRaw}\n}`)
   assert.equal(merge.kapi.models[nastyId].name, nastyId)
 
-  const claudeSettings = JSON.parse(buildClaudeCodeSettings(TRUSTED, nastyId))
+  const claudeSettings = JSON.parse(buildClaudeCodeSettings(TRUSTED, { id: nastyId }))
   assert.equal(claudeSettings.env.ANTHROPIC_BASE_URL, ORIGIN)
   assert.ok(!claudeSettings.env.ANTHROPIC_BASE_URL.endsWith('/v1'))
   assert.equal(claudeSettings.env.ANTHROPIC_AUTH_TOKEN, 'kapi')
@@ -146,12 +146,12 @@ test('special-character model IDs serialize cleanly in trusted mode', () => {
   assert.equal(claudeSettings.env.ANTHROPIC_DEFAULT_OPUS_MODEL, nastyId)
   assert.equal(claudeSettings.env.CLAUDE_CODE_SUBAGENT_MODEL, nastyId)
 
-  const claudeShell = buildClaudeCodeShell(TRUSTED, nastyId)
+  const claudeShell = buildClaudeCodeShell(TRUSTED, { id: nastyId })
   assert.ok(claudeShell.includes(`ANTHROPIC_BASE_URL='${ORIGIN}'`))
   assert.ok(claudeShell.includes('unset ANTHROPIC_API_KEY'))
   assert.ok(claudeShell.includes(`'\\''single'\\''`))
 
-  const codex = buildCodexConfig(TRUSTED, nastyId)
+  const codex = buildCodexConfig(TRUSTED, { id: nastyId })
   assert.equal(codex.topOfFile, `model_provider = "kapi"\nmodel = ${JSON.stringify(nastyId)}`)
   assert.equal(
     codex.providerTable,
@@ -171,11 +171,11 @@ test('api_key mode emits YOUR_API_KEY, Codex env_key, and curl Authorization hea
   assert.equal(openCode.providers.kapi.settings.baseURL, 'https://api.example.com/v1')
   assert.equal(openCode.providers.kapi.settings.apiKey, 'YOUR_API_KEY')
 
-  const claude = JSON.parse(buildClaudeCodeSettings(API_KEY, 'coder'))
+  const claude = JSON.parse(buildClaudeCodeSettings(API_KEY, { id: 'coder' }))
   assert.equal(claude.env.ANTHROPIC_BASE_URL, 'https://api.example.com')
   assert.equal(claude.env.ANTHROPIC_AUTH_TOKEN, 'YOUR_API_KEY')
 
-  const codex = buildCodexConfig(API_KEY, 'coder')
+  const codex = buildCodexConfig(API_KEY, { id: 'coder' })
   assert.ok(codex.providerTable.includes('env_key = "KAPI_API_KEY"'))
   assert.equal(codex.envHint, "export KAPI_API_KEY='YOUR_API_KEY'")
 
@@ -183,6 +183,21 @@ test('api_key mode emits YOUR_API_KEY, Codex env_key, and curl Authorization hea
   assert.ok(cmds.statusCmd.includes("-H 'Authorization: Bearer YOUR_API_KEY'"))
   assert.ok(cmds.modelsCmd.includes("-H 'Authorization: Bearer YOUR_API_KEY'"))
   assert.ok(cmds.chatCmd?.includes("-H 'Authorization: Bearer YOUR_API_KEY'"))
+})
+
+test('Claude Code and Codex get the limits of the model, and nothing when they are unknown', () => {
+  const model = { id: 'coder', kind: 'chat', context_window: 131072, max_output_tokens: 32768 }
+  const env = JSON.parse(buildClaudeCodeSettings(TRUSTED, model)).env
+  assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '131072')
+  assert.equal(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, '32768')
+  const shell = buildClaudeCodeShell(TRUSTED, model)
+  assert.ok(shell.includes('\nCLAUDE_CODE_MAX_CONTEXT_TOKENS=131072 \\\nCLAUDE_CODE_MAX_OUTPUT_TOKENS=32768 \\\n'))
+  assert.ok(buildCodexConfig(TRUSTED, model).topOfFile.endsWith('\nmodel_context_window = 131072'))
+
+  const bare = { id: 'coder', kind: 'chat' }
+  assert.ok(!buildClaudeCodeSettings(TRUSTED, bare).includes('CLAUDE_CODE_MAX_'))
+  assert.ok(!buildClaudeCodeShell(TRUSTED, bare).includes('CLAUDE_CODE_MAX_'))
+  assert.ok(!buildCodexConfig(TRUSTED, bare).topOfFile.includes('model_context_window'))
 })
 
 test('nonChatEndpointRows groups non-chat workloads in display order', () => {
