@@ -184,12 +184,12 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		groupMaxConcurrentDesc: prometheus.NewDesc(
 			"kapi_group_max_concurrent_requests",
-			"Configured concurrency limit for a group (0=unlimited; emitted when multiple groups are configured).",
+			"Configured concurrency limit for a group (0=unlimited).",
 			[]string{"group"}, nil,
 		),
 		groupActiveRequestsDesc: prometheus.NewDesc(
 			"kapi_group_active_requests",
-			"Counted in-flight inference requests in a group (emitted when multiple groups are configured).",
+			"Counted in-flight inference requests in a group.",
 			[]string{"group"}, nil,
 		),
 		groupQueuedRequestsDesc: prometheus.NewDesc(
@@ -199,7 +199,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		groupUserAccessStateDesc: prometheus.NewDesc(
 			"kapi_group_user_access_state",
-			"Per-group per-user access state: 0=normal, 5=denied_blocked, 6=denied_blocked_indef, 7=low, 8=high, 9=top, 10=exclusive, 11=denied_exclusive (emitted when multiple groups are configured).",
+			"Per-group per-user access state: 0=normal, 5=denied_blocked, 6=denied_blocked_indef, 7=low, 8=high, 9=top, 10=exclusive, 11=denied_exclusive.",
 			[]string{"group", "user"},
 			nil,
 		),

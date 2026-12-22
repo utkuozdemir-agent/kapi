@@ -132,10 +132,12 @@
       "id": 11,
       "type": "table",
       "title": "User Summary",
+      "fieldConfig": {"defaults": {}, "overrides": [{"matcher": {"id": "byName", "options": "Access"}, "properties": [{"id": "mappings", "value": [{"type": "value", "options": {"0": {"text": "Normal", "color": "green"}, "5": {"text": "Paused", "color": "yellow"}, "6": {"text": "Blocked", "color": "red"}, "7": {"text": "Low", "color": "text"}, "8": {"text": "High", "color": "light-blue"}, "9": {"text": "Top", "color": "blue"}, "10": {"text": "Exclusive", "color": "purple"}, "11": {"text": "Waiting (Exclusive)", "color": "text"}}}]}]}]},
+      "transformations": [{"id": "merge", "options": {}}, {"id": "organize", "options": {"excludeByName": {"Time": true}, "renameByName": {"user": "User", "Value #A": "Access", "Value #B": "Input Tokens", "Value #C": "Output Tokens", "Value #D": "Energy (kWh)"}}}],
       "adminOnly": true,
       "gridPos": { "x": 12, "y": 6, "w": 12, "h": 7 },
       "targets": [
-        { "refId": "A", "instant": true, "format": "table", "expr": "kapi_user_access_state{user=~\"$user\"}" },
+        { "refId": "A", "instant": true, "format": "table", "expr": "max by (user) (kapi_user_access_state{user=~\"$user\"})" },
         { "refId": "B", "instant": true, "format": "table", "expr": "sum by (user) (increase_pure(kapi_input_tokens_total{user=~\"$user\", client=~\"$client\", model=~\"$model\"}[$__range]))" },
         { "refId": "C", "instant": true, "format": "table", "expr": "sum by (user) (increase_pure(kapi_output_tokens_total{user=~\"$user\", client=~\"$client\", model=~\"$model\"}[$__range]))" },
         { "refId": "D", "instant": true, "format": "table", "expr": "sum by (user) (sum_over_time(kapi_user_energy_kwh_5m{user=~\"$user\"}[$__range]))" }
@@ -176,6 +178,7 @@
           "id": 30,
           "type": "table",
           "title": "Reference Spend (USD) & Electricity Cost (EUR) by User",
+          "transformations": [{"id": "merge", "options": {}}, {"id": "organize", "options": {"excludeByName": {"Time": true}, "renameByName": {"user": "User", "Value #A": "Spend (USD)", "Value #B": "Electricity (EUR)"}}}],
           "adminOnly": true,
           "gridPos": { "x": 0, "y": 15, "w": 24, "h": 7 },
           "targets": [

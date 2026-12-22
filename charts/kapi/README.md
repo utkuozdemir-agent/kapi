@@ -4,15 +4,9 @@ Self-hosted LLM access gate, reverse proxy, and Prometheus metrics exporter.
 
 ## Installing
 
-From the OCI registry on GHCR:
-
-```bash
-helm install kapi oci://ghcr.io/utkuozdemir/charts/kapi
-```
+The chart needs a values file with at least `config.upstream.url` (or `config.upstreams`), one user in `config.users` and one client in `config.clients`. See [`examples/helm-values.yaml`](https://github.com/utkuozdemir/kapi/blob/main/examples/helm-values.yaml).
 
 If the GHCR package is private, authenticate first with `helm registry login ghcr.io`.
-
-With a custom values file:
 
 ```bash
 helm upgrade --install kapi oci://ghcr.io/utkuozdemir/charts/kapi \
@@ -45,7 +39,7 @@ Pass API keys and upstream credentials via `envFrom` referencing a Kubernetes Se
 | affinity | object | `{}` | Affinity rules for scheduling. |
 | commonAnnotations | object | `{}` | Additional annotations applied to every rendered resource. |
 | commonLabels | object | `{}` | Additional labels applied to every rendered resource. |
-| config | object | `{"admin_listen":":9090","clients":{},"policy":{"default_member_access":"deny"},"proxy_listen":":8080","state_file":"/data/state.yaml","storage":{"path":"/data/events.db","retention":"30d"},"upstream":{"url":"http://localhost:8000"},"users":{}}` | Configuration rendered into `config.yaml` when `existingConfigMap` is empty. See https://github.com/utkuozdemir/kapi/blob/main/docs/configuration.md for all keys. |
+| config | object | `{"admin_listen":":9090","clients":{},"policy":{"default_member_access":"deny"},"proxy_listen":":8080","state_file":"/data/state.yaml","storage":{"path":"/data/events.db","retention":"30d"},"users":{}}` | Configuration rendered into `config.yaml` when `existingConfigMap` is empty. See https://github.com/utkuozdemir/kapi/blob/main/docs/configuration.md for all keys. |
 | env | list | `[]` | Extra environment variables added to the `kapi` container. |
 | envFrom | list | `[]` | Extra `envFrom` entries (for example Secrets holding API keys like `KAPI_UPSTREAM__API_KEY`). |
 | existingConfigMap | string | `""` | Existing ConfigMap name containing `config.yaml`. When set, skips rendering a ConfigMap. Keep `config.*_listen` matching the external ConfigMap so Services, probes, and NetworkPolicy stay in sync. |
@@ -112,7 +106,7 @@ Pass API keys and upstream credentials via `envFrom` referencing a Kubernetes Se
 | podSecurityContext | object | `{"fsGroup":65532,"runAsGroup":65532,"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}` | Pod-level security context. |
 | priorityClassName | string | `""` | Optional PriorityClass name for the pod. |
 | readinessProbe | object | `{"failureThreshold":3,"httpGet":{"path":"/healthz","port":"admin"},"initialDelaySeconds":2,"periodSeconds":10,"timeoutSeconds":3}` | Readiness probe configuration for the `kapi` container. |
-| resources | object | `{"limits":{"memory":"128Mi"},"requests":{"cpu":"20m","memory":"32Mi"}}` | Container resource requests and limits. |
+| resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"20m","memory":"32Mi"}}` | Container resource requests and limits. |
 | runtimeClassName | string | `""` | Optional RuntimeClass name for the pod. |
 | securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true}` | Container-level security context. |
 | service.adminPort | int | `9090` | Service port for the admin console, Control API, MCP, and `/metrics`. |

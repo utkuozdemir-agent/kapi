@@ -7,7 +7,7 @@ Domain terms (**User**, **Client**, **Upstream**, **Model**, **Turn**, **Access 
 ## 1. Listeners
 
 - `--proxy-listen :8080`: API-key inference routes (`/v1/*`, `/openai/v1/*`) and `/healthz` only.
-- `--trusted-proxy-listen`: Optional header-authenticated inference routes plus the member self-service portal (`/`, `/activity`, `/usage`) and member portal API (`/api/v1/me/*`, `/api/v1/shared/usage`, spec in `api/portal/openapi.yaml`).
+- `--trusted-proxy-listen`: Optional header-authenticated inference routes plus the member self-service portal (`/`, `/activity`, `/usage`, `/connect`) and member portal API (`/api/v1/me/*`, `/api/v1/shared/usage`, spec in `api/portal/openapi.yaml`).
 - `--admin-listen :9090`: Loginless control UI (`/`), the Control API (`/api/v1`, spec in `api/openapi.yaml`, ADR 0008), Prometheus `/metrics`, and `/healthz`.
 
 Admin routes and `/metrics` are never mounted on proxy listeners, and `/api/v1/me/*` routes are never mounted on the admin or API-key proxy listeners.
@@ -63,10 +63,9 @@ A custom Prometheus collector emits fresh snapshots on every scrape (zero stale 
 - `kapi_model_loaded{upstream, model}` (`1=loaded`, `0=loading or unloaded`)
 - `kapi_active_requests{user, client, model}`
 - `kapi_request_active_seconds_total{user, client, model}` (completed + elapsed in-flight)
-
-When multiple contention groups are configured, three additive gauges are also emitted:
 - `kapi_group_max_concurrent_requests{group}`
 - `kapi_group_active_requests{group}`
+- `kapi_group_queued_requests{group}`
 - `kapi_group_user_access_state{group, user}` (same encoding as `kapi_user_access_state`)
 
 Inference counters and histograms (`kapi_requests_total`, `kapi_input_tokens_total`, `kapi_cache_read_input_tokens_total`, `kapi_output_tokens_total`, `kapi_stream_output_tokens_total`, `kapi_decode_seconds_total`, `kapi_ttft_seconds`, `kapi_request_duration_seconds`, `kapi_denied_requests_total`) normalize unrecognized models to `model="unknown"`.

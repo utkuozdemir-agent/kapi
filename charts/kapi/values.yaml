@@ -72,8 +72,9 @@ config:
   storage:
     path: "/data/events.db"
     retention: 30d
-  upstream:
-    url: "http://localhost:8000"
+  # Required, either `upstream` or `upstreams`.
+  # upstream:
+  #   url: "http://ai-server:8000"
   policy:
     default_member_access: deny
   users: {}
@@ -245,7 +246,7 @@ resources:
     cpu: 20m
     memory: 32Mi
   limits:
-    memory: 128Mi
+    memory: 512Mi
 
 # -- Pod termination grace period in seconds.
 terminationGracePeriodSeconds: 60

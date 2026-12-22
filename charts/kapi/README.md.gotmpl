@@ -4,15 +4,9 @@
 
 ## Installing
 
-From the OCI registry on GHCR:
-
-```bash
-helm install kapi oci://ghcr.io/utkuozdemir/charts/kapi
-```
+The chart needs a values file with at least `config.upstream.url` (or `config.upstreams`), one user in `config.users` and one client in `config.clients`. See [`examples/helm-values.yaml`](https://github.com/utkuozdemir/kapi/blob/main/examples/helm-values.yaml).
 
 If the GHCR package is private, authenticate first with `helm registry login ghcr.io`.
-
-With a custom values file:
 
 ```bash
 helm upgrade --install kapi oci://ghcr.io/utkuozdemir/charts/kapi \
