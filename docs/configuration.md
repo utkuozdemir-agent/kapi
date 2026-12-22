@@ -124,7 +124,7 @@ Optional map of contention groups that keep the queue, the memory limit and `max
 - When the model does not fit, the request waits, and users take turns. A running request is never interrupted.
 - When `max_concurrent_requests` is reached, requests wait for a free slot. Active users with the same access level share the slots equally, and a user who is alone can use all of them.
 - Up to `32` requests can wait per group, and all waiting request bodies together are limited to `64 MiB`. More requests get `503 server_busy`.
-- An admin can set the access level of a user (low, normal, high, top or exclusive) in the control UI, with `kapi ctl user access`, or with `PUT /api/v1/users/{user}/access-level`. Requests of a higher level go first. High, top and exclusive end after the chosen duration (two hours by default), or 15 minutes after the user's last request.
+- An admin can set the access level of a user (low, normal, high, top or exclusive) in the control UI, with `kapi ctl user access`, or with `PUT /api/v1/users/{user}/access-level`. Requests of a higher level go first. High, top and exclusive end after the chosen duration (two hours by default), or 15 minutes after the user's last request. High and top can also stay until an admin changes them (`indefinite`).
 - A user who has waited for half of `queue_timeout` gets the next turn, whatever their level is. With a `queue_timeout` below about two minutes, requests can fail before their turn comes.
 - Only `omlx` upstreams report a memory limit. For all others, set `memory` here, otherwise nothing waits for memory.
 
@@ -218,4 +218,4 @@ models:
 
 ## State file
 
-The state file holds what changes at runtime: maintenance mode, user Pauses, per-model member toggles (`model_member_enabled`, `model_member_changed_at`), per-user per-model access overrides (`user_model_access`), access levels with their end time (`access_levels`), capacity overrides (`group_capacity_overrides`), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. The queue and the turns are kept in memory only.
+The state file holds what changes at runtime: maintenance mode, user Pauses, per-model member toggles (`model_member_enabled`, `model_member_changed_at`), per-user per-model access overrides (`user_model_access`), access levels with their end time, if they have one (`access_levels`), capacity overrides (`group_capacity_overrides`), portal API key metadata/hashes (`runtime_clients`), and auto-provisioned users (`runtime_users`). `kapi` rewrites it atomically on every change and reads it at startup, so these survive a restart. Change it through the control UI or the Control API, not by hand. The queue and the turns are kept in memory only.

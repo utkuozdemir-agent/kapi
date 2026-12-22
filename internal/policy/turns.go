@@ -687,9 +687,7 @@ func (e *Engine) scheduleWakeUpLocked(groupID string, now time.Time) {
 		consider(w.overdueAt(t.users[w.userID].startAt))
 	}
 	for uid, al := range e.state.AccessLevels[groupID] {
-		if al.Level.aboveNormal() {
-			consider(e.accessLevelEndLocked(groupID, uid, al))
-		}
+		consider(e.accessLevelEndLocked(groupID, uid, al))
 	}
 	if at.IsZero() {
 		return

@@ -494,6 +494,12 @@ func (c controlAPI) SetAccessLevel(
 	if err != nil {
 		return nil, err
 	}
+	if req.Body.Indefinite != nil && *req.Body.Indefinite {
+		if dur != 0 {
+			return nil, badRequest("set either duration or indefinite, not both")
+		}
+		dur = policy.Indefinitely
+	}
 
 	if err := c.s.engine.SetAccessLevel(
 		deref(req.Body.Group), req.User, policy.AccessLevel(req.Body.Level), dur,

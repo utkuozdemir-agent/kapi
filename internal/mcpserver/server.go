@@ -255,10 +255,11 @@ func normalizeOptionalString(in *string) *string {
 }
 
 type setAccessLevelInput struct {
-	User     string  `json:"user"               jsonschema:"User ID"`
-	Level    string  `json:"level"              jsonschema:"low, normal, high, top or exclusive. Requests of a higher level go first. With exclusive, requests of other users do not start"`
-	Group    *string `json:"group,omitempty"    jsonschema:"Contention group ID, required when several groups are configured"`
-	Duration *string `json:"duration,omitempty" jsonschema:"The longest time until high, top or exclusive ends, as a positive Go duration. Two hours when omitted. These levels also end 15 minutes after the last request of the user"`
+	User       string  `json:"user"                 jsonschema:"User ID"`
+	Level      string  `json:"level"                jsonschema:"low, normal, high, top or exclusive. Requests of a higher level go first. With exclusive, requests of other users do not start"`
+	Group      *string `json:"group,omitempty"      jsonschema:"Contention group ID, required when several groups are configured"`
+	Duration   *string `json:"duration,omitempty"   jsonschema:"The longest time until high, top or exclusive ends, as a positive Go duration. Two hours when omitted. These levels also end 15 minutes after the last request of the user"`
+	Indefinite *bool   `json:"indefinite,omitempty" jsonschema:"Keep high or top until it is changed, also without requests. Not together with duration"`
 }
 
 type setGroupCapacityInput struct {
@@ -340,9 +341,10 @@ func registerAccessLevelTools(srv *mcp.Server, client *api.ClientWithResponses, 
 		Annotations: writeAnn,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setAccessLevelInput) (*mcp.CallToolResult, any, error) {
 		resp, err := client.SetAccessLevelWithResponse(ctx, in.User, api.SetAccessLevelJSONRequestBody{
-			Level:    api.AccessLevel(in.Level),
-			Group:    normalizeOptionalString(in.Group),
-			Duration: normalizeOptionalString(in.Duration),
+			Level:      api.AccessLevel(in.Level),
+			Group:      normalizeOptionalString(in.Group),
+			Duration:   normalizeOptionalString(in.Duration),
+			Indefinite: in.Indefinite,
 		})
 		if err != nil {
 			return nil, nil, err

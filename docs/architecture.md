@@ -56,7 +56,7 @@ When the upstream answers with a status from `retry_on_status` (default `[507]`)
 
 A custom Prometheus collector emits fresh snapshots on every scrape (zero stale label churn):
 - `kapi_group_access_level{group}` (the highest one, `0=normal`, `1=high`, `2=top`, `3=exclusive`)
-- `kapi_group_access_level_end_timestamp_seconds{group}` (`0=normal`, `>0=unix seconds`)
+- `kapi_group_access_level_end_timestamp_seconds{group}` (`0=normal, or no end`, `>0=unix seconds`)
 - `kapi_user_access_state{user}` (`0=allowed`, `5=denied_blocked`, `6=denied_blocked_indef`, `7=low`, `8=high`, `9=top`, `10=exclusive`, `11=denied_exclusive`)
 - `kapi_user_available_at_timestamp_seconds{user}` (`0=now`, `-1=indefinite`, `>0=unix seconds`)
 - `kapi_model_member_enabled{model}` (`0`/`1`)

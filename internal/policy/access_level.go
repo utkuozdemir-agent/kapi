@@ -26,6 +26,9 @@ const (
 
 	// AccessLevelIdleTimeout is how long a level above normal lasts after the last request of the User.
 	AccessLevelIdleTimeout = 15 * time.Minute
+
+	// Indefinitely is the duration of a high or top level which stays until an admin changes it.
+	Indefinitely time.Duration = -1
 )
 
 // ErrInvalidAccessLevel is returned when an access level or its duration is invalid.
@@ -46,7 +49,7 @@ func (l AccessLevel) aboveNormal() bool { return l.Above(AccessLevelNormal) }
 // UserAccessLevel stores the level of one User in one Group. Users without an entry have normal access.
 type UserAccessLevel struct {
 	Level AccessLevel `yaml:"level"`
-	Until time.Time   `yaml:"until,omitempty"` // zero for low access, which has no end
+	Until time.Time   `yaml:"until,omitempty"` // zero when only an admin ends the level
 }
 
 // AccessLevelStatus describes a User whose access to a Group is not normal.
@@ -54,7 +57,7 @@ type AccessLevelStatus struct {
 	UserID   string
 	UserName string
 	Level    AccessLevel
-	Until    time.Time // the latest possible end, zero for low access
+	Until    time.Time // the latest possible end, zero when only an admin ends the level
 }
 
 type groupUserKey struct {
@@ -64,7 +67,7 @@ type groupUserKey struct {
 
 // SetAccessLevel sets the level of a User in a Group. Only one User per Group can have exclusive access, so the
 // previous one goes back to normal. Levels above normal end after the duration, where 0 means
-// DefaultAccessLevelDuration.
+// DefaultAccessLevelDuration. High and top can also last Indefinitely.
 func (e *Engine) SetAccessLevel(groupID, userID string, level AccessLevel, duration time.Duration) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -79,8 +82,14 @@ func (e *Engine) SetAccessLevel(groupID, userID string, level AccessLevel, durat
 	if level.rank() < 0 {
 		return fmt.Errorf("%w %q: must be one of %q", ErrInvalidAccessLevel, level, accessLevels)
 	}
-	if duration < 0 || (duration > 0 && !level.aboveNormal()) {
+	if duration != 0 && !level.aboveNormal() {
 		return fmt.Errorf("%w: only levels above normal can have a duration", ErrInvalidAccessLevel)
+	}
+	if duration == Indefinitely && level == AccessLevelExclusive {
+		return fmt.Errorf("%w: exclusive access must have an end", ErrInvalidAccessLevel)
+	}
+	if duration < 0 && duration != Indefinitely {
+		return fmt.Errorf("%w: the duration must not be negative", ErrInvalidAccessLevel)
 	}
 
 	now := e.now()
@@ -101,9 +110,9 @@ func (e *Engine) SetAccessLevel(groupID, userID string, level AccessLevel, durat
 	}
 	delete(next, userID)
 	switch {
-	case level.aboveNormal():
+	case level.aboveNormal() && duration != Indefinitely:
 		next[userID] = UserAccessLevel{Level: level, Until: now.Add(cmp.Or(duration, DefaultAccessLevelDuration))}
-	case level == AccessLevelLow:
+	case level != AccessLevelNormal:
 		next[userID] = UserAccessLevel{Level: level}
 	}
 
@@ -147,7 +156,8 @@ func (e *Engine) reconcileAccessLevels() []string {
 	e.dropAccessLevelsLocked(func(gid, uid string, al UserAccessLevel) bool {
 		_, knownGroup := e.groupMap[gid]
 		_, knownUser := e.cfg.Users[uid]
-		if !knownGroup || !knownUser || al.Level.rank() < 0 || (al.Level.aboveNormal() && al.Until.IsZero()) ||
+		if !knownGroup || !knownUser || al.Level.rank() < 0 ||
+			(al.Level == AccessLevelExclusive && al.Until.IsZero()) ||
 			(al.Level == AccessLevelExclusive && exclusive[gid]) {
 			warnings = append(warnings,
 				fmt.Sprintf("ignoring invalid state.yaml access level of user %q in group %q", uid, gid))
@@ -167,7 +177,9 @@ func (e *Engine) reconcileAccessLevels() []string {
 // expireAccessLevelsLocked also saves the state, so that an ended level does not come back after a restart.
 func (e *Engine) expireAccessLevelsLocked(now time.Time) {
 	expired := func(gid, uid string, al UserAccessLevel) bool {
-		return al.Level.aboveNormal() && !now.Before(e.accessLevelEndLocked(gid, uid, al))
+		end := e.accessLevelEndLocked(gid, uid, al)
+
+		return !end.IsZero() && !now.Before(end)
 	}
 	for gid, levels := range e.state.AccessLevels {
 		for uid, al := range levels {
@@ -181,9 +193,10 @@ func (e *Engine) expireAccessLevelsLocked(now time.Time) {
 	}
 }
 
-// accessLevelEndLocked returns when a level above normal ends if the User sends no further request.
+// accessLevelEndLocked returns when a level ends if the User sends no further request, or zero when only an admin
+// ends it.
 func (e *Engine) accessLevelEndLocked(groupID, userID string, al UserAccessLevel) time.Time {
-	if e.hasRequestsLocked(groupID, userID) {
+	if al.Until.IsZero() || e.hasRequestsLocked(groupID, userID) {
 		return al.Until
 	}
 	idleEnd := e.lastRequestAt[groupUserKey{group: groupID, user: userID}].Add(AccessLevelIdleTimeout)

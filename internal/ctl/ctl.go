@@ -353,11 +353,14 @@ func (r runner) cmdUserAccess(ctx context.Context, args []string) error {
 	fs.SetOutput(io.Discard)
 	group := fs.String("group", "", "Contention group ID")
 	duration := fs.String("duration", "", "The longest time until the level ends")
+	indefinite := fs.Bool("indefinite", false, "Keep high or top until it is changed")
 	if err := fs.Parse(args); err != nil {
 		return errUsage("%v", err)
 	}
 	if fs.NArg() != 2 {
-		return errUsage("usage: user access <user> <low|normal|high|top|exclusive> [--group <id>] [--duration <dur>]")
+		return errUsage(
+			"usage: user access <user> <low|normal|high|top|exclusive> [--group <id>] [--duration <dur> | --indefinite]",
+		)
 	}
 	level := api.AccessLevel(strings.ToLower(fs.Arg(1)))
 	if !level.Valid() {
@@ -374,6 +377,9 @@ func (r runner) cmdUserAccess(ctx context.Context, args []string) error {
 			return err
 		}
 		body.Duration = &dur
+	}
+	if *indefinite {
+		body.Indefinite = indefinite
 	}
 	resp, err := r.client.SetAccessLevelWithResponse(ctx, fs.Arg(0), body)
 	if err != nil {

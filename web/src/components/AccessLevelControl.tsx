@@ -24,6 +24,7 @@ interface AccessLevelControlProps {
 const DEFAULT_DURATION = '2h'
 const DURATIONS = ['30m', '1h', '2h', '4h', '8h']
 const KEEP_END = 'keep'
+const INDEFINITE = 'indefinite'
 
 // One button per group in which the user has another level than normal, or a single one for a user with normal access.
 export function AccessLevelControl(props: AccessLevelControlProps) {
@@ -56,7 +57,7 @@ function AccessLevelButton({
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [level, setLevel] = useState<AccessLevel>(shownLevel)
-  const [duration, setDuration] = useState(DEFAULT_DURATION)
+  const [chosenDuration, setDuration] = useState(DEFAULT_DURATION)
   const [groupId, setGroupId] = useState(shownGroup.id)
 
   const group = groups.find((g) => g.id === groupId) ?? shownGroup
@@ -64,14 +65,17 @@ function AccessLevelButton({
   const currentLevel = current?.level ?? 'normal'
   const until = current?.until
   const raised = isRaised(level)
-  const unchanged = level === currentLevel && (!raised || duration === KEEP_END)
+  const canBeIndefinite = level === 'high' || level === 'top'
+  const duration = chosenDuration === INDEFINITE && !canBeIndefinite ? DEFAULT_DURATION : chosenDuration
+  const unchanged =
+    level === currentLevel && (!raised || duration === KEEP_END || (duration === INDEFINITE && !until))
   const otherExclusive = group.access_levels?.find((l) => l.level === 'exclusive' && l.user !== user.id)
 
   const startFrom = (g: GroupStatus) => {
     const now = accessLevelOf(g, user.id)
     setGroupId(g.id)
     setLevel(now?.level ?? 'normal')
-    setDuration(now?.until ? KEEP_END : DEFAULT_DURATION)
+    setDuration(now?.until ? KEEP_END : now && isRaised(now.level) ? INDEFINITE : DEFAULT_DURATION)
   }
 
   const apply = async (e: Event) => {
@@ -79,8 +83,10 @@ function AccessLevelButton({
     if (unchanged) {
       return
     }
-    const body: { level: AccessLevel; group: string; duration?: string } = { level, group: group.id }
-    if (raised) {
+    const body: { level: AccessLevel; group: string; duration?: string; indefinite?: boolean } = { level, group: group.id }
+    if (raised && duration === INDEFINITE) {
+      body.indefinite = true
+    } else if (raised) {
       body.duration =
         duration === KEEP_END && until
           ? `${Math.max(1, Math.round((Date.parse(until) - nowMs) / 1000))}s`
@@ -183,7 +189,7 @@ function AccessLevelButton({
         </div>
         {raised && (
           <div class="popover-field">
-            <label htmlFor={`access-dur-${user.id}`}>For at most</label>
+            <label htmlFor={`access-dur-${user.id}`}>Duration</label>
             <select
               id={`access-dur-${user.id}`}
               class="select"
@@ -193,11 +199,14 @@ function AccessLevelButton({
               {until && <option value={KEEP_END}>until {formatClockWithRemaining(until, nowMs)}, as it is now</option>}
               {DURATIONS.map((d) => (
                 <option key={d} value={d}>
-                  {d} from now
+                  {d}
                 </option>
               ))}
+              {canBeIndefinite && <option value={INDEFINITE}>Indefinite</option>}
             </select>
-            <div class="capacity-hint">Ends earlier after 15 minutes without requests.</div>
+            {duration !== INDEFINITE && (
+              <div class="capacity-hint">Ends earlier after 15 minutes without requests.</div>
+            )}
           </div>
         )}
         {otherExclusive && level === 'exclusive' && (

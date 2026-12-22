@@ -506,7 +506,7 @@ type MemberAccessLevel struct {
 	Level MemberAccessLevelLevel `json:"level"`
 
 	// Until When the level ends at the latest. It ends earlier when the caller sends no request for 15 minutes.
-	// Omitted for `low`, which has no end.
+	// Omitted for a level which stays until an admin changes it.
 	Until *time.Time `json:"until,omitempty"`
 }
 

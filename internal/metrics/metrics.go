@@ -178,7 +178,7 @@ func New(engine *policy.Engine, reg prometheus.Registerer) *Collector {
 		),
 		groupAccessLevelEndDesc: prometheus.NewDesc(
 			"kapi_group_access_level_end_timestamp_seconds",
-			"Unix timestamp when the highest access level in a group ends at the latest (0=normal).",
+			"Unix timestamp when the highest access level in a group ends at the latest (0=normal, or no end).",
 			[]string{"group"},
 			nil,
 		),
@@ -341,9 +341,13 @@ func accessLevelGauges(levels []policy.AccessLevelStatus) (level, end float64) {
 		return 0, 0
 	}
 	for _, al := range levels {
-		if al.Level == levels[0].Level {
-			end = max(end, float64(al.Until.Unix()))
+		if al.Level != levels[0].Level {
+			continue
 		}
+		if al.Until.IsZero() {
+			return level, 0
+		}
+		end = max(end, float64(al.Until.Unix()))
 	}
 
 	return level, end

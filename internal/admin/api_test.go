@@ -139,6 +139,13 @@ func TestAPIAccessLevel(t *testing.T) {
 	require.Equal(t, api.UserAccessHigh, findUser(t, st, "bob").Access)
 	require.Equal(t, api.UserAccessAllowed, findUser(t, st, "alice").Access)
 
+	f.do(t, http.MethodPut, path, `{"level":"top","duration":"1h","indefinite":true}`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, path, `{"level":"exclusive","indefinite":true}`, http.StatusBadRequest)
+	f.do(t, http.MethodPut, path, `{"level":"high","indefinite":true}`, http.StatusNoContent)
+	require.Equal(t, []api.UserAccessLevel{
+		{User: "bob", UserName: "Bob", Level: api.AccessLevelHigh},
+	}, *(*f.status(t).Groups)[0].AccessLevels)
+
 	f.do(t, http.MethodPut, "/api/v1/users/alice/access-level", `{"level":"exclusive"}`, http.StatusNoContent)
 	st = f.status(t)
 	require.Len(t, *(*st.Groups)[0].AccessLevels, 2)

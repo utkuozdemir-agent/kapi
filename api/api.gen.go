@@ -391,6 +391,10 @@ type AccessLevelRequest struct {
 	// Group Required when several groups are configured.
 	Group *ID `json:"group,omitempty"`
 
+	// Indefinite Keep `high` or `top` until it is changed, also when the user sends no requests. Cannot be combined with
+	// `duration`.
+	Indefinite *bool `json:"indefinite,omitempty"`
+
 	// Level Requests of a higher level go first, and models which a `high` or `top` user uses stay in memory. A user who
 	// has waited for half of `queue_timeout` is next, whatever their level is. With `exclusive`, requests of other
 	// users do not start.
@@ -1174,7 +1178,7 @@ type UserAccessLevel struct {
 	Level AccessLevel `json:"level"`
 
 	// Until When the level ends at the latest. It ends earlier when the user sends no request for 15 minutes. Omitted
-	// for `low`, which has no end.
+	// for `low` and for a level which was set with `indefinite`.
 	Until    *time.Time `json:"until,omitempty"`
 	User     ID         `json:"user"`
 	UserName string     `json:"user_name"`
@@ -1591,6 +1595,7 @@ type ClientInterface interface {
 	//
 	// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
 	// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+	// With `indefinite`, `high` and `top` stay until they are changed.
 	// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 	//
 	// Takes any type of body and a specified content type.
@@ -1602,6 +1607,7 @@ type ClientInterface interface {
 	//
 	// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
 	// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+	// With `indefinite`, `high` and `top` stay until they are changed.
 	// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 	//
 	// Takes a body of the `application/json` content type.
@@ -2082,6 +2088,7 @@ func (c *ControlClient) RenameUser(ctx context.Context, user UserID, body Rename
 //
 // Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
 // to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+// With `indefinite`, `high` and `top` stay until they are changed.
 // Running requests of other users continue. Use `DELETE /requests` to cancel them.
 //
 // Takes any type of body and a specified content type.
@@ -2103,6 +2110,7 @@ func (c *ControlClient) SetAccessLevelWithBody(ctx context.Context, user UserID,
 //
 // Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
 // to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+// With `indefinite`, `high` and `top` stay until they are changed.
 // Running requests of other users continue. Use `DELETE /requests` to cancel them.
 //
 // Takes a body of the `application/json` content type.
@@ -3750,6 +3758,7 @@ type ClientWithResponsesInterface interface {
 	//
 	// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
 	// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+	// With `indefinite`, `high` and `top` stay until they are changed.
 	// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -3761,6 +3770,7 @@ type ClientWithResponsesInterface interface {
 	//
 	// Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
 	// to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+	// With `indefinite`, `high` and `top` stay until they are changed.
 	// Running requests of other users continue. Use `DELETE /requests` to cancel them.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
@@ -5377,6 +5387,7 @@ func (c *ClientWithResponses) RenameUserWithResponse(ctx context.Context, user U
 //
 // Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
 // to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+// With `indefinite`, `high` and `top` stay until they are changed.
 // Running requests of other users continue. Use `DELETE /requests` to cancel them.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -5394,6 +5405,7 @@ func (c *ClientWithResponses) SetAccessLevelWithBodyWithResponse(ctx context.Con
 //
 // Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
 // to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+// With `indefinite`, `high` and `top` stay until they are changed.
 // Running requests of other users continue. Use `DELETE /requests` to cancel them.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).

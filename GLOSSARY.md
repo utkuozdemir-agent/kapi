@@ -29,7 +29,7 @@ The time in which a **User**'s **Models** stay in memory while a request of anot
 _Avoid_: slot, time slice, quantum
 
 **Access Level**:
-Whose requests go first in a **Group**: Low, Normal, High, Top, or Exclusive (requests of others do not start). Several **Users** can have the same level, except Exclusive. High, Top, and Exclusive end on their own.
+Whose requests go first in a **Group**: Low, Normal, High, Top, or Exclusive (requests of others do not start). Several **Users** can have the same level, except Exclusive. High, Top, and Exclusive end on their own, unless an admin sets High or Top indefinitely.
 _Avoid_: priority, reservation, Auto-Reserve, lock, role
 
 **Pause**:

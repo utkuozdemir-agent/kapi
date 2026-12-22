@@ -190,6 +190,7 @@ export interface paths {
          * Set the access level of a user in a group.
          * @description Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
          *     to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+         *     With `indefinite`, `high` and `top` stay until they are changed.
          *     Running requests of other users continue. Use `DELETE /requests` to cancel them.
          */
         put: operations["setAccessLevel"];
@@ -443,6 +444,11 @@ export interface components {
             group?: components["schemas"]["ID"];
             /** @description The longest time until `high`, `top` or `exclusive` ends. Two hours when omitted. */
             duration?: components["schemas"]["Duration"];
+            /**
+             * @description Keep `high` or `top` until it is changed, also when the user sends no requests. Cannot be combined with
+             *     `duration`.
+             */
+            indefinite?: boolean;
         };
         UserAccessLevel: {
             user: components["schemas"]["ID"];
@@ -451,7 +457,7 @@ export interface components {
             /**
              * Format: date-time
              * @description When the level ends at the latest. It ends earlier when the user sends no request for 15 minutes. Omitted
-             *     for `low`, which has no end.
+             *     for `low` and for a level which was set with `indefinite`.
              */
             until?: string;
         };

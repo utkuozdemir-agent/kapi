@@ -91,18 +91,20 @@ An admin sets an **Access Level** for a **User** in a **Group**. Any number of *
 |---|---|---|
 | Low | Requests of everyone else go first | when an admin changes it |
 | Normal | The default for everyone, also for an `admin` | |
-| High | Goes before Normal and Low | after the duration, or 15 minutes after the last request |
+| High | Goes before Normal and Low | after the duration, or 15 minutes after the last request. With `indefinite`, when an admin changes it |
 | Top | Goes before High, Normal, and Low | like High |
-| Exclusive | Requests of other **Users** do not start | like High |
+| Exclusive | Requests of other **Users** do not start | after the duration, or 15 minutes after the last request |
 
 - **A higher level goes first**, for the next turn and for a free slot. It does not wait for the end of the turn of a lower level. **Users** with the same level take turns.
 - **High and Top keep their Models.** Requests of lower levels cannot replace the **Models** which such a **User** has used, also during a longer pause. This ends with the level, or 15 minutes after the last request for the **Model**. When not all of these **Models** fit into memory together, the ones used last stay.
 - **Nobody waits forever.** A **User** whose request has waited for half of `queue_timeout` gets the next turn, whatever their level is. The time starts again when the **User** gets a turn, so a **User** with many waiting requests gets one turn after another. Such a turn holds against higher levels too, for `turn_duration`. Slots follow the same rule.
 - **Exclusive:** Requests of other **Users** wait when Exclusive ends within `queue_timeout`. Otherwise they get a `503` with the latest possible end time and `x-should-retry: false`. When an admin gives Exclusive to another **User**, the first one goes back to Normal, and all other levels stay as they are.
 
-The duration is 2 hours by default. Active requests of others always finish. A separate action (`DELETE /api/v1/requests`) cancels them. It does not touch waiting requests. Except during maintenance, it keeps the requests of **Users** with High and Top, or only those of the **User** with Exclusive if there is one.
+The duration is 2 hours by default, so that a forgotten level does not hold others back for weeks. An admin can set High and Top indefinitely, for a **User** who should always go first. Exclusive always has an end, because nobody else can use the **Group** during that time.
 
-Pausing a **User** ends High, Top, and Exclusive. The levels and their end times are stored in `state.yaml`, so they survive a restart of `kapi`. The 15 minutes start again after a restart.
+Active requests of others always finish. A separate action (`DELETE /api/v1/requests`) cancels them. It does not touch waiting requests. Except during maintenance, it keeps the requests of **Users** with High and Top, or only those of the **User** with Exclusive if there is one.
+
+Pausing a **User** ends High, Top, and Exclusive. This also applies to a level without an end. The levels and their end times are stored in `state.yaml`, so they survive a restart of `kapi`. The 15 minutes start again after a restart.
 
 ### 7. Users see why they wait
 

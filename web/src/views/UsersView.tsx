@@ -303,7 +303,7 @@ export function UsersView({ status, search: routeSearch = '', hash = '', nowMs, 
                   <span class="th-label">
                     Access level
                     <InfoTip
-                      text="Whose requests go first: Exclusive, Top, High, Normal, Low. Users with the same level take turns. Everything above normal ends by itself."
+                      text="Whose requests go first: Exclusive, Top, High, Normal, Low. Users with the same level take turns. High, Top and Exclusive end by themselves, unless the duration is indefinite."
                       label="About access levels"
                     />
                   </span>

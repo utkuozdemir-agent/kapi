@@ -688,6 +688,43 @@ func TestAccessLevelEnds(t *testing.T) {
 	})
 }
 
+func TestIndefiniteAccessLevel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		statePath := filepath.Join(t.TempDir(), "state.yaml")
+		first := newTurnsTest(t, turnsTestConfig(0), statePath)
+		for user, level := range map[string]AccessLevel{"alice": AccessLevelTop, "bob": AccessLevelHigh} {
+			require.NoError(t, first.eng.SetAccessLevel("default", user, level, Indefinitely))
+		}
+		for _, level := range []AccessLevel{AccessLevelLow, AccessLevelNormal, AccessLevelExclusive} {
+			require.ErrorIs(t, first.eng.SetAccessLevel("default", "carol", level, Indefinitely), ErrInvalidAccessLevel)
+		}
+		require.ErrorIs(
+			t,
+			first.eng.SetAccessLevel("default", "carol", AccessLevelTop, -time.Hour),
+			ErrInvalidAccessLevel,
+		)
+
+		want := map[string]AccessLevel{"alice": AccessLevelTop, "bob": AccessLevelHigh}
+		first.finish(first.send("alice", "big-a"))
+		first.wait(14 * time.Minute)
+		waiting := first.send("dave", "big-b")
+		require.False(t, waiting.running(), "the model of alice stays in memory")
+		first.wait(time.Minute)
+		require.True(t, waiting.running(), "the model is not kept for longer than 15 minutes")
+		first.finish(waiting)
+		first.wait(30 * 24 * time.Hour)
+		require.Equal(t, want, first.levels())
+		require.Zero(t, first.eng.Snapshot().AccessLevels[0].Until)
+
+		second := newTurnsTest(t, turnsTestConfig(0), statePath)
+		require.Empty(t, second.eng.StartupWarnings())
+		require.Equal(t, want, second.levels())
+		second.setLevel("alice", AccessLevelTop)
+		second.wait(DefaultAccessLevelDuration)
+		require.Equal(t, map[string]AccessLevel{"bob": AccessLevelHigh}, second.levels(), "alice has an end again")
+	})
+}
+
 func TestPausedUserHasNoLevelAboveNormal(t *testing.T) {
 	runTurnsTest(t, 0, func(t *turnsTest) {
 		t.setLevel("alice", AccessLevelExclusive)
@@ -1014,8 +1051,9 @@ func FuzzTurns(f *testing.F) { //nolint:gocognit // one simulation loop
 					require.NoError(t, t.eng.SetGroupCapacity("default", rng.IntN(9), new(queueTimeout)))
 				default:
 					level := accessLevels[rng.IntN(len(accessLevels))]
-					if err := t.eng.SetAccessLevel("default", user, level, 0); err != nil {
-						require.ErrorIs(t, err, ErrInvalidAccessLevel, "the user is paused")
+					duration := []time.Duration{0, Indefinitely}[rng.IntN(2)]
+					if err := t.eng.SetAccessLevel("default", user, level, duration); err != nil {
+						require.ErrorIs(t, err, ErrInvalidAccessLevel, "paused, or a level which cannot be indefinite")
 					}
 				}
 			}

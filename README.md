@@ -82,7 +82,7 @@ curl -X PUT localhost:9090/api/v1/users/alice/access-level -H 'Content-Type: app
 curl -X PUT localhost:9090/api/v1/users/alice/access-level -H 'Content-Type: application/json' -d '{"level":"normal"}'
 ```
 
-Durations are Go duration strings (`30m`, `2h`). Leaving out the `duration` of a pause means indefinite, and leaving out the `duration` of a high, top or exclusive access level means two hours. Errors use the OpenAI error shape, `{"error": {"code", "message", "type"}}`.
+Durations are Go duration strings (`30m`, `2h`). Leaving out the `duration` of a pause means indefinite, and leaving out the `duration` of a high, top or exclusive access level means two hours. `indefinite` keeps high or top until an admin changes it. Errors use the OpenAI error shape, `{"error": {"code", "message", "type"}}`.
 
 ## Documentation
 

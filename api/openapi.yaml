@@ -342,6 +342,7 @@ paths:
       description: |
         Any number of users can have the same level, except `exclusive`: the previous user with `exclusive` goes back
         to `normal`. `high`, `top` and `exclusive` end after `duration`, or 15 minutes after the user's last request.
+        With `indefinite`, `high` and `top` stay until they are changed.
         Running requests of other users continue. Use `DELETE /requests` to cancel them.
       tags: [users]
       requestBody:
@@ -699,6 +700,11 @@ components:
           allOf:
             - $ref: "#/components/schemas/Duration"
           description: The longest time until `high`, `top` or `exclusive` ends. Two hours when omitted.
+        indefinite:
+          type: boolean
+          description: |
+            Keep `high` or `top` until it is changed, also when the user sends no requests. Cannot be combined with
+            `duration`.
     UserAccessLevel:
       type: object
       required: [user, user_name, level]
@@ -714,7 +720,7 @@ components:
           format: date-time
           description: |
             When the level ends at the latest. It ends earlier when the user sends no request for 15 minutes. Omitted
-            for `low`, which has no end.
+            for `low` and for a level which was set with `indefinite`.
     WaitReason:
       type: string
       enum: [memory, slot, exclusive]
