@@ -62,16 +62,24 @@ func TestParseDiscoveredModelsContextWindow(t *testing.T) {
 		{"id":"prefers-ctx","model_type":"vlm","context_window":65536,"max_model_len":131072},
 		{"id":"falls-back","model_type":"vlm","max_model_len":262144},
 		{"id":"negative","model_type":"llm","context_window":-10,"max_model_len":-20},
-		{"id":"absent","model_type":"embedding"}
+		{"id":"absent","model_type":"embedding"},
+		{"id":"router","context_length":4096},
+		{"id":"loaded","meta":{"n_ctx":2048}}
 	]}`)
 
 	got, err := parseDiscoveredModels(raw, "default")
 	require.NoError(t, err)
-	require.Len(t, got, 4)
+	require.Len(t, got, 6)
 	require.Equal(t, 65536, got[0].ContextWindow)
 	require.Equal(t, 262144, got[1].ContextWindow)
 	require.Equal(t, 0, got[2].ContextWindow)
 	require.Equal(t, 0, got[3].ContextWindow)
+	require.Equal(t, 4096, got[4].ContextWindow)
+	require.Equal(t, 2048, got[5].ContextWindow)
+
+	for _, m := range got {
+		require.Equal(t, m.ID == "falls-back", m.ContextFixed, m.ID)
+	}
 }
 
 func FuzzModelsFilterByKind(f *testing.F) {

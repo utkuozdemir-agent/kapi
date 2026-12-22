@@ -306,6 +306,7 @@ type DiscoveredModel struct {
 	Kind          string
 	Upstream      string
 	ContextWindow int
+	ContextFixed  bool // ContextWindow does not depend on whether the model is loaded
 	Capabilities  config.ModelCapabilities
 	LoadState     ModelLoadState
 }
@@ -353,6 +354,7 @@ type Snapshot struct {
 	ModelMemberChangedAt  map[string]time.Time
 	ModelKinds            map[string]string
 	ModelContextWindows   map[string]int
+	ModelFixedContexts    map[string]int // only those which do not depend on whether the model is loaded
 	ModelCapabilities     map[string]config.ModelCapabilities
 	ModelUpstreams        map[string]string
 	ModelUpstreamLists    map[string][]string
@@ -392,6 +394,7 @@ type Engine struct {
 	discoveredModels     []string
 	modelKinds           map[string]string
 	modelContextWindows  map[string]int
+	modelFixedContexts   map[string]int
 	modelCapabilities    map[string]config.ModelCapabilities
 	modelUpstreams       map[string]string
 	modelUpstreamLists   map[string][]string
@@ -1817,6 +1820,7 @@ func (e *Engine) UpdateDiscoveredModelsWithRoutes(models []DiscoveredModel, rout
 	upstreams := make(map[string]string, len(models))
 	upstreamLists := make(map[string][]string, len(models))
 	contextWindows := make(map[string]int, len(models))
+	fixedContexts := make(map[string]int, len(models))
 	capabilities := make(map[string]config.ModelCapabilities)
 
 	for _, dm := range models {
@@ -1848,6 +1852,9 @@ func (e *Engine) UpdateDiscoveredModelsWithRoutes(models []DiscoveredModel, rout
 
 		if dm.ContextWindow > 0 {
 			contextWindows[id] = dm.ContextWindow
+			if dm.ContextFixed {
+				fixedContexts[id] = dm.ContextWindow
+			}
 		}
 
 		if dm.Capabilities.HasAny() {
@@ -1861,6 +1868,7 @@ func (e *Engine) UpdateDiscoveredModelsWithRoutes(models []DiscoveredModel, rout
 	e.modelUpstreams = upstreams
 	e.modelUpstreamLists = upstreamLists
 	e.modelContextWindows = contextWindows
+	e.modelFixedContexts = fixedContexts
 	e.modelCapabilities = capabilities
 
 	if e.state.ModelMemberEnabled == nil {
@@ -1963,6 +1971,7 @@ func (e *Engine) Snapshot() Snapshot {
 		ModelMemberChangedAt:  maps.Clone(e.state.ModelMemberChangedAt),
 		ModelKinds:            maps.Clone(e.modelKinds),
 		ModelContextWindows:   maps.Clone(e.modelContextWindows),
+		ModelFixedContexts:    maps.Clone(e.modelFixedContexts),
 		ModelCapabilities:     maps.Clone(e.modelCapabilities),
 		ModelUpstreams:        maps.Clone(e.modelUpstreams),
 		ModelUpstreamLists:    cloneStringSliceMap(e.modelUpstreamLists),

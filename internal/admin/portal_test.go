@@ -866,6 +866,46 @@ func TestPortalModelMetadataAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestPortalContextWindowOfDisabledModel(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		fixed bool
+		want  *int
+	}{
+		{name: "does not depend on loading", fixed: true, want: new(262144)},
+		{name: "can depend on loading", fixed: false, want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newPortalFixture(t)
+			f.eng.UpdateDiscoveredModelsWithMeta([]policy.DiscoveredModel{
+				{ID: portalAdminOnlyModelID, Upstream: "default", ContextWindow: 262144, ContextFixed: tc.fixed},
+			})
+
+			for _, state := range []policy.ModelLoadState{policy.ModelStateUnloaded, policy.ModelStateLoaded} {
+				f.eng.RecordUpstreamRuntime("default", policy.UpstreamRuntime{
+					Models: map[string]policy.ModelRuntime{
+						portalAdminOnlyModelID: {State: state, ContextWindow: 8192},
+					},
+				})
+
+				rec := doReq(f.trustedH, http.MethodGet, "/api/v1/me/status", portalBobIdentity, "", nil)
+				require.Equal(t, http.StatusOK, rec.Code)
+
+				var st portalapi.MemberStatus
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &st))
+				require.Len(t, st.Models, 1)
+				require.False(t, st.Models[0].Enabled)
+				require.Equal(t, tc.want, st.Models[0].ContextWindow)
+				require.Nil(t, st.Models[0].Runtime)
+			}
+		})
+	}
+}
+
 func TestPortalHidesUserWithExclusiveAccessFromMembers(t *testing.T) {
 	t.Parallel()
 

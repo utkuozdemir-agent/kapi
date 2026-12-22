@@ -1018,13 +1018,7 @@ func (s *Server) buildMemberModel(
 		pm.Scores = ps
 	}
 
-	if mc.ContextWindow != nil {
-		pm.ContextWindow = mc.ContextWindow
-	} else if allowed {
-		if cw := snap.ModelContextWindows[modelID]; cw > 0 {
-			pm.ContextWindow = &cw
-		}
-	}
+	pm.ContextWindow = memberContextWindow(snap, modelID, mc, allowed)
 	if mc.MaxOutputTokens != nil {
 		pm.MaxOutputTokens = mc.MaxOutputTokens
 	}
@@ -1045,6 +1039,23 @@ func (s *Server) buildMemberModel(
 	}
 
 	return pm
+}
+
+func memberContextWindow(snap policy.Snapshot, modelID string, mc config.ModelConfig, allowed bool) *int {
+	if mc.ContextWindow != nil {
+		return mc.ContextWindow
+	}
+
+	windows := snap.ModelContextWindows
+	if !allowed {
+		windows = snap.ModelFixedContexts // the others can reveal whether the model is loaded
+	}
+
+	if cw := windows[modelID]; cw > 0 {
+		return &cw
+	}
+
+	return nil
 }
 
 // Keep in sync with web/src/portalPreview.ts (admin read-only "View as user" preview).

@@ -1035,8 +1035,10 @@ func parseDiscoveredModels(body []byte, upstreamID string) ([]policy.DiscoveredM
 		}
 
 		ctxWindow := item.ContextWindow
-		if ctxWindow <= 0 {
+		ctxFixed := false
+		if ctxWindow <= 0 && item.MaxModelLen > 0 {
 			ctxWindow = item.MaxModelLen
+			ctxFixed = true // the other fields can change when the model is loaded, e.g. on llama.cpp
 		}
 		if ctxWindow <= 0 {
 			ctxWindow = parseOptionalPositiveInt(item.ContextLength)
@@ -1053,6 +1055,7 @@ func parseDiscoveredModels(body []byte, upstreamID string) ([]policy.DiscoveredM
 			Kind:          kind,
 			Upstream:      upstreamID,
 			ContextWindow: ctxWindow,
+			ContextFixed:  ctxFixed,
 			Capabilities:  caps,
 			LoadState:     parseLlamaCPPStatus(item.Status),
 		})
