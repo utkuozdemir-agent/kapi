@@ -1,0 +1,269 @@
+# Configuration
+
+`kapi` reads its configuration once at startup. Complete examples for common setups are in [examples/](../examples/):
+
+| File | Setup |
+|---|---|
+| [minimal.yaml](../examples/minimal.yaml) | One machine, only the necessary settings |
+| [single-host.yaml](../examples/single-host.yaml) | One machine, users have API keys |
+| [secrets.yaml](../examples/secrets.yaml) | The API keys for it, in a second file |
+| [trusted-header.yaml](../examples/trusted-header.yaml) | Sign-in through Tailscale Serve |
+| [multi-upstream.yaml](../examples/multi-upstream.yaml) | Several AI servers on one machine |
+| [multi-host.yaml](../examples/multi-host.yaml) | Several machines |
+| [helm-values.yaml](../examples/helm-values.yaml) | Values for the Helm chart |
+
+What you change in the UI, such as pauses and access levels, is not part of the configuration. It is in the [state file](#state-file).
+
+## Where settings come from
+
+A later source wins over an earlier one:
+
+1. Defaults, listed in the tables below.
+2. YAML files given with `--config`. You can use the flag several times, and the files are merged in this order.
+3. Environment variables which start with `KAPI_`.
+4. Command line flags.
+
+Files are merged key by key, so one file can contain `clients.bob_laptop.user` and another one `clients.bob_laptop.key`. A list replaces the earlier list.
+
+An unknown key stops `kapi` at startup with an error, so a typo does not go unnoticed. `kapi config print` shows the result of all sources, without the secrets.
+
+### Environment variables
+
+The name is `KAPI_` and the path of the key in upper case, with two underscores between the parts:
+
+| Key | Environment variable |
+|---|---|
+| `admin_listen` | `KAPI_ADMIN_LISTEN` |
+| `upstream.api_key` | `KAPI_UPSTREAM__API_KEY` |
+| `clients.bob_laptop.key` | `KAPI_CLIENTS__BOB_LAPTOP__KEY` |
+
+Lists are separated by commas: `KAPI_UPSTREAM__RETRY_ON_STATUS=507,503`. Set the keys under `models` in a file, because model names usually contain characters which a variable name cannot.
+
+The variables which Kubernetes creates for a Service named `kapi`, such as `KAPI_SERVICE_HOST`, are ignored.
+
+### Flags
+
+| Flag | Key |
+|---|---|
+| `--config` | A YAML file, can be repeated |
+| `--proxy-listen` | `proxy_listen` |
+| `--trusted-proxy-listen` | `trusted_proxy_listen` |
+| `--trusted-header` | `trusted_header` |
+| `--admin-listen` | `admin_listen` |
+| `--state-file` | `state_file` |
+| `--demo` | Starts the [demo](DEMO.md) and ignores the config |
+
+### Secrets
+
+Keep API keys out of the main file. Put them into environment variables, or into a second file:
+
+```sh
+kapi --config config.yaml --config secrets.yaml
+```
+
+### Values
+
+- Durations: `90s`, `10m`, `1h30m`, `7d`.
+- Memory sizes: `96GiB` or `104GB`. A number without a unit means bytes.
+- IDs of users, clients, servers and groups: lowercase letters and digits, with single underscores between words, such as `bob_laptop`.
+
+## Addresses
+
+| Key | Default | Meaning |
+|---|---|---|
+| `proxy_listen` | `:8080` | Address for tools with an API key. The key is sent as `Authorization: Bearer <key>` or `x-api-key: <key>`. |
+| `admin_listen` | `:9090` | Address of the admin UI, the API and the metrics. It has no login. |
+| `trusted_proxy_listen` | empty | Address for users who are signed in by another proxy. Needs `trusted_header`. |
+| `trusted_header` | empty | Header which contains the identity of the user, such as `Tailscale-User-Login`. `Authorization`, `Cookie` and `x-api-key` are not allowed. |
+| `trusted_name_header` | empty | Header with the display name for users who are added automatically, such as `Tailscale-User-Name`. |
+| `trusted_auto_provision` | `disabled` | What happens with unknown users: `disabled`, `allow` or `paused`. See [PORTAL.md](PORTAL.md#adding-users-automatically). |
+
+The addresses must differ. Read [SECURITY_MODEL.md](SECURITY_MODEL.md) before you expose one of them.
+
+## `users`
+
+A map from ID to user. At least one is required.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | Display name, different for each user. |
+| `role` | required | `admin` or `member`. Admins can use every model, and usage limits do not block them by default. |
+
+The role does not give access to the admin UI. Everyone who can reach `admin_listen` can use it.
+
+## `clients`
+
+A map from ID to client. A client is one tool or device of a user, with its own key. At least one is required.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `user` | required | ID of the user. |
+| `key` | empty | API key for `proxy_listen`, different for each client. |
+| `identity` | empty | Value of `trusted_header` for this client, different for each client. Upper and lower case do not matter. |
+| `model_kinds` | all | Kinds of models which appear in the model list of this client, such as `[chat]`. See [Kinds](#kinds). It does not block requests. |
+
+A client needs a `key`, an `identity`, or both.
+
+## `upstream`
+
+The AI server.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | Address without `/v1`, such as `http://127.0.0.1:8000`. |
+| `type` | empty | `omlx`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, `sglang` or `generic`. See [Types](#types). |
+| `api_key` | empty | Key of the AI server, if it needs one. |
+| `name` | empty | Name in the UI. |
+| `group` | `default` | [Group](#groups) of the server. |
+| `default_model_kind` | empty | [Kind](#kinds) of the models when the server does not report it. |
+| `max_concurrent_requests` | `0` | How many requests can run at the same time, `0` for no limit. |
+| `queue_timeout` | `4m` | How long a request can wait. `0s` turns the queue off. |
+| `header_timeout` | `5m` | How long the server can take until it starts to answer. This includes loading the model and reading the prompt. |
+| `stream_write_timeout` | `15m` | How long `kapi` waits for a caller who does not read the answer. After that, the request is canceled. |
+| `retry_on_status` | `[507]` | Errors which mean that the memory is full. The request goes back into the queue and runs again alone. After a second error, the caller gets it. |
+| `inject_stream_usage` | `true` | Asks the server to include the token usage in streaming answers. Without it, tokens may be missing in the statistics. |
+| `strip_model_prefixes` | `[]` | Prefixes which are removed from the model name, such as `openai/`. |
+| `max_body_bytes` | `33554432` (32 MiB) | Largest request, in bytes. |
+
+### Types
+
+With some types, `kapi` asks the server which models are in memory:
+
+| Type | What `kapi` reads |
+|---|---|
+| `omlx` | Loaded models, their sizes, the memory limit |
+| `ollama` | Loaded models, their sizes, context size, capabilities |
+| `lmstudio` | Loaded models, context size, capabilities |
+| `llamacpp` | Loaded models, context size, image input |
+| `vllm`, `sglang`, `generic` | Only the model list |
+
+`kapi` only reads. It never loads or unloads a model itself.
+
+## `upstreams`
+
+A map of more servers, for example an image server next to the one for text:
+
+```yaml
+upstreams:
+  images:
+    url: http://127.0.0.1:8188
+    default_model_kind: image
+```
+
+- An entry can have `url`, `name`, `type`, `api_key`, `group`, `default_model_kind`, `inject_stream_usage`, `header_timeout`, `stream_write_timeout` and `retry_on_status`.
+- The last four use the value of `upstream` when they are not set. The other keys do not.
+- `upstream` is optional when `upstreams` is set. Its ID is `default`, so no entry can have this ID while `upstream` is set.
+
+The models of all servers appear in one list. If two servers have the same model, `kapi` uses the first healthy one: first the server in `models.<id>.upstream`, then `upstream`, then the others in alphabetical order. If a server does not answer when `kapi` refreshes the list, its models stay known.
+
+## `groups`
+
+A group is a set of servers which share the same hardware. You need this section when your servers run on several machines, or to set a memory limit. [SHARING.md](SHARING.md) explains how requests share a group.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | ID | Name in the UI. |
+| `memory` | reported by the server | Memory which all models of the group can use together, such as `96GiB`. Only `omlx` reports a limit. Without one, no request waits for memory. |
+| `turn_duration` | `30s` | How long a user keeps their models in memory while another user waits. |
+| `max_concurrent_requests` | from `upstream` | How many requests can run at the same time. |
+| `queue_timeout` | from `upstream` | How long a request can wait. |
+
+Every group except `default` must be declared here, and at least one server must use it.
+
+Without `memory`, the limit applies to each server on its own, not to all servers of the group together.
+
+## `policy`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `default_member_access` | `deny` | Whether members can use a model which `kapi` sees for the first time, `allow` or `deny`. The result is saved, so a later change applies only to new models. |
+| `budgets` | none | Usage limits, see below. |
+| `max_user_api_keys` | `0` | How many API keys each user can create in the portal. |
+| `activity_buffer_size` | `1000` | How many requests are kept when the history is only in memory, up to `10000`. |
+
+Each entry of `budgets` has:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `window` | required | Length of the rolling window, in whole minutes, such as `5h` or `7d`. |
+| `max_active_time` | required | Active time which a user can have within the window. |
+| `enforce` | `true` | Whether the limit blocks members. An admin can change this for each user in the UI. |
+
+If the history is on disk, `storage.retention` must be at least as long as the longest window.
+
+## `storage`
+
+The history of requests for the **Activity** and **Usage** pages.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | in memory | SQLite file, such as `/var/lib/kapi/events.db`. |
+| `retention` | `30d` | Older requests are deleted. `0s` keeps everything. |
+
+`kapi` works without the file. If the file is damaged, the history is kept in memory until the next start. [Litestream](https://litestream.io/) can back it up while `kapi` runs.
+
+## `models`
+
+Extra information about models. The key is the name which the server reports. This section does not decide which models exist or who can use them.
+
+```yaml
+models:
+  qwen3-coder-30b:
+    tags: [coding, fast]
+    context_window: 131072
+    max_output_tokens: 32768
+    capabilities:
+      tools: true
+    scores:
+      overall: 72
+      source: Example leaderboard, May 2026
+      url: https://example.com/benchmarks/qwen3-coder
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `memory` | reported by the server | Memory which the model needs, such as `38GiB`. |
+| `kind` | detected | [Kind](#kinds) of the model. |
+| `upstream` | automatic | Server which is used first when several have this model. |
+| `context_window` | detected | Context size in tokens. |
+| `max_output_tokens` | none | Longest answer in tokens. |
+| `capabilities.tools`, `.reasoning`, `.vision` | detected | `true` or `false`. |
+| `url` | see `ui.model_url_template` | Link of the model name. A name such as `org/model` links to Hugging Face. |
+| `tags` | `[]` | Up to 6 labels, at most 24 characters each. |
+| `scores.overall`, `.coding`, `.general` | none | Scores from 0 to 100. |
+| `scores.source`, `scores.url` | empty | Where the scores come from (at most 60 characters), and a link. |
+
+`context_window`, `max_output_tokens` and `capabilities` are used for the configs on the **Connect** page and in `/v1/models`. `kapi` does not check requests against them. A detected context size is the one which the server uses now, not the largest one which the model supports.
+
+### Kinds
+
+The kind of a model is `chat`, `embedding`, `image`, `audio`, `rerank` or `decision`. `kapi` uses the first one it finds: `models.<id>.kind`, the model list of the server, the details which `ollama` and `lmstudio` report, `default_model_kind`, and then `chat`.
+
+`ollama` and `lmstudio` report the kind a bit later than the model list. Set `kind` for models which must never appear as `chat`.
+
+## `mcp`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `disabled` | `disabled`, `read_only` or `read_write`. See [API.md](API.md#mcp). |
+
+## `ui`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `proxy_url` | empty | Base URL for users, shown with a copy button. |
+| `dashboard_url` | empty | Adds a button which opens your Grafana dashboard. |
+| `model_url_template` | empty | Link for models without a `url`, such as `https://ollama.com/library/{id}`. |
+
+Everyone who can open the UI sees these addresses, so do not put secrets into them.
+
+## State file
+
+`state_file` (default `state.yaml`) contains everything which was changed at runtime:
+
+- maintenance, pauses and access levels
+- access to models, and changes to usage limits for single users
+- changed limits of running requests
+- users who were added automatically, and hashes of the API keys which users created
+
+`kapi` writes the file after each change and reads it at startup. The directory must be writable. Use the UI or the API to change it, and do not edit the file while `kapi` runs. The queue is not saved.

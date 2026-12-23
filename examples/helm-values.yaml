@@ -2,10 +2,11 @@
 #
 # The chart renders `config` into a ConfigMap. Keys come from a Secret through envFrom:
 #
-#   kubectl create secret generic kapi-keys \
+#   kubectl create namespace kapi
+#   kubectl create secret generic kapi-keys --namespace kapi \
 #     --from-literal=KAPI_CLIENTS__ALICE_CLI__KEY=... \
 #     --from-literal=KAPI_CLIENTS__BOB_DEFAULT__KEY=...
-#   helm install kapi ./charts/kapi -f helm-values.yaml
+#   helm install kapi oci://ghcr.io/utkuozdemir/charts/kapi --namespace kapi -f helm-values.yaml
 
 envFrom:
   - secretRef:
@@ -43,4 +44,4 @@ ingress:
       - ai.example.com
 
 serviceMonitor:
-  enabled: true
+  enabled: false # true needs the Prometheus Operator

@@ -29,4 +29,4 @@ annotations:
     - name: Source code
       url: https://github.com/utkuozdemir/kapi
     - name: Configuration reference
-      url: https://github.com/utkuozdemir/kapi/blob/main/docs/configuration.md
+      url: https://github.com/utkuozdemir/kapi/blob/main/docs/CONFIGURE.md
