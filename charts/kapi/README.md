@@ -1,6 +1,6 @@
 # kapi
 
-Self-hosted LLM access gate, reverse proxy, and Prometheus metrics exporter.
+Multi-user gateway for local LLMs, with a queue, access levels and usage limits.
 
 ## Installing
 

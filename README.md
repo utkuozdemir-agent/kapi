@@ -7,7 +7,7 @@
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kapi&style=flat-square)](https://artifacthub.io/packages/helm/kapi/kapi)
 [![license](https://img.shields.io/github/license/utkuozdemir/kapi?style=flat-square)](LICENSE)
 
-Share your AI server with friends, family or a small team.
+Multi-user gateway for local LLMs, with a queue, access levels and usage limits.
 
 `kapi` (*kapı*, Turkish for door) sits in front of oMLX, Ollama, LM Studio, llama.cpp, vLLM, SGLang or any other server with an OpenAI-compatible API. Everyone gets their own key, requests wait for their turn when the memory is full, and you see who uses what.
 
