@@ -16,3 +16,7 @@ This decision supersedes the server-rendered htmx read path from ADR 0008. The s
 - `Dockerfile`, `.goreleaser.yml`, `Taskfile.yml`, and CI workflows build `web/dist` before compiling the Go binary.
 - When the UI assets are not built into the binary, the admin listener serves a clear message instructing the builder to run `task web`.
 - Changing `api/openapi.yaml` requires running `task generate` to keep both `api/api.gen.go` and `web/src/api.gen.ts` in sync.
+
+## Addendum (2026-12-23, ADR 0017)
+
+The browser demo serves the same UI as a static website, with `kapi` as WebAssembly behind it. It is not another way to deploy `kapi`.

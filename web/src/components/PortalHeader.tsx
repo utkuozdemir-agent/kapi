@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks'
 
+import { appURL } from '../base'
 import type { MemberStatus } from '../portalApi'
 import { copyTextToClipboard, portalBaseURL } from '../portalBaseUrl'
 import { buildURL } from '../urlState'
@@ -46,13 +47,13 @@ export function PortalHeader({ status, previewMode, onNavigate, onNotify }: Port
       <div class="brand-group">
         <a
           class="brand"
-          href="/"
+          href={appURL('/')}
           onClick={(e) => {
             e.preventDefault()
             onNavigate('/')
           }}
         >
-          <img src="/static/logo.png" alt="kapi logo" />
+          <img src={appURL('/static/logo.png')} alt="kapi logo" />
           <span>kapi</span>
         </a>
         <UpstreamChip

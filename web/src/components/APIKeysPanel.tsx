@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 
 import { getUsage, type ClientUsage } from '../api'
+import { appURL } from '../base'
 import { formatAge, formatTokens } from '../format'
 import { createMyAPIKey, getMyUsage, revokeMyAPIKey, type MemberStatus } from '../portalApi'
 import { copyTextToClipboard } from '../portalBaseUrl'
@@ -267,7 +268,7 @@ export function APIKeysPanel({
                         {usage && usage.requests > 0 ? (
                           onNavigate ? (
                             <a
-                              href={`/activity?client=${encodeURIComponent(c.id)}`}
+                              href={appURL(`/activity?client=${encodeURIComponent(c.id)}`)}
                               onClick={(e) => {
                                 e.preventDefault()
                                 onNavigate(`/activity?client=${encodeURIComponent(c.id)}`)

@@ -8,6 +8,7 @@ import {
   type User,
   type UserModelAccessRule,
 } from '../api'
+import { appURL } from '../base'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { ModelRuntimeBadge } from '../components/ModelRuntimeBadge'
@@ -454,7 +455,7 @@ export function ModelsView({ status, search: routeSearch = '', hash = '', nowMs,
                               }
                             >
                               <a
-                                href={buildURL('/settings', { upstream: m.upstream || 'default' })}
+                                href={appURL(buildURL('/settings', { upstream: m.upstream || 'default' }))}
                                 class="link-plain"
                                 onClick={(e) => {
                                   e.preventDefault()

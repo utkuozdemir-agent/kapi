@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 
 import { getConfig, type ConfigSummary, type Status } from '../api'
+import { appURL } from '../base'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { formatAge, formatBytes, formatGiB, upstreamTypeLabel } from '../format'
@@ -165,10 +166,10 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
           />
         </h2>
         <div class="row-actions">
-          <a class="btn sm" href="/api/v1/openapi.yaml" target="_blank" rel="noopener noreferrer">
+          <a class="btn sm" href={appURL('/api/v1/openapi.yaml')} target="_blank" rel="noopener noreferrer">
             OpenAPI spec
           </a>
-          <a class="btn sm" href="/metrics" target="_blank" rel="noopener noreferrer">
+          <a class="btn sm" href={appURL('/metrics')} target="_blank" rel="noopener noreferrer">
             Metrics
           </a>
         </div>
@@ -337,7 +338,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                   <dd>
                     {onNavigate ? (
                       <a
-                        href={buildURL('/models', { upstream: singleId })}
+                        href={appURL(buildURL('/models', { upstream: singleId }))}
                         class="link-plain num"
                         onClick={(e) => {
                           e.preventDefault()
@@ -496,7 +497,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                                 onNavigate ? (
                                   <a
                                     key={uid}
-                                    href={buildURL('/settings', { upstream: uid })}
+                                    href={appURL(buildURL('/settings', { upstream: uid }))}
                                     class="pill mono link-plain"
                                     onClick={(e) => {
                                       e.preventDefault()
@@ -651,7 +652,7 @@ export function SettingsView({ status, search = '', hash = '', nowMs = Date.now(
                                   <span class="upstream-detail-value num">
                                     {onNavigate && u.id ? (
                                       <a
-                                        href={buildURL('/models', { upstream: u.id })}
+                                        href={appURL(buildURL('/models', { upstream: u.id }))}
                                         class="link-plain"
                                         onClick={(e) => {
                                           e.preventDefault()

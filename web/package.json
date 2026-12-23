@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && touch dist/.keep",
+    "build:demo": "vite build --mode demo --emptyOutDir",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.mjs",
     "generate": "openapi-typescript ../api/openapi.yaml -o src/api.gen.ts && openapi-typescript ../api/portal/openapi.yaml -o src/portal.api.gen.ts"

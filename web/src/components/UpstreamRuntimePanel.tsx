@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks'
 
 import type { Status } from '../api'
+import { appURL } from '../base'
 import { formatGiB, upstreamTypeLabel } from '../format'
 import { buildMemorySegments } from '../memorySegments'
 import { buildURL } from '../urlState'
@@ -69,7 +70,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                 <div class="upstream-runtime-name">
                   {onNavigate ? (
                     <a
-                      href={buildURL('/settings', { upstream: id })}
+                      href={appURL(buildURL('/settings', { upstream: id }))}
                       class="cell-main link-plain"
                       onClick={(e) => {
                         e.preventDefault()
@@ -86,7 +87,7 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                 {!rt.error && knownModels.length > 0 ? (
                   onNavigate ? (
                     <a
-                      href={buildURL('/models', { upstream: id })}
+                      href={appURL(buildURL('/models', { upstream: id }))}
                       class="muted upstream-runtime-sub num link-plain"
                       onClick={(e) => {
                         e.preventDefault()

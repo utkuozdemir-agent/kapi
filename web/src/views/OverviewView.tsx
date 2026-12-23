@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 
 import { abortableRequests, raisedAccessLevels } from '../accessLevels'
 import { APIError, apiRequest, listActivity, type ActivityEvent, type Status } from '../api'
+import { appURL } from '../base'
 import { InfoTip } from '../components/InfoTip'
 import { LiveHoverCard } from '../components/LiveHoverCard'
 import { OverviewPulse } from '../components/OverviewPulse'
@@ -358,7 +359,7 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
             />
           </h2>
           <a
-            href="/activity"
+            href={appURL('/activity')}
             class="btn sm"
             onClick={(e) => {
               e.preventDefault()

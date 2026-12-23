@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	_ "modernc.org/sqlite" // register pure-Go sqlite driver
 )
 
 const (
@@ -204,7 +202,7 @@ func Open(opts Options) (*Store, error) {
 		capacity = defaultCapacity
 	}
 
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open(driverName, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite database: %w", err)
 	}

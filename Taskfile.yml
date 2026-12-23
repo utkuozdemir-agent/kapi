@@ -93,6 +93,11 @@ tasks:
     cmds:
       - TZ=UTC go run ./scripts/screenshot -out docs/screenshots/admin-ui.png
 
+  demo:site:
+    desc: build the browser demo into web/dist-demo, a static website in which kapi runs as WebAssembly
+    cmds:
+      - ./scripts/demo-site.sh
+
   chart:docs:
     desc: regenerate charts/kapi/README.md from values.yaml comments using helm-docs
     cmds:

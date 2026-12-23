@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 
 import { getUsage, type UsageReport } from '../api'
+import { appURL } from '../base'
 import { formatDurationSeconds, formatTokens } from '../format'
 import { getMyUsage, type PortalUsageReport } from '../portalApi'
 import { InfoTip } from './InfoTip'
@@ -130,7 +131,7 @@ export function OverviewPulse({ mode, previewUserId, compact, onNavigate }: Over
               </span>
             )}
           <a
-            href="/usage"
+            href={appURL('/usage')}
             class="btn sm"
             onClick={(e) => {
               e.preventDefault()

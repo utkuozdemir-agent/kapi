@@ -22,3 +22,7 @@ Built-in activity exploration and upcoming Usage panels need multi-day filtering
 ## Addendum (2026-12-22, ADR 0016)
 
 [ADR 0016](0016-fair-turns-instead-of-auto-reserve.md) removes **Auto-Reserve**. New events never have the reason `auto_reserve`, but stored events of older versions keep it.
+
+## Addendum (2026-12-23, ADR 0017)
+
+The browser demo uses `github.com/ncruces/go-sqlite3`, because `modernc.org/sqlite` does not support `js/wasm`. All other builds keep `modernc.org/sqlite`.

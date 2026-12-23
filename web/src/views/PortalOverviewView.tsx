@@ -9,6 +9,7 @@ import {
   type SharedUsageReport,
   type UsageReport,
 } from '../api'
+import { appURL } from '../base'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
 import { ModelDetailDrawer, type ModelPerfSummary } from '../components/ModelDetailDrawer'
@@ -412,7 +413,7 @@ export function PortalOverviewView({
               return parts.length > 0 ? `${parts.join(' · ')} · ` : ''
             })()}
             <a
-              href="/usage"
+              href={appURL('/usage')}
               onClick={(e) => {
                 e.preventDefault()
                 onNavigate('/usage')
@@ -899,7 +900,7 @@ export function PortalOverviewView({
             <span class="tab-count num">{recentTotal}</span>
           </h2>
           <a
-            href="/activity"
+            href={appURL('/activity')}
             class="btn sm"
             onClick={(e) => {
               e.preventDefault()
