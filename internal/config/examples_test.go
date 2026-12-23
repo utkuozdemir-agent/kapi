@@ -15,6 +15,14 @@ import (
 func TestExamplesLoad(t *testing.T) {
 	dir := filepath.Join("..", "..", "examples")
 
+	t.Run("minimal", func(t *testing.T) {
+		t.Setenv("KAPI_CLIENTS__ALICE_LAPTOP__KEY", "k1")
+		t.Setenv("KAPI_CLIENTS__BOB_LAPTOP__KEY", "k2")
+
+		_, err := config.Load([]string{filepath.Join(dir, "minimal.yaml")}, nil)
+		require.NoError(t, err)
+	})
+
 	t.Run("single host with secrets file", func(t *testing.T) {
 		cfg, err := config.Load([]string{
 			filepath.Join(dir, "single-host.yaml"),

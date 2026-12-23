@@ -32,7 +32,10 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          # latest only for release tags such as v1.2.3, not for v1.2.3-rc.1
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+            ${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') && format('ghcr.io/{0}:latest', github.repository) || '' }}
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
@@ -63,6 +66,8 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # the Homebrew tap is not updated without this token, or while the repository is private
+          PRIVATE_ACCESS_TOKEN: ${{ !github.event.repository.private && secrets.PRIVATE_ACCESS_TOKEN || '' }}
 
   chart:
     if: startsWith(github.ref, 'refs/tags/v')
