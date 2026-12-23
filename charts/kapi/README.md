@@ -26,7 +26,7 @@ When exposing `trusted_proxy_listen` in-cluster, enable `networkPolicy.enabled: 
 
 ## Secrets and configuration
 
-Pass API keys and upstream credentials via `envFrom` referencing a Kubernetes Secret (for example `KAPI_UPSTREAM__API_KEY` and `KAPI_CLIENTS__<id>__KEY`). See [configuration reference](https://github.com/utkuozdemir/kapi/blob/main/docs/configuration.md) for all config keys and environment variable mappings.
+Pass API keys and upstream credentials via `envFrom` referencing a Kubernetes Secret (for example `KAPI_UPSTREAM__API_KEY` and `KAPI_CLIENTS__<id>__KEY`). See [configuration reference](https://github.com/utkuozdemir/kapi/blob/main/docs/CONFIGURE.md) for all config keys and environment variable mappings.
 
 ## Persistence
 
@@ -39,7 +39,7 @@ Pass API keys and upstream credentials via `envFrom` referencing a Kubernetes Se
 | affinity | object | `{}` | Affinity rules for scheduling. |
 | commonAnnotations | object | `{}` | Additional annotations applied to every rendered resource. |
 | commonLabels | object | `{}` | Additional labels applied to every rendered resource. |
-| config | object | `{"admin_listen":":9090","clients":{},"policy":{"default_member_access":"deny"},"proxy_listen":":8080","state_file":"/data/state.yaml","storage":{"path":"/data/events.db","retention":"30d"},"users":{}}` | Configuration rendered into `config.yaml` when `existingConfigMap` is empty. See https://github.com/utkuozdemir/kapi/blob/main/docs/configuration.md for all keys. |
+| config | object | `{"admin_listen":":9090","clients":{},"policy":{"default_member_access":"deny"},"proxy_listen":":8080","state_file":"/data/state.yaml","storage":{"path":"/data/events.db","retention":"30d"},"users":{}}` | Configuration rendered into `config.yaml` when `existingConfigMap` is empty. See https://github.com/utkuozdemir/kapi/blob/main/docs/CONFIGURE.md for all keys. |
 | env | list | `[]` | Extra environment variables added to the `kapi` container. |
 | envFrom | list | `[]` | Extra `envFrom` entries (for example Secrets holding API keys like `KAPI_UPSTREAM__API_KEY`). |
 | existingConfigMap | string | `""` | Existing ConfigMap name containing `config.yaml`. When set, skips rendering a ConfigMap. Keep `config.*_listen` matching the external ConfigMap so Services, probes, and NetworkPolicy stay in sync. |

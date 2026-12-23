@@ -2,33 +2,61 @@
 
 # kapi
 
-`kapi` (*kapı*, Turkish for door) is a lightweight, single-binary Go reverse proxy, access control panel, and Prometheus telemetry exporter for sharing a personal or homelab OpenAI-compatible AI server (`oMLX`, `Ollama`, `vLLM`, `llama.cpp`, `LM Studio`, `SGLang`) with friends or a small team.
+[![build](https://img.shields.io/github/actions/workflow/status/utkuozdemir/kapi/build.yml?branch=main&label=build&style=flat-square)](https://github.com/utkuozdemir/kapi/actions/workflows/build.yml)
+[![latest release](https://img.shields.io/github/v/release/utkuozdemir/kapi?style=flat-square)](https://github.com/utkuozdemir/kapi/releases)
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kapi&style=flat-square)](https://artifacthub.io/packages/helm/kapi/kapi)
+[![license](https://img.shields.io/github/license/utkuozdemir/kapi?style=flat-square)](LICENSE)
 
-![kapi control UI](docs/screenshots/admin-ui.png)
+Share your AI server with friends, family or a small team.
+
+`kapi` (*kapı*, Turkish for door) sits in front of oMLX, Ollama, LM Studio, llama.cpp, vLLM, SGLang or any other server with an OpenAI-compatible API. Everyone gets their own key, requests wait for their turn when the memory is full, and you see who uses what.
+
+**[Try the demo in your browser](https://utkuozdemir.github.io/kapi/)**. It runs `kapi` itself inside the page, with simulated users.
+
+![A request waits for memory, and starts when its model fits](docs/screenshots/demo.gif)
+
+*Two large models do not fit into memory together. The second request waits instead of failing, and starts when the first model can be unloaded (played at double speed).*
+
+---
+
+> [!WARNING]
+> Heads up: this is a side project I maintain in my spare time. I might take a long time to look at issues or PRs, or not get to them at all. Sorry in advance, and thanks for understanding.
+
+---
 
 ## Features
 
-- **Reliable zero-buffering proxy:** Proxies `/v1/models`, `/v1/models/{id}`, `/v1/kapi/status` (self-serve caller availability), `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/embeddings`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/audio/transcriptions`, `/v1/audio/speech`, `/v1/rerank`, `/v1/systemone`, `/v1/images/generations`, and `/v1/images/edits` (with optional `/openai` prefix strip), supports multiple shared-hardware upstreams routed by model ID, preserves request JSON verbatim, cancels upstream work immediately on client disconnect, streams non-token responses without buffering, and detects mid-stream SSE errors.
-- **Queue instead of errors:** Requests wait when their model does not fit into memory beside the models in use, or when the optional `max_concurrent_requests` is reached. Users take turns, so nobody can block the server for everyone else, and a user who is alone can use all of it. Users see their waiting requests and the reason in the portal.
-- **Access levels:** An admin decides whose requests go first (Low, Normal, High, Top), or gives one user exclusive access for a limited time. Requests that wait too long go first, regardless of access level.
-- **Per-User & Per-Model Controls:** Timed or indefinite **Pause** per **User**, plus dynamic `/v1/models` discovery with per-model `member` toggles.
-- **Control UI & Built-in Analytics:** Embedded Preact + Vite + TypeScript tabbed console (Overview, Users, Models with per-user access matrix, live Activity explorer, Usage analytics with tree-shaken Apache ECharts, and read-only Settings) served on `--admin-listen` (`:9090`), isolated from `--proxy-listen` (`:8080`). Try it with `kapi --demo`.
-- **Embedded Event Storage:** Pure-Go SQLite (`modernc.org/sqlite`, WAL mode on disk) stores normalized request events (`:memory:` by default, optional `storage.path` and `storage.retention`), kept separate from `state.yaml` with async batched writes off the inference path.
-- **Control API:** Every UI action is a JSON endpoint under `/api/v1` on the same port, described by an OpenAPI document, so scripts, Home Assistant and AI agents can drive `kapi` too.
-- **Prometheus Telemetry & Grafana Dashboards:** Normalized token, prompt-cache, TTFT, streaming decode speed, active-seconds, and fixed-label access-state metrics, plus generic Admin and Shared Grafana dashboards and VictoriaMetrics recording-rule templates in `monitoring/`.
+- **Requests wait instead of failing.** When a model does not fit into memory next to the ones in use, its request waits in a queue. Users take turns, so nobody can block the server for the others.
+- **You decide who goes first.** Give someone a higher access level for a few hours, pause a user, or keep the server for yourself.
+- **Usage limits.** For example, 30 minutes of computing time per 5 hours and 3 hours per week.
+- **A page for your users.** They see their own requests, limits and models, and get ready-made configs for tools such as OpenCode, Claude Code and Codex.
+- **Usage statistics.** Tokens, speed, cache hits and active time by user, model and tool. The data stays on your machine, and prompts and answers are never stored.
+- **Several servers.** Models of all your servers appear in one list. When two servers have the same model, one can take over for the other.
+- **Automation.** Everything in the UI is also available through an API, a command line tool and MCP. Prometheus metrics and Grafana dashboards are included.
 
-## Quickstart
+It is a single binary with no other services to run.
+
+## Quick start
+
+Look around first, without an AI server:
+
+```sh
+docker run --rm -p 8080:8080 -p 127.0.0.1:9090:9090 ghcr.io/utkuozdemir/kapi:latest --demo
+```
+
+Open <http://localhost:9090>.
+
+For your own server, write a `config.yaml`. This one is for Ollama on the same machine:
 
 ```yaml
-# config.yaml
+admin_listen: "127.0.0.1:9090" # the admin UI has no login
+
 upstream:
-  url: http://127.0.0.1:8000
-  inject_stream_usage: true
-  retry_on_status: [507]
-  max_concurrent_requests: 8
+  type: ollama
+  url: http://127.0.0.1:11434
 
 policy:
-  default_member_access: deny
+  default_member_access: allow
 
 users:
   alice:
@@ -39,58 +67,69 @@ users:
     role: member
 
 clients:
-  alice_cli:
+  alice_laptop:
     user: alice
-  bob_default:
+    key: choose-a-long-random-key
+  bob_laptop:
     user: bob
+    key: choose-another-long-random-key
 ```
 
-Supply secrets via environment variables or a second `--config` file:
+[Install](docs/INSTALL.md) `kapi` and start it:
 
 ```sh
-export KAPI_UPSTREAM__API_KEY="upstream-secret"
-export KAPI_CLIENTS__ALICE_CLI__KEY="client-secret-alice"
-export KAPI_CLIENTS__BOB_DEFAULT__KEY="client-secret-bob"
-kapi --config config.yaml --state-file state.yaml
+kapi --config config.yaml
 ```
 
-Every key, its default and its environment variable are listed in the [configuration reference](docs/configuration.md), and [examples/](examples/) has ready-to-use configs for a single host, Tailscale Serve and the Helm chart.
+Now use `http://<your-machine>:8080/v1` as the base URL in any OpenAI-compatible tool, with one of the keys. The admin UI is at <http://localhost:9090>.
 
-### Optional Trusted-Header Authentication
+## Screenshots
 
-Behind an authenticating reverse proxy (Tailscale Serve, Authelia, Authentik, oauth2-proxy, or Cloudflare Access), enable a separate trusted-header listener so callers need no API key and also get the member self-service portal (Overview, My Activity, and Usage & Team). Bind it to loopback on a single host, or isolate it with a Kubernetes `NetworkPolicy` so only the trusted proxy can reach it:
+![Overview with the models in memory, the live requests and the last 24 hours](docs/screenshots/overview.png)
 
-```yaml
-trusted_proxy_listen: "127.0.0.1:8081"
-trusted_header: "Tailscale-User-Login"
+| Usage | Users |
+|---|---|
+| ![Usage by user over a week](docs/screenshots/usage.png) | ![Users with their access levels and limits](docs/screenshots/users.png) |
 
-clients:
-  bob_default:
-    user: bob
-    identity: bob@example.com
-```
+| Models | The page of a user |
+|---|---|
+| ![Models with their size, scores and access](docs/screenshots/models.png) | ![What Bob sees: his access, requests and limits](docs/screenshots/portal.png) |
 
-### Control API
+## Installation
 
-Everything the control UI does goes through a JSON API under `/api/v1` on `--admin-listen`. The OpenAPI document is served at `/api/v1/openapi.yaml` (source: [api/openapi.yaml](api/openapi.yaml)). Like the UI, the API has no login, so keep the admin port on a trusted network. Requests with a body need `Content-Type: application/json`:
+[INSTALL.md](docs/INSTALL.md) covers every platform:
 
-```sh
-curl -s localhost:9090/api/v1/status
-curl -X PUT localhost:9090/api/v1/users/bob/pause -H 'Content-Type: application/json' -d '{"duration":"4h"}'
-curl -X DELETE localhost:9090/api/v1/users/bob/pause
-curl -X PUT localhost:9090/api/v1/users/alice/access-level -H 'Content-Type: application/json' -d '{"level":"high"}'
-curl -X PUT localhost:9090/api/v1/users/alice/access-level -H 'Content-Type: application/json' -d '{"level":"normal"}'
-```
-
-Durations are Go duration strings (`30m`, `2h`). Leaving out the `duration` of a pause means indefinite, and leaving out the `duration` of a high, top or exclusive access level means two hours. `indefinite` keeps high or top until an admin changes it. Errors use the OpenAI error shape, `{"error": {"code", "message", "type"}}`.
+- **macOS**: Homebrew or a binary, and how to start `kapi` at boot
+- **Linux**: `deb` and `rpm` packages with a systemd unit, or a binary
+- **Docker**: the image `ghcr.io/utkuozdemir/kapi`
+- **Kubernetes**: a Helm chart
+- **Windows**: a binary
 
 ## Documentation
 
-- [docs/configuration.md](docs/configuration.md): Configuration reference.
-- [GLOSSARY.md](GLOSSARY.md): Canonical domain vocabulary.
-- [docs/architecture.md](docs/architecture.md): Full v1 design specification.
-- [docs/adr/](docs/adr/): Architecture decision records.
+Setting up:
+
+- [INSTALL.md](docs/INSTALL.md): installation on every platform.
+- [CONFIGURE.md](docs/CONFIGURE.md): all settings. [examples/](examples/) has complete configs.
+- [PORTAL.md](docs/PORTAL.md): sign-in through Tailscale or another proxy, and the page for your users.
+- [SECURITY_MODEL.md](docs/SECURITY_MODEL.md): what to expose, and what to keep private.
+
+Using it:
+
+- [SHARING.md](docs/SHARING.md): the queue, turns, access levels, usage limits and pauses.
+- [CLIENTS.md](docs/CLIENTS.md): connecting tools, supported endpoints and errors.
+- [API.md](docs/API.md): the control API, `kapi ctl` and MCP.
+- [METRICS.md](docs/METRICS.md): Prometheus metrics and Grafana dashboards.
+- [DEMO.md](docs/DEMO.md): what the demo simulates.
+
+How it works:
+
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md), the [decision records](docs/adr/) and the [glossary](GLOSSARY.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](.github/CONTRIBUTING.md). Planned work is in the [issues](https://github.com/utkuozdemir/kapi/issues).
 
 ## License
 
-MIT License. Copyright (c) 2026 Utku Özdemir.
+[MIT](LICENSE)
