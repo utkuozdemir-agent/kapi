@@ -128,13 +128,13 @@ func runConfigPrint(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func loadDemoConfig(flags *pflag.FlagSet, mocks *demo.MockUpstreams) config.Config {
+func loadDemoConfig(flags *pflag.FlagSet, servers *demo.Servers) config.Config {
 	proxyListen, _ := flags.GetString("proxy-listen")
 	adminListen, _ := flags.GetString("admin-listen")
 	trustedListen, _ := flags.GetString("trusted-proxy-listen")
 	trustedHeader, _ := flags.GetString("trusted-header")
 
-	cfg := demo.BuildConfig(proxyListen, adminListen, mocks)
+	cfg := demo.BuildConfig(proxyListen, adminListen, servers)
 	if trustedListen != "" {
 		cfg.TrustedProxyListen = trustedListen
 		if trustedHeader == "" {
@@ -165,14 +165,14 @@ func run() error {
 	demoMode, _ := flags.GetBool("demo")
 
 	var (
-		cfg   config.Config
-		mocks *demo.MockUpstreams
-		err   error
+		cfg         config.Config
+		demoServers *demo.Servers
+		err         error
 	)
 	if demoMode {
-		mocks = demo.StartMockUpstreams()
-		defer mocks.Close()
-		cfg = loadDemoConfig(flags, mocks)
+		demoServers = demo.StartServers()
+		defer demoServers.Close()
+		cfg = loadDemoConfig(flags, demoServers)
 		logger.Info("starting kapi in demo mode with synthetic history and mock upstreams")
 	} else {
 		cfg, err = config.Load(configFiles, flags)
@@ -194,7 +194,7 @@ func run() error {
 
 	actCap := cfg.Policy.ActivityBufferSize
 	if demoMode {
-		actCap = 3000
+		actCap = demo.ActivityCapacity
 	} else if cfg.Storage.Path != "" && cfg.Storage.Path != ":memory:" {
 		actCap = 0
 	}
@@ -233,7 +233,9 @@ func run() error {
 	}()
 
 	if demoMode {
-		demo.Seed(actStore, engine, time.Now())
+		if err = demo.Seed(actStore, engine, time.Now()); err != nil {
+			return err
+		}
 	}
 	seedBudgets(cfg, actStore, engine, demoMode, logger)
 
@@ -283,7 +285,7 @@ func run() error {
 	initCancel()
 	proxySrv.StartRuntimePolling(ctx)
 	if demoMode {
-		demo.StartTrafficLoop(ctx, actStore, engine, col, mocks.Primary)
+		demo.StartTraffic(ctx, proxySrv.Handler())
 	} else {
 		startModelRefreshLoop(ctx, proxySrv, logger)
 	}

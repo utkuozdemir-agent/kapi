@@ -27,6 +27,7 @@ type Config struct {
 	MemoryUsedBytes  int64
 	MemoryLimitBytes int64
 	Models           []Model
+	Inference        http.Handler // answers all POST /v1/ requests when set
 }
 
 // Server wraps an httptest.Server with mutable backend state.
@@ -61,6 +62,19 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /v1/models/status", s.handleOMLXStatus)
 	mux.HandleFunc("GET /api/ps", s.handleOllamaPS)
 	mux.HandleFunc("GET /api/v0/models", s.handleLMStudioModels)
+	if cfg.Inference != nil {
+		mux.Handle("POST /v1/", cfg.Inference)
+	} else {
+		handleStaticInference(mux)
+	}
+
+	s.HTTP = httptest.NewServer(mux)
+	s.URL = s.HTTP.URL
+
+	return s
+}
+
+func handleStaticInference(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(
@@ -77,11 +91,6 @@ func New(cfg Config) *Server {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"created":1,"data":[{"revised_prompt":"demo image"}]}`))
 	})
-
-	s.HTTP = httptest.NewServer(mux)
-	s.URL = s.HTTP.URL
-
-	return s
 }
 
 // Close shuts down the underlying HTTP test server.
