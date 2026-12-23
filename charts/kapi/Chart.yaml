@@ -8,6 +8,9 @@ home: https://github.com/utkuozdemir/kapi
 icon: https://raw.githubusercontent.com/utkuozdemir/kapi/main/internal/admin/static/logo.png
 keywords:
   - llm
+  - local-llm
+  - llm-gateway
+  - self-hosted
   - openai
   - proxy
   - omlx
