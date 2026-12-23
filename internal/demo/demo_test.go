@@ -1,6 +1,8 @@
 package demo_test
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -11,35 +13,67 @@ import (
 	"github.com/utkuozdemir/kapi/internal/policy"
 )
 
-func TestDemoModeSeedsRichValidData(t *testing.T) {
-	mocks := demo.StartMockUpstreams()
-	defer mocks.Close()
+func TestSeedFillsUsageLimits(t *testing.T) {
+	servers := demo.StartServers()
+	defer servers.Close()
 
-	cfg := demo.BuildConfig(":18080", ":19090", mocks)
+	cfg := demo.BuildConfig(":18080", ":18090", servers)
 	require.NoError(t, cfg.Validate())
-	require.Positive(t, cfg.Upstream.QueueTimeout)
 
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	eng, err := policy.New(cfg, "", func() time.Time { return now })
 	require.NoError(t, err)
 
-	store, err := activity.Open(
-		activity.Options{Path: ":memory:", Capacity: 2000, Now: func() time.Time { return now }},
-	)
+	store, err := activity.Open(activity.Options{
+		Path: ":memory:", Capacity: demo.ActivityCapacity, Now: func() time.Time { return now },
+	})
 	require.NoError(t, err)
 	defer func() { _ = store.Close() }()
 
-	demo.Seed(store, eng, now)
-	require.Equal(t, 1500, store.Count())
+	require.NoError(t, demo.Seed(store, eng, now))
+	t.Logf("%d requests", store.Count())
+	require.Less(t, store.Count(), demo.ActivityCapacity)
 
-	rep := store.Usage(
-		activity.UsageQuery{Since: now.Add(-30 * 24 * time.Hour), Until: now, GroupBy: activity.GroupByUser},
-	)
-	require.Greater(t, rep.Summary.Requests, int64(1300))
-	require.Greater(t, rep.Summary.Denied, int64(20))
-	require.Len(t, rep.Users, 5)
-	require.Len(t, rep.Models, 8)
-	require.Len(t, rep.Kinds, 6)
-	require.Greater(t, rep.Summary.CacheHitRate, 0.3)
-	require.Greater(t, rep.Summary.AvgDecodeTPS, 20.0)
+	usage := func(window time.Duration) activity.UsageReport {
+		return store.Usage(activity.UsageQuery{Since: now.Add(-window), Until: now, GroupBy: activity.GroupByUser})
+	}
+
+	month := usage(30 * 24 * time.Hour)
+	require.Len(t, month.Users, 7)
+	require.Len(t, month.Kinds, 4)
+	require.Greater(t, month.Summary.CacheHitRate, 0.8)
+
+	// Carol is the only user at the limit of 45 minutes per 5 hours.
+	for _, u := range usage(5 * time.Hour).Users {
+		t.Logf("5h %s: %d requests, %.1f min", u.UserID, u.Requests, u.ActiveSeconds/60)
+		if u.UserID == "carol" {
+			require.GreaterOrEqual(t, u.ActiveSeconds, 2700.0)
+		} else {
+			require.Less(t, u.ActiveSeconds, 2600.0)
+		}
+	}
+	for _, u := range usage(7 * 24 * time.Hour).Users {
+		t.Logf("7d %s: %d requests, %.1f min", u.UserID, u.Requests, u.ActiveSeconds/60)
+		require.Less(t, u.ActiveSeconds, 21600.0)
+	}
+}
+
+func TestStartTrafficSendsRequestsWithDemoKeys(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	seen := make(chan string, 10)
+	demo.StartTraffic(ctx, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case seen <- r.Header.Get("Authorization"):
+		case <-ctx.Done():
+		}
+	}))
+
+	select {
+	case key := <-seen:
+		require.Equal(t, "Bearer sk-demo-alice_opencode", key)
+	case <-time.After(10 * time.Second):
+		t.Fatal("no request was sent")
+	}
 }
