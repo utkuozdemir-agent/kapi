@@ -9,7 +9,7 @@
 
 Multi-user gateway for local LLMs, with a queue, access levels and usage limits.
 
-`kapi` (*kapı*, Turkish for door) sits in front of oMLX, Ollama, LM Studio, llama.cpp, vLLM, SGLang or any other server with an OpenAI-compatible API. Everyone gets their own key, requests wait for their turn when the memory is full, and you see who uses what.
+`kapi` (*kapı*, Turkish for door) is made for homelabs and other self-hosted setups, where one machine runs the models and several people use it. It sits in front of oMLX, Ollama, LM Studio, llama.cpp, vLLM, SGLang or any other server with an OpenAI-compatible API. Everyone gets their own key, requests wait for their turn when the memory is full, and you see who uses what.
 
 **[Try the demo in your browser](https://utkuozdemir.github.io/kapi/)**. It runs `kapi` itself inside the page, with simulated users.
 
