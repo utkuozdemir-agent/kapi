@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'preact/hooks'
 
+import { basePath, currentPath } from './base'
 import { normalizeHash } from './urlState'
 
 export type RoutePath = '/' | '/users' | '/models' | '/activity' | '/usage' | '/settings' | '/connect'
@@ -43,20 +44,20 @@ export function normalizePath(raw: string, isPortal: boolean): RoutePath {
 
 export function useRoute(isPortal = false) {
   const [route, setRoute] = useState<RouteState>(() => ({
-    path: normalizePath(window.location.pathname, isPortal),
+    path: normalizePath(currentPath(), isPortal),
     search: window.location.search,
     hash: normalizeHash(window.location.hash),
   }))
 
   useEffect(() => {
-    const normalized = normalizePath(window.location.pathname, isPortal)
+    const normalized = normalizePath(currentPath(), isPortal)
     const curHash = normalizeHash(window.location.hash)
-    if (window.location.pathname !== normalized) {
-      window.history.replaceState(null, '', `${normalized}${window.location.search}${curHash}`)
+    if (window.location.pathname !== basePath + normalized) {
+      window.history.replaceState(null, '', `${basePath}${normalized}${window.location.search}${curHash}`)
     }
     const sync = () => {
       setRoute({
-        path: normalizePath(window.location.pathname, isPortal),
+        path: normalizePath(currentPath(), isPortal),
         search: window.location.search,
         hash: normalizeHash(window.location.hash),
       })
@@ -77,7 +78,7 @@ export function useRoute(isPortal = false) {
         search: url.search,
         hash: normalizeHash(url.hash),
       }
-      const target = `${next.path}${next.search}${next.hash}`
+      const target = `${basePath}${next.path}${next.search}${next.hash}`
       const { pathname, search, hash } = window.location
       if (next.hash && target === `${pathname}${search}${hash}`) {
         scrollToHash(next.hash) // the route stays the same, so useHashScroll does not run

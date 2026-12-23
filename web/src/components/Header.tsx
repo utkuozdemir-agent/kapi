@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks'
 
 import { apiRequest, type Status } from '../api'
+import { appURL } from '../base'
 import { copyTextToClipboard } from '../portalBaseUrl'
 import { buildURL } from '../urlState'
 import { Popover } from './Popover'
@@ -79,13 +80,13 @@ export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser 
       <div class="brand-group">
         <a
           class="brand"
-          href="/"
+          href={appURL('/')}
           onClick={(e) => {
             e.preventDefault()
             onNavigate('/')
           }}
         >
-          <img src="/static/logo.png" alt="kapi logo" />
+          <img src={appURL('/static/logo.png')} alt="kapi logo" />
           <span>kapi</span>
         </a>
         <UpstreamChip

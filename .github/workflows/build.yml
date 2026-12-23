@@ -66,6 +66,32 @@ jobs:
       - name: Build
         run: go build ./...
 
+  demo:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            scripts/capture/package-lock.json
+      - name: Build the demo
+        run: |
+          npm ci --prefix web
+          ./scripts/demo-site.sh
+      - name: Open the demo in Chrome
+        run: |
+          npm ci --prefix scripts/capture
+          node scripts/capture/check-demo.mjs web/dist-demo
+
   chart:
     runs-on: ubuntu-24.04
     steps:

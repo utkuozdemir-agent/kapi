@@ -1,3 +1,4 @@
+import { appURL } from '../base'
 import type { RoutePath } from '../router'
 
 interface TabsProps {
@@ -34,7 +35,7 @@ export function Tabs({ active, userCount, modelCount, staleCount, dashboardUrl, 
         return (
           <a
             key={tab.path}
-            href={tab.path}
+            href={appURL(tab.path)}
             class={`tab ${isActive ? 'active' : ''}`}
             aria-current={isActive ? 'page' : undefined}
             onClick={(e) => {

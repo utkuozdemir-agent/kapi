@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 
+import { appURL } from '../base'
 import { accessLevelLabel, accessLevelTone, isRaised, type AccessLevel } from '../accessLevels'
 import { formatClockWithRemaining, formatTokens, waitReasonLabel } from '../format'
 import type { MemberStatus } from '../portalApi'
@@ -260,7 +261,7 @@ export function PortalStatusStrip({ status, nowMs, readOnly = false, onNotify, o
         {waiting.length > 0 && (
           <a
             class="badge warn"
-            href="/#my-requests"
+            href={appURL('/#my-requests')}
             onClick={(e) => {
               e.preventDefault()
               onNavigate('/#my-requests')
