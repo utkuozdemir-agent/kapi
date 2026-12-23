@@ -88,10 +88,11 @@ tasks:
       - ./monitoring/generate-shared.sh
 
   screenshots:
-    desc: regenerate the README admin UI screenshot using headless Chrome
-    deps: [web]
+    desc: take the pictures and the recording for the README from demo mode (needs Chrome and ffmpeg)
+    deps: [build]
     cmds:
-      - TZ=UTC go run ./scripts/screenshot -out docs/screenshots/admin-ui.png
+      - npm ci --prefix scripts/capture
+      - node scripts/capture/capture.mjs ./kapi docs/screenshots
 
   demo:site:
     desc: build the browser demo into web/dist-demo, a static website in which kapi runs as WebAssembly
