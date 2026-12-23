@@ -1082,6 +1082,10 @@ table.data.table-fixed {
   table-layout: fixed;
 }
 
+table.data.table-fixed td {
+  overflow-wrap: anywhere;
+}
+
 .cell-ellipsis {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1562,7 +1566,7 @@ table.users-table tbody td {
 }
 
 .my-requests {
-  min-width: 600px;
+  min-width: 800px;
 }
 
 @media (max-width: 640px) {
