@@ -86,7 +86,7 @@ export function Header({ status, onNavigate, onRefresh, onNotify, onPreviewUser 
             onNavigate('/')
           }}
         >
-          <img src={appURL('/static/logo.png')} alt="kapi logo" />
+          <img src={appURL('/static/logo-small.svg')} alt="kapi logo" />
           <span>kapi</span>
         </a>
         <UpstreamChip

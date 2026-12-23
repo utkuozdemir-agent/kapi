@@ -237,6 +237,8 @@ func TestAdminFaviconAssets(t *testing.T) {
 
 	for _, path := range []string{
 		"/static/logo.png",
+		"/static/logo-small.svg",
+		"/static/favicon.svg",
 		"/static/favicon-32.png",
 		"/static/apple-touch-icon.png",
 		"/apple-touch-icon.png",
