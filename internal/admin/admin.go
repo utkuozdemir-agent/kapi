@@ -26,7 +26,7 @@ import (
 	"github.com/utkuozdemir/kapi/web"
 )
 
-//go:embed static/logo.png static/favicon-32.png static/apple-touch-icon.png
+//go:embed static/logo.png static/logo-small.svg static/favicon.svg static/favicon-32.png static/apple-touch-icon.png
 var assets embed.FS
 
 const lazyRefreshCooldown = 30 * time.Second

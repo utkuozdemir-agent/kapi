@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs><clipPath id="kapi-small"><path d="M58 206V114a70 70 0 0 1 140 0V206Z"/></clipPath><clipPath id="kapi-ring"><path d="M25 206V114a103 101 0 0 1 206 0V206Z"/></clipPath></defs>
+  <path fill="#2f3238" d="M16 206V114a112 110 0 0 1 224 0V206Z"/>
+  <path fill="#d8d3c6" d="M25 206V114A103 101 0 0 1 128 13V206Z"/><path fill="#b4ae9f" d="M231 206V114A103 101 0 0 0 128 13V206Z"/>
+  <path clip-path="url(#kapi-ring)" fill="#c9c3b5" d="M128 114L92 3H164Z"/>
+  <path stroke="#2f3238" stroke-width="9" d="M187.9 70.5L212.1 52.9M150.9 43.6L160.1 15.1M105.1 43.6L95.9 15.1M68.1 70.5L43.9 52.9M20 150H58M198 150H236"/>
+  <path fill="#2f3238" d="M50 206V114a78 78 0 0 1 156 0V206Z"/>
+  <g clip-path="url(#kapi-small)">
+    <path fill="#1a1c5c" d="M0 0H256V256H0Z"/>
+    <path fill="#5a3fd8" d="M-10 160H40C96 160 100 88 136 74S176 -10 216 -20H266V266H-10Z"/>
+    <path fill="#2f80f5" d="M-10 194H40C96 194 100 122 136 108S176 26 216 16H266V266H-10Z"/>
+    <path fill="#25d5e8" d="M-10 230H40C96 230 100 156 136 142S176 60 216 50H266V266H-10Z"/>
+    <path fill="#7df7c4" d="M-10 266H40C96 266 100 190 136 176S176 94 216 84H266V266H-10Z"/>
+    <path fill="#fff" d="M98.0 60.0L105.7 86.3L132.0 94.0L105.7 101.7L98.0 128.0L90.3 101.7L64.0 94.0L90.3 86.3Z"/>
+  </g>
+  <path fill="#2f3238" d="M4 200H252V251H4Z"/><path fill="#d8d3c6" d="M13 209H86V242H13Z"/><path fill="#c1bbad" d="M95 209H161V242H95Z"/><path fill="#a19b8d" d="M170 209H243V242H170Z"/>
+</svg>

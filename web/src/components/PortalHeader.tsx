@@ -53,7 +53,7 @@ export function PortalHeader({ status, previewMode, onNavigate, onNotify }: Port
             onNavigate('/')
           }}
         >
-          <img src={appURL('/static/logo.png')} alt="kapi logo" />
+          <img src={appURL('/static/logo-small.svg')} alt="kapi logo" />
           <span>kapi</span>
         </a>
         <UpstreamChip
