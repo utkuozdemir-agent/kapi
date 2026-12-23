@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>kapi</string>
+  <!-- Replace YOUR_USER here and in the paths below. -->
+  <key>UserName</key>
+  <string>YOUR_USER</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/kapi</string>
+    <string>--config</string>
+    <string>/Users/YOUR_USER/.config/kapi/config.yaml</string>
+    <string>--state-file</string>
+    <string>/Users/YOUR_USER/.config/kapi/state.yaml</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>KAPI_STORAGE__PATH</key>
+    <string>/Users/YOUR_USER/.config/kapi/events.db</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/YOUR_USER/Library/Logs/kapi.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOUR_USER/Library/Logs/kapi.log</string>
+</dict>
+</plist>

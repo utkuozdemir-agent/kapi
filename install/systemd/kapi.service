@@ -1,0 +1,22 @@
+[Unit]
+Description=kapi, a shared door to your AI server
+Documentation=https://github.com/utkuozdemir/kapi
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=kapi
+Environment=KAPI_STORAGE__PATH=/var/lib/kapi/events.db
+# API keys, for example KAPI_CLIENTS__ALICE_LAPTOP__KEY=..., in a file which only root can read
+EnvironmentFile=-/etc/kapi/kapi.env
+ExecStart=/usr/bin/kapi --config /etc/kapi/config.yaml --state-file /var/lib/kapi/state.yaml
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

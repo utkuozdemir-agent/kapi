@@ -16,11 +16,13 @@ builds:
     goos:
       - linux
       - darwin
+      - windows
     goarch:
       - amd64
       - arm64
     flags:
       - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
     ldflags:
       - -s -w -X main.version=v{{ .Version }} -X main.commit={{ .FullCommit }}
 
@@ -28,6 +30,62 @@ archives:
   - formats:
       - tar.gz
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - LICENSE
+      - README.md
+      - src: examples/minimal.yaml
+        dst: config.example.yaml
+
+nfpms:
+  - package_name: kapi
+    vendor: Utku Ozdemir
+    maintainer: Utku Ozdemir <utkuozdemir@gmail.com>
+    homepage: https://github.com/utkuozdemir/kapi
+    description: Share an AI server with a small group of people.
+    license: MIT
+    section: net
+    bindir: /usr/bin
+    mtime: "{{ .CommitDate }}"
+    formats:
+      - deb
+      - rpm
+    contents:
+      - src: install/systemd/kapi.service
+        dst: /usr/lib/systemd/system/kapi.service
+      - src: examples/minimal.yaml
+        dst: /etc/kapi/config.yaml
+        type: config|noreplace
+        file_info:
+          mode: 0644
+      - src: LICENSE
+        dst: /usr/share/doc/kapi/copyright
+    scripts:
+      postinstall: install/scripts/post-install.sh
+      preremove: install/scripts/pre-remove.sh
+
+homebrew_casks:
+  - repository:
+      owner: utkuozdemir
+      name: homebrew-tap
+      token: "{{ .Env.PRIVATE_ACCESS_TOKEN }}"
+    skip_upload: '{{ if .Env.PRIVATE_ACCESS_TOKEN }}auto{{ else }}true{{ end }}'
+    commit_author:
+      name: Utku Ozdemir
+      email: utkuozdemir@gmail.com
+    directory: Casks
+    homepage: https://github.com/utkuozdemir/kapi
+    description: Share an AI server with a small group of people
+    # the binaries are not signed by Apple, and macOS refuses to start them while they are in quarantine
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/kapi"]
+          end
 
 checksum:
   name_template: checksums.txt

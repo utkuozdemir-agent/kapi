@@ -1,0 +1,27 @@
+# One AI server and two users. Set a key for each client before you start kapi,
+# here or in an environment variable such as KAPI_CLIENTS__ALICE_LAPTOP__KEY.
+
+admin_listen: "127.0.0.1:9090" # the admin UI has no login
+
+upstream:
+  type: ollama # or omlx, lmstudio, llamacpp, vllm, sglang, generic
+  url: http://127.0.0.1:11434
+
+policy:
+  default_member_access: allow
+
+users:
+  alice:
+    name: Alice
+    role: admin
+  bob:
+    name: Bob
+    role: member
+
+clients:
+  alice_laptop:
+    user: alice
+    # key: a-long-random-key
+  bob_laptop:
+    user: bob
+    # key: another-long-random-key
