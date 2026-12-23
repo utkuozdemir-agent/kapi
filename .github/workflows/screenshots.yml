@@ -1,5 +1,8 @@
 name: screenshots
 
+# Takes the pictures and the recording of the README again and opens a pull
+# request with them. Every run looks a bit different, so nothing starts it
+# automatically.
 on:
   workflow_dispatch: {}
 
@@ -22,33 +25,36 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Build frontend
+          cache-dependency-path: |
+            web/package-lock.json
+            scripts/capture/package-lock.json
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Take the pictures
         run: |
           npm ci --prefix web
           npm run build --prefix web
+          go build -o kapi ./cmd/kapi
+          npm ci --prefix scripts/capture
+          node scripts/capture/capture.mjs ./kapi docs/screenshots
 
-      - name: Regenerate screenshots
+      - name: Open a pull request
         env:
-          TZ: UTC
-        run: go run ./scripts/screenshot -out docs/screenshots/admin-ui.png
-
-      - name: Open pull request if changed
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet docs/screenshots/admin-ui.png; then
-            echo "Screenshot unchanged."
+          git add docs/screenshots
+          if git diff --cached --quiet; then
+            echo "The pictures did not change."
             exit 0
           fi
 
-          branch="chore/update-screenshots-$(date +%Y%m%d-%H%M%S)"
+          branch="screenshots-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git add docs/screenshots/admin-ui.png
-          git commit -s -m "docs: regenerate README admin UI screenshot"
+          git commit -s -m "docs: update the screenshots" -m "Take the pictures and the recording of the README again from demo mode."
           git push origin "$branch"
           gh pr create \
-            --title "docs: regenerate README admin UI screenshot" \
-            --body "Regenerated \`docs/screenshots/admin-ui.png\` from the current control UI."
+            --title "docs: update the screenshots" \
+            --body "Take the pictures and the recording of the README again from demo mode." \
+            --base "$GITHUB_REF_NAME" --head "$branch"
