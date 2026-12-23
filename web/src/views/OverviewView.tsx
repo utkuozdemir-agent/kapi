@@ -170,7 +170,7 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
           <div class="empty-state">No active or queued inference requests.</div>
         ) : (
           <div class="table-wrap">
-            <table class="data table-fixed" style={{ minWidth: '680px' }}>
+            <table class="data table-fixed" style={{ minWidth: '860px' }}>
               <colgroup>
                 <col style={{ width: '15%' }} />
                 <col style={{ width: '15%' }} />
@@ -373,7 +373,7 @@ export function OverviewView({ status, version, hash = '', nowMs, onNavigate, on
           <div class="empty-state">No requests recorded yet.</div>
         ) : (
           <div class="table-wrap">
-            <table class="data table-fixed" style={{ minWidth: '680px' }}>
+            <table class="data table-fixed" style={{ minWidth: '860px' }}>
               <colgroup>
                 <col style={{ width: '92px' }} />
                 <col style={{ width: '18%' }} />
