@@ -45,7 +45,7 @@ nfpms:
     vendor: Utku Ozdemir
     maintainer: Utku Ozdemir <utkuozdemir@gmail.com>
     homepage: https://github.com/utkuozdemir/kapi
-    description: Share an AI server with a small group of people.
+    description: Multi-user gateway for local LLMs.
     license: MIT
     section: net
     bindir: /usr/bin
@@ -78,7 +78,7 @@ homebrew_casks:
       email: utkuozdemir@gmail.com
     directory: Casks
     homepage: https://github.com/utkuozdemir/kapi
-    description: Share an AI server with a small group of people
+    description: Multi-user gateway for local LLMs
     # the binaries are not signed by Apple, and macOS refuses to start them while they are in quarantine
     hooks:
       post:

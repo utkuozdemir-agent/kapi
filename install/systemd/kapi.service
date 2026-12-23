@@ -1,5 +1,5 @@
 [Unit]
-Description=kapi, a shared door to your AI server
+Description=kapi, multi-user gateway for local LLMs
 Documentation=https://github.com/utkuozdemir/kapi
 Wants=network-online.target
 After=network-online.target

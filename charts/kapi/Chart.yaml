@@ -1,6 +1,6 @@
 apiVersion: v2
 name: kapi
-description: Self-hosted LLM access gate, reverse proxy, and Prometheus metrics exporter.
+description: Multi-user gateway for local LLMs, with a queue, access levels and usage limits.
 type: application
 version: 0.16.0
 appVersion: "v0.16.0"
