@@ -39,3 +39,11 @@ The simulated server always answers in the format of `/v1/chat/completions`, so 
 `kapi` is compiled to WebAssembly and runs inside the page. No server is involved, and the demo sends nothing over the network. The page downloads about 11 MB at the start.
 
 `task demo:site` builds it into `web/dist-demo`. [ADR 0017](adr/0017-browser-demo-as-webassembly.md) has the details.
+
+## PR previews
+
+A pull request can get a live preview of its demo on its own origin, separate from the production demo. The build uses `DEMO_BASE=/` because the preview is served from the root of its origin, and `scripts/pr-demo-build.sh` runs the build and checks the output (`index.html`, `404.html`, `kapi.wasm.gz`, `wasm_exec.js`, `static/`).
+
+Host previews on Cloudflare Pages and upload with `wrangler pages deploy` from CI. Preview deployments are not deleted when a PR closes, so a cleanup job must delete `pr-<number>` deployments through the Pages API on `pull_request: closed`, with a scheduled sweep as a backstop. Never serve a PR preview from the production demo origin: untrusted PR JavaScript must not share `utkuozdemir.org/kapi` with the merged demo.
+
+Screenshots in PR descriptions do not depend on previews. Embed them with an absolute `raw.githubusercontent.com/<fork-owner>/kapi/<head-sha>/docs/screenshots/<name>.png` URL. A relative path resolves against the base repository default branch, where a new file does not exist until merge, so the image 404s. Pin the head SHA, not the branch, so the image stays stable after force-pushes.
