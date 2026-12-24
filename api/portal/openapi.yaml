@@ -819,6 +819,10 @@ components:
         duration_ms:
           type: integer
           format: int64
+        queued_ms:
+          type: integer
+          format: int64
+          description: Time spent waiting for admission before the request started, for admitted requests only. Omitted when the request never started or when no time was waited.
         ttft_ms:
           type: integer
           format: int64

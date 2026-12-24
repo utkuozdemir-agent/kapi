@@ -3424,6 +3424,10 @@ table.data tbody tr.upstream-detail-row:hover td {
   border: 1px solid var(--line-subtle);
 }
 
+.anatomy-seg.queued {
+  background: var(--fail);
+}
+
 .anatomy-seg.ttft {
   background: var(--warn);
 }
@@ -3453,6 +3457,10 @@ table.data tbody tr.upstream-detail-row:hover td {
   border-radius: 2px;
   margin-right: 5px;
   vertical-align: middle;
+}
+
+.anatomy-legend .swatch.queued {
+  background: var(--fail);
 }
 
 .anatomy-legend .swatch.ttft {

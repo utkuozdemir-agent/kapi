@@ -108,7 +108,7 @@ func fillWindow(
 				break
 			}
 			records = append(records, rec)
-			activeTime -= rec.Duration
+			activeTime -= rec.LeaseDuration
 			at = rec.At.Add(req.pause)
 		}
 	}
@@ -145,6 +145,14 @@ func toRecord(rng *rand.Rand, u user, req request, start time.Time, loaded bool)
 			rec.RuntimeState = "unloaded"
 		}
 	}
+	// Some requests wait for admission before they start. The lease
+	// covers only the admitted part, so the queue wait is the difference.
+	if wait := rng.Float64(); wait < 0.08 && t.total() > 2*time.Second {
+		queueWait := time.Duration(600+rng.Int64N(1200)) * time.Millisecond
+		rec.At = rec.At.Add(queueWait)
+		rec.Duration += queueWait
+	}
+
 	if rec.Stream {
 		rec.TTFT = t.firstToken()
 		rec.DecodeSeconds = t.output.Seconds()
