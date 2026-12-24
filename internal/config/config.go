@@ -293,6 +293,9 @@ type UIConfig struct {
 // within its contention group (defaulting to "default").
 type NamedUpstreamConfig struct {
 	Name               string        `koanf:"name"`
+	// Remote marks a paid API upstream. Remote upstreams are excluded
+	// from local memory scheduling. Optional, defaults to false.
+	Remote             bool          `koanf:"remote"`
 	Type               string        `koanf:"type"`
 	URL                string        `koanf:"url"`
 	APIKey             string        `koanf:"api_key"`
@@ -307,6 +310,10 @@ type NamedUpstreamConfig struct {
 // UpstreamConfig describes the OpenAI-compatible inference server behind kapi.
 type UpstreamConfig struct {
 	Name                  string        `koanf:"name"`
+	// Remote marks a paid API upstream. Remote upstreams are excluded
+	// from local memory scheduling and are not assumed to share a host
+	// with local upstreams. Optional, defaults to false.
+	Remote                bool          `koanf:"remote"`
 	Type                  string        `koanf:"type"`
 	URL                   string        `koanf:"url"`
 	APIKey                string        `koanf:"api_key"`
@@ -1015,6 +1022,7 @@ func (c Config) ResolvedUpstreams() []NamedUpstream {
 		nc := c.Upstreams[id]
 		uc := UpstreamConfig{
 			Name:               nc.Name,
+			Remote:             nc.Remote,
 			Type:               nc.Type,
 			URL:                nc.URL,
 			APIKey:             nc.APIKey,

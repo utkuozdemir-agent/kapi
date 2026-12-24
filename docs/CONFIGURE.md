@@ -150,9 +150,10 @@ upstreams:
     default_model_kind: image
 ```
 
-- An entry can have `url`, `name`, `type`, `api_key`, `group`, `default_model_kind`, `inject_stream_usage`, `header_timeout`, `stream_write_timeout` and `retry_on_status`.
+- An entry can have `url`, `name`, `type`, `api_key`, `group`, `default_model_kind`, `inject_stream_usage`, `header_timeout`, `stream_write_timeout`, `retry_on_status` and `remote`.
 - The last four use the value of `upstream` when they are not set. The other keys do not.
 - `upstream` is optional when `upstreams` is set. Its ID is `default`, so no entry can have this ID while `upstream` is set.
+- `remote: true` marks a paid API upstream. Remote models never contend for local memory and never wait for a local model's memory. Use API pricing only, so access stays within the provider's terms. The primary `upstream` can also set `remote: true`.
 
 The models of all servers appear in one list. If two servers have the same model, `kapi` uses the first healthy one: first the server in `models.<id>.upstream`, then `upstream`, then the others in alphabetical order. If a server does not answer when `kapi` refreshes the list, its models stay known.
 

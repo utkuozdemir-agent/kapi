@@ -397,6 +397,7 @@ type Engine struct {
 	modelFixedContexts   map[string]int
 	modelCapabilities    map[string]config.ModelCapabilities
 	modelUpstreams       map[string]string
+	remoteUpstreams      map[string]bool
 	modelUpstreamLists   map[string][]string
 	upstreamDefaultKinds map[string]string
 	nextReqID            uint64
@@ -446,8 +447,12 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 	}
 	upstreamGroups := make(map[string]string)
 	upstreamDefaultKinds := make(map[string]string)
+	remoteUpstreams := make(map[string]bool)
 	for _, nu := range cfg.ResolvedUpstreams() {
 		upstreamGroups[nu.ID] = nu.Config.Group
+		if nu.Config.Remote {
+			remoteUpstreams[nu.ID] = true
+		}
 		if k := config.NormalizeModelKind(nu.Config.DefaultModelKind); k != "" {
 			upstreamDefaultKinds[nu.ID] = k
 		}
@@ -475,6 +480,7 @@ func New(cfg config.Config, stateFile string, now func() time.Time) (*Engine, er
 		modelKinds:           make(map[string]string),
 		modelContextWindows:  make(map[string]int),
 		modelUpstreams:       make(map[string]string),
+		remoteUpstreams:      remoteUpstreams,
 		modelUpstreamLists:   make(map[string][]string),
 		upstreamDefaultKinds: upstreamDefaultKinds,
 		upstreamHealth:       make(map[string]NamedUpstreamHealth),

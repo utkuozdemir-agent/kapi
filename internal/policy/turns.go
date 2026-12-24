@@ -141,8 +141,13 @@ func (e *Engine) modelSizeLocked(m modelRef) int64 {
 }
 
 // fitsLocked reports whether a model fits into memory beside the others. When its size or the limit is unknown,
-// it fits, because then only the upstream can decide.
+// it fits, because then only the upstream can decide. Remote upstreams
+// never contend for local memory, so a remote model always fits and
+// remote models do not consume local memory beside local models.
 func (e *Engine) fitsLocked(groupID string, model modelRef, others map[modelRef]bool) bool {
+	if e.remoteUpstreams[model.upstream] {
+		return true
+	}
 	limit := int64(e.groupMap[groupID].Memory)
 	sameUpstreamOnly := limit == 0
 	if limit == 0 {
@@ -156,7 +161,7 @@ func (e *Engine) fitsLocked(groupID string, model modelRef, others map[modelRef]
 
 	alone := true
 	for m := range others {
-		if m == model || (sameUpstreamOnly && m.upstream != model.upstream) {
+		if m == model || e.remoteUpstreams[m.upstream] || (sameUpstreamOnly && m.upstream != model.upstream) {
 			continue
 		}
 		if size := e.modelSizeLocked(m); size > 0 {
