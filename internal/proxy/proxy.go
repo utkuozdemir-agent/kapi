@@ -928,6 +928,27 @@ func (s *Server) buildMergedModelRoutes(
 		merged = append(merged, cands[selectedIdx].model)
 	}
 
+	// Publish each configured alias as a discovered model backed by its
+	// target, so GET /v1/models lists the stable name with the target's
+	// capabilities. Aliases whose target is not currently advertised are
+	// omitted, never invented.
+	for alias, a := range s.cfg.ModelAliases {
+		if alias == "" || a.Target == "" || alias == a.Target {
+			continue
+		}
+		target, ok := candidatesByModel[a.Target]
+		if !ok || len(target) == 0 {
+			continue
+		}
+		merged = append(merged, target[0].model)
+		// Reuse the target's route so the alias resolves to the same
+		// upstream candidates as the underlying model.
+		routes[alias] = routes[a.Target]
+		routeIDs[alias] = routeIDs[a.Target]
+		// Mark the merged entry as the alias by copying it with the alias ID.
+		merged[len(merged)-1].ID = alias
+	}
+
 	return routes, routeIDs, merged
 }
 
@@ -1293,6 +1314,27 @@ func (s *Server) handleInference(
 	}
 
 	meta.Model = s.discoveredModelName(meta.Model)
+	// Resolve a stable public alias to its underlying model before routing,
+	// and rewrite the body so the upstream receives the real model name.
+	// The requested name is kept for the record, below.
+	if resolved := s.resolveModelAlias(meta.Model); resolved != meta.Model {
+		if spec.BodyFormat == bodyFormatMultipart {
+			if ct, rewritten, err := usage.ReplaceMultipartModel(contentType, body, resolved); err == nil {
+				forwardContentType = ct
+				body = rewritten
+			} else {
+				// Leave the body untouched and let upstreamForModel fail
+				// rather than send an alias name upstream.
+				meta.Model = resolved
+				target := s.upstreamForModel(meta.Model)
+				s.runInference(w, r, target, cl, listener, spec, meta.Model, meta.Stream, body, &meta, forwardContentType, startedAt)
+				return
+			}
+		} else {
+			body = usage.ReplaceModel(body, resolved)
+		}
+		meta.Model = resolved
+	}
 	target := s.upstreamForModel(meta.Model)
 	s.runInference(
 		w,
