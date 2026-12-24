@@ -19,7 +19,9 @@ test('usual model is remembered per user and validated against availability', ()
   assert.equal(usualModelFor('bob', ['nemochonk']), '')
 })
 
-test('empty model ids are not remembered', () => {
+test('empty model ids clear a remembered preference', () => {
+  rememberUsualModel('carol', 'qwen4')
+  assert.equal(usualModelFor('carol', ['qwen4']), 'qwen4')
   rememberUsualModel('carol', '')
   assert.equal(usualModelFor('carol', ['qwen4']), '')
 })

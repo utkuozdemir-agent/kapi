@@ -20,6 +20,8 @@ export function rememberUsualModel(userId: string, modelId: string): void {
   try {
     if (modelId) {
       window.localStorage.setItem(storageKey(userId), modelId)
+    } else {
+      window.localStorage.removeItem(storageKey(userId))
     }
   } catch {
     // Ignore storage errors (private browsing, quota limits).
