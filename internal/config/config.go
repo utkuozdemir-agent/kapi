@@ -61,6 +61,7 @@ const (
 )
 
 // Config holds the full declarative configuration for kapi.
+
 // ModelAliasConfig maps a stable public model name to one underlying model.
 // Aliases are optional and non-breaking: when none are configured, behavior
 // is unchanged. An alias resolves exactly once, never to another alias, and
