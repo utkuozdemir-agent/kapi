@@ -103,6 +103,14 @@ func (s *Server) modelItems(
 			kindIsSet := s.cfg.Models[dm.ID].Kind != ""
 			items = append(items, publicModelItem(raw, meta, kindIsSet))
 		}
+		// An alias has no raw upstream item of its own. Reuse the target's
+		// raw item and rename it, so the stable name is listed with the
+		// target's capabilities.
+		if s.isModelAlias(dm.ID) {
+			if targetRaw, ok := rawByUpstream[dm.Upstream][s.cfg.ModelAliases[dm.ID].Target]; ok && len(targetRaw) > 0 {
+				items = append(items, publicModelItem(renamedModelItem(targetRaw, dm.ID), meta, false))
+			}
+		}
 	}
 
 	return items, true
@@ -172,6 +180,15 @@ func publicModelItem(raw json.RawMessage, meta policy.ModelMetadata, kindIsSet b
 		delete(item, "supported_parameters")
 	}
 
+	return jsonOf(item)
+}
+
+func renamedModelItem(raw json.RawMessage, id string) json.RawMessage {
+	var item map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &item); err != nil || item == nil {
+		return raw
+	}
+	item["id"] = jsonOf(id)
 	return jsonOf(item)
 }
 
