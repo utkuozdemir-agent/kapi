@@ -693,7 +693,7 @@ func (s *Store) reportError(op string, err error) {
 }
 
 const selectColumns = `id, at_unix_ns, upstream, listener, user_id, user_name, client_id, model,
-	endpoint, kind, stream, status, denied, reason, reason_detail, runtime_state, duration_ns, ttft_ns,
+	endpoint, kind, stream, status, denied, reason, reason_detail, runtime_state, duration_ns, lease_duration_ns, ttft_ns,
 	decode_seconds, has_usage, input_tokens, cache_read_tokens, output_tokens`
 
 type rowScanner interface {
@@ -709,6 +709,7 @@ func scanRecord(rs rowScanner) (Record, error) {
 		streamInt  int
 		deniedInt  int
 		durNs      int64
+		leaseNs    int64
 		ttftNs     int64
 		hasUsageIn int
 	)
@@ -731,6 +732,7 @@ func scanRecord(rs rowScanner) (Record, error) {
 		&rec.ReasonDetail,
 		&rec.RuntimeState,
 		&durNs,
+		&leaseNs,
 		&ttftNs,
 		&rec.DecodeSeconds,
 		&hasUsageIn,
@@ -748,6 +750,7 @@ func scanRecord(rs rowScanner) (Record, error) {
 	rec.Stream = streamInt != 0
 	rec.Denied = deniedInt != 0
 	rec.Duration = time.Duration(durNs)
+	rec.LeaseDuration = time.Duration(leaseNs)
 	rec.TTFT = time.Duration(ttftNs)
 	rec.HasUsage = hasUsageIn != 0
 
