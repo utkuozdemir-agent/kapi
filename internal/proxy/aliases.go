@@ -15,12 +15,14 @@ func (s *Server) resolveModelAlias(model string) string {
 	if !ok {
 		return model
 	}
-	if !s.aliasTargetAdvertised(a.Target) {
+	// A real advertised model of the same name wins over an alias, so an
+	// alias can never hijack a model that actually exists. This check must
+	// come first: a target that is itself advertised does not make the
+	// alias name real.
+	if s.aliasTargetAdvertised(model) {
 		return model
 	}
-	// A real advertised model of the same name wins over an alias, so an
-	// alias can never hijack a model that actually exists.
-	if s.aliasTargetAdvertised(model) {
+	if !s.aliasTargetAdvertised(a.Target) {
 		return model
 	}
 	return a.Target
