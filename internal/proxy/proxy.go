@@ -92,6 +92,7 @@ type Server struct {
 	upstreamHealthy   map[string]bool
 	lastModels        map[string][]policy.DiscoveredModel
 	cachedModels      []policy.DiscoveredModel
+	advertisedModels  map[string]bool
 	cachedRawItems    map[string]map[string]json.RawMessage
 	hasHealthyModels  bool
 	engine            *policy.Engine
@@ -857,6 +858,10 @@ func (s *Server) fetchAllModels(ctx context.Context) ([]policy.DiscoveredModel, 
 	s.modelRoutes = routes
 	s.upstreamHealthy = healthyByID
 	s.cachedModels = merged
+	s.advertisedModels = make(map[string]bool, len(modelOrder))
+	for _, id := range modelOrder {
+		s.advertisedModels[id] = true
+	}
 	s.cachedRawItems = indexRawModelItems(results)
 	s.hasHealthyModels = true
 	s.engine.UpdateDiscoveredModelsWithRoutes(merged, routeIDs)
@@ -945,13 +950,17 @@ func (s *Server) buildMergedModelRoutes(
 		if !ok || len(target) == 0 {
 			continue
 		}
-		merged = append(merged, target[0].model)
+		// Keep a private copy of the target's discovered model, renamed
+		// to the alias, so the alias is listed without touching the
+		// target's own entry. The alias name is not a real advertised
+		// model, so resolution must not treat it as one.
+		entry := target[0].model
+		entry.ID = alias
+		merged = append(merged, entry)
 		// Reuse the target's route so the alias resolves to the same
 		// upstream candidates as the underlying model.
 		routes[alias] = routes[a.Target]
 		routeIDs[alias] = routeIDs[a.Target]
-		// Mark the merged entry as the alias by copying it with the alias ID.
-		merged[len(merged)-1].ID = alias
 	}
 
 	return routes, routeIDs, merged
