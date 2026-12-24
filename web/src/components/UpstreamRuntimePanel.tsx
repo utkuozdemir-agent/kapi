@@ -3,7 +3,7 @@ import { useState } from 'preact/hooks'
 import type { Status } from '../api'
 import { appURL } from '../base'
 import { formatGiB, upstreamTypeLabel } from '../format'
-import { buildMemorySegments } from '../memorySegments'
+import { buildMemorySegments, type MemorySegment } from '../memorySegments'
 import { buildURL } from '../urlState'
 import { InfoTip } from './InfoTip'
 import { LiveHoverCard } from './LiveHoverCard'
@@ -14,7 +14,10 @@ interface UpstreamRuntimePanelProps {
 }
 
 export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePanelProps) {
-  const [hoveredKey, setHoveredKey] = useState<string | null>(null)
+  const [hovered, setHovered] = useState<{ key: string; from: 'bar' | 'legend' } | null>(null)
+  const hoveredKey = hovered?.key ?? null
+  const highlight = (key: string, from: 'bar' | 'legend', on: boolean) =>
+    setHovered((prev) => (on ? { key, from } : prev?.key === key && prev.from === from ? null : prev))
   const list =
     status.upstreams && status.upstreams.length > 0 ? status.upstreams : [status.upstream]
   const reporting = list.filter((u) => Boolean(u.runtime))
@@ -154,31 +157,8 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                                 key={segKey}
                                 triggerClass="memory-seg-wrap"
                                 trigger={segEl}
-                                onOpenChange={(isOpen) =>
-                                  setHoveredKey((prev) => (isOpen ? segKey : prev === segKey ? null : prev))
-                                }
-                                content={
-                                  <div class="live-hover-rows">
-                                    <div class="live-hover-title">
-                                      <span class="memory-dot" style={{ background: seg.colorVar }} />
-                                      <span class={seg.kind === 'model' ? 'mono' : ''}>
-                                        {seg.modelId ?? seg.label}
-                                      </span>
-                                    </div>
-                                    <div class="live-hover-row">
-                                      <span class="muted">RAM</span>
-                                      <span class="num">
-                                        {formatGiB(seg.bytes)} ({seg.shareOfLimitPct.toFixed(1)}%)
-                                      </span>
-                                    </div>
-                                    {seg.state && (
-                                      <div class="live-hover-row">
-                                        <span class="muted">State</span>
-                                        <span>{seg.state === 'loading' ? 'Loading' : 'Loaded'}</span>
-                                      </div>
-                                    )}
-                                  </div>
-                                }
+                                onOpenChange={(isOpen) => highlight(segKey, 'bar', isOpen)}
+                                content={<SegmentDetails seg={seg} />}
                               />
                             )
                           })}
@@ -255,33 +235,33 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
                         seg.kind === 'model' && seg.modelId
                           ? buildURL('/models', { q: seg.modelId })
                           : null
-                      if (targetURL && onNavigate) {
-                        return (
-                          <button
-                            key={segKey}
-                            type="button"
-                            class={`memory-legend-item clickable num${dimmed ? ' dimmed' : ''}`}
-                            onMouseEnter={() => setHoveredKey(segKey)}
-                            onMouseLeave={() => setHoveredKey((prev) => (prev === segKey ? null : prev))}
-                            onClick={() => onNavigate(targetURL)}
-                          >
-                            <span class="memory-dot" style={{ background: seg.colorVar }} />
-                            <span>{seg.label}</span>
-                            <span class="muted">{formatGiB(seg.bytes)}</span>
-                          </button>
-                        )
-                      }
-                      return (
-                        <span
-                          key={segKey}
-                          class={`memory-legend-item num${dimmed ? ' dimmed' : ''}`}
-                          onMouseEnter={() => setHoveredKey(segKey)}
-                          onMouseLeave={() => setHoveredKey((prev) => (prev === segKey ? null : prev))}
-                        >
+                      const itemClass = `memory-legend-item num${dimmed ? ' dimmed' : ''}`
+                      const item = (
+                        <>
                           <span class="memory-dot" style={{ background: seg.colorVar }} />
                           <span>{seg.label}</span>
                           <span class="muted">{formatGiB(seg.bytes)}</span>
-                        </span>
+                        </>
+                      )
+                      return (
+                        <LiveHoverCard
+                          key={segKey}
+                          trigger={
+                            targetURL && onNavigate ? (
+                              <button
+                                type="button"
+                                class={`${itemClass} clickable`}
+                                onClick={() => onNavigate(targetURL)}
+                              >
+                                {item}
+                              </button>
+                            ) : (
+                              <span class={itemClass}>{item}</span>
+                            )
+                          }
+                          onOpenChange={(isOpen) => highlight(segKey, 'legend', isOpen)}
+                          content={<SegmentDetails seg={seg} />}
+                        />
                       )
                     })}
                   </div>
@@ -292,5 +272,28 @@ export function UpstreamRuntimePanel({ status, onNavigate }: UpstreamRuntimePane
         })}
       </div>
     </section>
+  )
+}
+
+function SegmentDetails({ seg }: { seg: MemorySegment }) {
+  return (
+    <div class="live-hover-rows">
+      <div class="live-hover-title">
+        <span class="memory-dot" style={{ background: seg.colorVar }} />
+        <span class={seg.kind === 'model' ? 'mono' : ''}>{seg.modelId ?? seg.label}</span>
+      </div>
+      <div class="live-hover-row">
+        <span class="muted">RAM</span>
+        <span class="num">
+          {formatGiB(seg.bytes)} ({seg.shareOfLimitPct.toFixed(1)}%)
+        </span>
+      </div>
+      {seg.state && (
+        <div class="live-hover-row">
+          <span class="muted">State</span>
+          <span>{seg.state === 'loading' ? 'Loading' : 'Loaded'}</span>
+        </div>
+      )}
+    </div>
   )
 }

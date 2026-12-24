@@ -33,6 +33,7 @@ export function LiveHoverCard({
   const triggerRef = useRef<HTMLSpanElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
   const closeTimerRef = useRef<number | null>(null)
+  const openingTapRef = useRef(false)
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
 
@@ -73,7 +74,8 @@ export function LiveHoverCard({
     if (!trEl || !popEl) {
       return
     }
-    const tr = trEl.getBoundingClientRect()
+    // the trigger itself, as its wrapper has no box with `display: contents`
+    const tr = (trEl.firstElementChild ?? trEl).getBoundingClientRect()
     const pr = popEl.getBoundingClientRect()
     setCoords(
       computeTooltipPosition(
@@ -105,7 +107,7 @@ export function LiveHoverCard({
         close()
       }
     }
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node
       if (!triggerRef.current?.contains(target) && !popupRef.current?.contains(target)) {
         close()
@@ -114,12 +116,12 @@ export function LiveHoverCard({
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
     document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('pointerdown', onPointerDown)
     return () => {
       window.removeEventListener('scroll', close, true)
       window.removeEventListener('resize', close)
       document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('pointerdown', onPointerDown)
     }
   }, [open, clearCloseTimer, applyOpen])
 
@@ -131,6 +133,23 @@ export function LiveHoverCard({
     scheduleClose()
   }
 
+  // Without a mouse, the first tap opens the card, and only the next one reaches a link or button in the trigger.
+  const handlePointerDown = (e: PointerEvent) => {
+    openingTapRef.current = e.pointerType !== 'mouse' && !open
+  }
+  const handlePointerUp = () => {
+    if (openingTapRef.current) {
+      openNow()
+    }
+  }
+  const handleClick = (e: MouseEvent) => {
+    if (openingTapRef.current) {
+      openingTapRef.current = false
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
+
   return (
     <span
       ref={triggerRef}
@@ -139,6 +158,12 @@ export function LiveHoverCard({
       onMouseLeave={scheduleClose}
       onFocusIn={openNow}
       onFocusOut={handleFocusOut}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={() => {
+        openingTapRef.current = false // it became a scroll
+      }}
+      onClickCapture={handleClick}
     >
       {trigger}
       {open &&
@@ -155,7 +180,7 @@ export function LiveHoverCard({
             onMouseEnter={openNow}
             onMouseLeave={scheduleClose}
             onClick={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
           >
             {coords && (
               <span

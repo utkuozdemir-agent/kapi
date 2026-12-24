@@ -102,7 +102,7 @@ export function InfoTip({
         close()
       }
     }
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node
       if (!triggerRef.current?.contains(target) && !popupRef.current?.contains(target)) {
         close()
@@ -112,12 +112,12 @@ export function InfoTip({
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
     document.addEventListener('keydown', onKeyDown, true)
-    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('pointerdown', onPointerDown)
     return () => {
       window.removeEventListener('scroll', close, true)
       window.removeEventListener('resize', close)
       document.removeEventListener('keydown', onKeyDown, true)
-      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('pointerdown', onPointerDown)
     }
   }, [open, clearCloseTimer])
 
@@ -170,7 +170,7 @@ export function InfoTip({
             onMouseLeave={scheduleClose}
             onBlur={handleBlur}
             onClick={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
           >
             <span
               class="info-tip-arrow"

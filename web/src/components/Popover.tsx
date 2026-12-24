@@ -114,7 +114,7 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
       }
     }
 
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node
       if (anchorRef.current?.contains(target) || popupRef.current?.contains(target)) {
         return
@@ -125,7 +125,7 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
     window.addEventListener('resize', scheduleReposition)
     window.addEventListener('scroll', scheduleReposition, true)
     document.addEventListener('keydown', onKeyDown, true)
-    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('pointerdown', onPointerDown)
     return () => {
       if (rafId) {
         window.cancelAnimationFrame(rafId)
@@ -134,7 +134,7 @@ export function Popover({ open, onClose, align = 'right', ariaLabel, trigger, ch
       window.removeEventListener('resize', scheduleReposition)
       window.removeEventListener('scroll', scheduleReposition, true)
       document.removeEventListener('keydown', onKeyDown, true)
-      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('pointerdown', onPointerDown)
     }
   }, [open, updatePosition])
 

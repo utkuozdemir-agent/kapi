@@ -2326,6 +2326,7 @@ table.data tbody tr.upstream-detail-row:hover td {
   text-transform: none;
   text-align: left;
   white-space: normal;
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow);
   pointer-events: auto;
 }
