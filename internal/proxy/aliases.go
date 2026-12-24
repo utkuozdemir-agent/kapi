@@ -15,14 +15,22 @@ func (s *Server) resolveModelAlias(model string) string {
 	if !ok {
 		return model
 	}
-	// A colliding alias is never published in buildMergedModelRoutes, so
-	// a real advertised model of the same name keeps its own route and
-	// this lookup never resolves it. Resolve only when the target is
-	// currently advertised, never to a different model.
-	if s.aliasTargetAdvertised(a.Target) {
-		return a.Target
+	if !s.aliasTargetAdvertised(a.Target) {
+		return model
 	}
-	return model
+	// A name advertised by an upstream before alias publication keeps
+	// its own route and must not be rewritten. advertisedModels holds
+	// only upstream-advertised names, never alias names.
+	if s.isRealAdvertised(model) {
+		return model
+	}
+	return a.Target
+}
+
+func (s *Server) isRealAdvertised(model string) bool {
+	s.routeMu.RLock()
+	defer s.routeMu.RUnlock()
+	return s.advertisedModels[model]
 }
 
 func (s *Server) isModelAlias(model string) bool {
