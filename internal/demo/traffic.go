@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"time"
 )
 
@@ -31,26 +32,31 @@ var liveUsers = []liveUser{
 }
 
 // StartTraffic sends the requests of the demo users to the passed proxy until the context is done.
+//
+// They are real HTTP requests, so a canceled or refused one behaves as it does with real clients.
 func StartTraffic(ctx context.Context, proxy http.Handler) {
+	server := httptest.NewServer(proxy)
+	context.AfterFunc(ctx, server.Close)
+
 	for _, u := range liveUsers {
 		go func() {
 			rng := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())) //nolint:gosec // simulated behavior
 			wait(ctx, u.startsIn)
 			for ctx.Err() == nil {
-				runSession(ctx, proxy, newSession(rng, u.habit))
+				runSession(ctx, server.URL, newSession(rng, u.habit))
 				wait(ctx, secondsBetween(rng, u.pauseLow, u.pauseHigh))
 			}
 		}()
 	}
 }
 
-func runSession(ctx context.Context, proxy http.Handler, s *session) {
+func runSession(ctx context.Context, proxyURL string, s *session) {
 	for ctx.Err() == nil {
 		req, ok := s.next()
 		if !ok {
 			return
 		}
-		if send(ctx, proxy, req) != http.StatusOK {
+		if send(ctx, proxyURL, req) != http.StatusOK {
 			return
 		}
 		wait(ctx, req.pause)
@@ -64,19 +70,24 @@ func wait(ctx context.Context, d time.Duration) {
 	}
 }
 
-func send(ctx context.Context, proxy http.Handler, req request) int {
+// send returns the status of the answer, or 0 when there is none. The session continues after an interrupted answer.
+func send(ctx context.Context, proxyURL string, req request) int {
 	body, contentType := requestBody(req)
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, req.endpoint, body)
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, proxyURL+req.endpoint, body)
 	if err != nil {
 		return 0
 	}
 	r.Header.Set("Content-Type", contentType)
 	r.Header.Set("Authorization", "Bearer "+keyPrefix+req.client)
 
-	w := &discardResponse{header: http.Header{}, status: http.StatusOK}
-	proxy.ServeHTTP(w, r)
+	res, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = res.Body.Close() }()
+	_, _ = io.Copy(io.Discard, res.Body)
 
-	return w.status
+	return res.StatusCode
 }
 
 func requestBody(req request) (body io.Reader, contentType string) {
@@ -95,14 +106,3 @@ func requestBody(req request) (body io.Reader, contentType string) {
 
 	return &buf, "application/json"
 }
-
-// discardResponse is an http.ResponseWriter which only keeps the status.
-type discardResponse struct {
-	header http.Header
-	status int
-}
-
-func (d *discardResponse) Header() http.Header         { return d.header }
-func (d *discardResponse) Write(p []byte) (int, error) { return len(p), nil }
-func (d *discardResponse) WriteHeader(status int)      { d.status = status }
-func (d *discardResponse) Flush()                      {}

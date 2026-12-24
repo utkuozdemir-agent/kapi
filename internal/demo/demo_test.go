@@ -58,7 +58,7 @@ func TestSeedFillsUsageLimits(t *testing.T) {
 	}
 }
 
-func TestStartTrafficSendsRequestsWithDemoKeys(t *testing.T) {
+func TestTrafficContinuesAfterCanceledRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
@@ -68,12 +68,15 @@ func TestStartTrafficSendsRequestsWithDemoKeys(t *testing.T) {
 		case seen <- r.Header.Get("Authorization"):
 		case <-ctx.Done():
 		}
+		panic(http.ErrAbortHandler) // the proxy ends a canceled stream this way
 	}))
 
-	select {
-	case key := <-seen:
-		require.Equal(t, "Bearer sk-demo-alice_opencode", key)
-	case <-time.After(10 * time.Second):
-		t.Fatal("no request was sent")
+	for _, want := range []string{"Bearer sk-demo-alice_opencode", "Bearer sk-demo-david_cline"} {
+		select {
+		case key := <-seen:
+			require.Equal(t, want, key)
+		case <-time.After(10 * time.Second):
+			t.Fatal("no request was sent")
+		}
 	}
 }
