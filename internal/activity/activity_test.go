@@ -590,3 +590,19 @@ func TestLoadActiveTimeBucketsUsesLeaseDurationAndExactReset(t *testing.T) {
 	require.True(t, buckets[0].ResetFiltered)
 	require.Equal(t, int64(7*time.Second), buckets[0].DurationNs)
 }
+
+func TestStoreRoundTripsLeaseDuration(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s, err := activity.Open(activity.Options{Path: ":memory:", Capacity: 10, Now: func() time.Time { return now }})
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+	s.Record(activity.Record{
+		UserID: "bob", Status: 200,
+		Duration: 5 * time.Second, LeaseDuration: 3 * time.Second,
+	})
+	s.Flush()
+	rec, ok := s.Get(s.Query(activity.Query{}).Events[0].ID)
+	require.True(t, ok)
+	require.Equal(t, 5*time.Second, rec.Duration)
+	require.Equal(t, 3*time.Second, rec.LeaseDuration)
+}
