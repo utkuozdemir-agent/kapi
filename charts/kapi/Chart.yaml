@@ -2,8 +2,8 @@ apiVersion: v2
 name: kapi
 description: Multi-user gateway for local LLMs, with a queue, access levels and usage limits.
 type: application
-version: 0.16.0
-appVersion: "v0.16.0"
+version: 0.17.0
+appVersion: "v0.17.0"
 home: https://github.com/utkuozdemir/kapi
 icon: https://raw.githubusercontent.com/utkuozdemir/kapi/main/internal/admin/static/logo.png
 keywords:
