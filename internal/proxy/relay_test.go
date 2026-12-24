@@ -245,7 +245,12 @@ func TestModelAliasForwardsTarget(t *testing.T) {
 	// Advertise the target model.
 	_, err := srv.RefreshModels(t.Context())
 	require.NoError(t, err)
-	resp, err := postChat(t.Context(), ts.URL, "sk-alice", `{"model":"home/coder","messages":[{"role":"user","content":"hi"}]}`)
+	resp, err := postChat(
+		t.Context(),
+		ts.URL,
+		"sk-alice",
+		`{"model":"home/coder","messages":[{"role":"user","content":"hi"}]}`,
+	)
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)

@@ -7,34 +7,34 @@ import "github.com/utkuozdemir/kapi/internal/config"
 // An alias whose target is not currently advertised is returned unresolved
 // (the caller sees the alias name), so a request is never silently sent to
 // a different model.
-func (s *Server) resolveModelAlias(model string) string {
+// resolveModelAlias resolves a configured alias to its target. The
+// second return value reports whether the request used a configured
+// alias, so the caller can fail closed when the target is not currently
+// advertised instead of forwarding the unresolved alias name.
+func (s *Server) resolveModelAlias(model string) (string, bool) {
 	if len(s.cfg.ModelAliases) == 0 {
-		return model
+		return model, false
 	}
 	a, ok := s.cfg.ModelAliases[model]
 	if !ok {
-		return model
-	}
-	if !s.aliasTargetAdvertised(a.Target) {
-		return model
+		return model, false
 	}
 	// A name advertised by an upstream before alias publication keeps
 	// its own route and must not be rewritten. advertisedModels holds
 	// only upstream-advertised names, never alias names.
 	if s.isRealAdvertised(model) {
-		return model
+		return model, false
 	}
-	return a.Target
+	if !s.aliasTargetAdvertised(a.Target) {
+		return model, true
+	}
+	return a.Target, true
 }
 
 func (s *Server) isRealAdvertised(model string) bool {
 	s.routeMu.RLock()
 	defer s.routeMu.RUnlock()
-	return s.advertisedModels[model]
-}
-
-func (s *Server) isModelAlias(model string) bool {
-	_, ok := s.cfg.ModelAliases[model]
+	_, ok := s.advertisedModels[model]
 	return ok
 }
 
@@ -47,4 +47,13 @@ func (s *Server) aliasTargetAdvertised(model string) bool {
 	return len(s.modelRoutes[model]) > 0
 }
 
-var _ = config.Config{}
+// aliasForModel returns the configured alias entry for a requested
+// name, or false when the name is not an alias or is also a real
+// advertised model.
+func (s *Server) aliasForModel(model string) (config.ModelAliasConfig, bool) {
+	a, ok := s.cfg.ModelAliases[model]
+	if !ok || s.isRealAdvertised(model) {
+		return config.ModelAliasConfig{}, false
+	}
+	return a, true
+}

@@ -89,7 +89,21 @@ func (s *Server) modelItems(
 		if cl.role != config.RoleAdmin && !s.engine.IsModelAllowedForUser(cl.userID, dm.ID) {
 			continue
 		}
-		meta := s.engine.ModelMetadata(dm)
+		// An alias is published with the target's metadata, but keeps its
+		// own public ID. A colliding alias never reaches here because it
+		// is not published.
+		metaDM := dm
+		alias, isAlias := s.aliasForModel(dm.ID)
+		if isAlias {
+			metaDM = policy.DiscoveredModel{
+				Upstream:      dm.Upstream,
+				ID:            alias.Target,
+				Kind:          dm.Kind,
+				ContextWindow: dm.ContextWindow,
+				Capabilities:  dm.Capabilities,
+			}
+		}
+		meta := s.engine.ModelMetadata(metaDM)
 		kind := cmp.Or(meta.Kind, string(config.ModelKindChat))
 		if len(cl.modelKinds) > 0 && !slices.Contains(cl.modelKinds, kind) {
 			continue
@@ -102,12 +116,10 @@ func (s *Server) modelItems(
 		if len(raw) > 0 {
 			kindIsSet := s.cfg.Models[dm.ID].Kind != ""
 			items = append(items, publicModelItem(raw, meta, kindIsSet))
+			continue
 		}
-		// An alias has no raw upstream item of its own. Reuse the target's
-		// raw item and rename it, so the stable name is listed with the
-		// target's capabilities.
-		if s.isModelAlias(dm.ID) {
-			if targetRaw, ok := rawByUpstream[dm.Upstream][s.cfg.ModelAliases[dm.ID].Target]; ok && len(targetRaw) > 0 {
+		if isAlias {
+			if targetRaw, ok := rawByUpstream[dm.Upstream][alias.Target]; ok && len(targetRaw) > 0 {
 				items = append(items, publicModelItem(renamedModelItem(targetRaw, dm.ID), meta, false))
 			}
 		}
