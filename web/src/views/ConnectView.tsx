@@ -27,6 +27,7 @@ import {
   scoreTone,
 } from '../format'
 import { listMyActivity, type MemberStatus, type PortalActivityEvent } from '../portalApi'
+import { rememberUsualModel, usualModelFor } from '../usualModel'
 import { copyTextToClipboard, portalOrigin, PREVIEW_PORTAL_ORIGIN } from '../portalBaseUrl'
 import { useHashScroll } from '../router'
 import { patchURL } from '../urlState'
@@ -239,6 +240,7 @@ export function ConnectView({
 
   const updateChatModel = (next: string) => {
     setSelectedChatModel(next)
+    rememberUsualModel(status?.me.id ?? '', next)
     if (onNavigate) {
       onNavigate(patchURL('/connect', search, { model: next || null }, hash), true)
     }
@@ -322,7 +324,8 @@ export function ConnectView({
       if (prev && chatModels.some((m) => m.id === prev)) {
         return prev
       }
-      return fallbackChat
+      const usual = usualModelFor(status?.me.id ?? '', chatModels.map((m) => m.id))
+      return usual || fallbackChat
     })
     setSelectedAnyModel((prev) => {
       if (wantedAny) {
