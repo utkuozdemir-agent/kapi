@@ -15,17 +15,14 @@ func (s *Server) resolveModelAlias(model string) string {
 	if !ok {
 		return model
 	}
-	// A real advertised model of the same name wins over an alias, so an
-	// alias can never hijack a model that actually exists. This check must
-	// come first: a target that is itself advertised does not make the
-	// alias name real.
-	if s.aliasTargetAdvertised(model) {
-		return model
+	// A colliding alias is never published in buildMergedModelRoutes, so
+	// a real advertised model of the same name keeps its own route and
+	// this lookup never resolves it. Resolve only when the target is
+	// currently advertised, never to a different model.
+	if s.aliasTargetAdvertised(a.Target) {
+		return a.Target
 	}
-	if !s.aliasTargetAdvertised(a.Target) {
-		return model
-	}
-	return a.Target
+	return model
 }
 
 func (s *Server) isModelAlias(model string) bool {
