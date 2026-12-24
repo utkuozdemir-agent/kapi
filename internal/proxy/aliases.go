@@ -18,6 +18,11 @@ func (s *Server) resolveModelAlias(model string) string {
 	if !s.aliasTargetAdvertised(a.Target) {
 		return model
 	}
+	// A real advertised model of the same name wins over an alias, so an
+	// alias can never hijack a model that actually exists.
+	if s.aliasTargetAdvertised(model) {
+		return model
+	}
 	return a.Target
 }
 

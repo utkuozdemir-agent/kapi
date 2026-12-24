@@ -790,6 +790,9 @@ func (c Config) validateModelAliases() error {
 		if _, ok := c.ModelAliases[a.Target]; ok {
 			return fmt.Errorf("model_aliases.%s.target %q must be a model, not another alias", id, a.Target)
 		}
+		if id == a.Target {
+			return fmt.Errorf("model_aliases.%s must not point at itself", id)
+		}
 	}
 	return nil
 }

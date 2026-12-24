@@ -931,9 +931,14 @@ func (s *Server) buildMergedModelRoutes(
 	// Publish each configured alias as a discovered model backed by its
 	// target, so GET /v1/models lists the stable name with the target's
 	// capabilities. Aliases whose target is not currently advertised are
-	// omitted, never invented.
+	// omitted, never invented. An alias that collides with a real
+	// advertised model is ignored entirely, so a real model name can
+	// never be hijacked by an alias.
 	for alias, a := range s.cfg.ModelAliases {
 		if alias == "" || a.Target == "" || alias == a.Target {
+			continue
+		}
+		if _, real := candidatesByModel[alias]; real {
 			continue
 		}
 		target, ok := candidatesByModel[a.Target]
