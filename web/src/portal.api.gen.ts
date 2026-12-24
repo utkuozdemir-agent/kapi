@@ -425,6 +425,11 @@ export interface components {
             runtime_state?: components["schemas"]["ModelLoadState"];
             /** Format: int64 */
             duration_ms?: number;
+            /**
+             * Format: int64
+             * @description Time spent waiting for admission before the request started, for admitted requests only. Omitted when the request never started or when no time was waited.
+             */
+            queued_ms?: number;
             /** Format: int64 */
             ttft_ms?: number;
             /** Format: double */

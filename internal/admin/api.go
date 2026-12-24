@@ -1263,6 +1263,10 @@ func apiActivityEvent(ev activity.Record) api.ActivityEvent {
 		ms := ev.Duration.Milliseconds()
 		e.DurationMs = &ms
 	}
+	if ev.LeaseDuration > 0 && ev.Duration > ev.LeaseDuration {
+		ms := (ev.Duration - ev.LeaseDuration).Milliseconds()
+		e.QueuedMs = &ms
+	}
 
 	if ev.TTFT > 0 {
 		ms := ev.TTFT.Milliseconds()

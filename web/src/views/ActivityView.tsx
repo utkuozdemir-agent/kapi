@@ -9,6 +9,7 @@ import {
   type ActivityQuery,
   type Status,
 } from '../api'
+import { computeAnatomySegments } from '../activityAnatomy'
 import { Drawer } from '../components/Drawer'
 import { InfoTip } from '../components/InfoTip'
 import { KindPill } from '../components/KindPill'
@@ -991,68 +992,82 @@ export function ActivityView({ status, portalStatus, previewMode = false, search
               const totalMs = selectedEvent.duration_ms ?? 0
               const ttftMs = selectedEvent.ttft_ms ?? 0
               const decodeMs = Math.round((selectedEvent.decode_seconds ?? 0) * 1000)
+              const queuedMs = selectedEvent.queued_ms ?? 0
               if (totalMs <= 0 || (ttftMs <= 0 && decodeMs <= 0)) {
                 return null
               }
-              const clampedTtft = Math.min(ttftMs, totalMs)
-              const clampedDecode = Math.min(decodeMs, Math.max(0, totalMs - clampedTtft))
-              const tailMs = Math.max(0, totalMs - clampedTtft - clampedDecode)
-              const ttftPct = (clampedTtft / totalMs) * 100
-              const decodePct = (clampedDecode / totalMs) * 100
-              const tailPct = Math.max(0, 100 - ttftPct - decodePct)
+              const segments = computeAnatomySegments(totalMs, ttftMs, decodeMs, queuedMs)
+              const seg = (key: string) => segments.find((s) => s.key === key) ?? { ms: 0, pct: 0 }
+              const ttftSeg = seg('ttft')
+              const decodeSeg = seg('decode')
+              const tailSeg = seg('tail')
+              const queuedSeg = seg('queued')
               const uncachedIn = Math.max(
                 0,
                 (selectedEvent.input_tokens ?? 0) - (selectedEvent.cache_read_tokens ?? 0),
               )
               const isCold = selectedEvent.runtime_state === 'unloaded'
               const prefillTps =
-                !isCold && clampedTtft > 0 && uncachedIn > 0 ? uncachedIn / (clampedTtft / 1000) : 0
+                !isCold && ttftSeg.ms > 0 && uncachedIn > 0 ? uncachedIn / (ttftSeg.ms / 1000) : 0
               const decodeTps =
                 (selectedEvent.decode_seconds ?? 0) > 0 && (selectedEvent.output_tokens ?? 0) > 0
                   ? (selectedEvent.output_tokens ?? 0) / (selectedEvent.decode_seconds ?? 1)
                   : 0
               return (
-                <div class="anatomy-card">
-                  <div class="anatomy-head">
-                    <span class="anatomy-title">Request Anatomy</span>
-                    <span class="mono muted num">{formatElapsedMs(totalMs)} total</span>
+                <div className="anatomy-card">
+                  <div className="anatomy-head">
+                    <span className="anatomy-title">Request Anatomy</span>
+                    <span className="mono muted num">{formatElapsedMs(totalMs)} total</span>
                   </div>
-                  <div class="anatomy-bar" role="img" aria-label="Request timing breakdown">
-                    {ttftPct > 0 && (
+                  <div className="anatomy-bar" role="img" aria-label="Request timing breakdown">
+                    {queuedSeg.pct > 0 && (
                       <div
-                        class="anatomy-seg ttft"
-                        style={{ width: `${Math.max(2, ttftPct)}%` }}
-                        title={`Wait / prefill (TTFT): ${formatElapsedMs(clampedTtft)} (${Math.round(ttftPct)}%)`}
+                        className="anatomy-seg queued"
+                        style={{ width: `${Math.max(2, queuedSeg.pct)}%` }}
+                        title={`Queued: ${formatElapsedMs(queuedSeg.ms)} (${Math.round(queuedSeg.pct)}%)`}
                       />
                     )}
-                    {decodePct > 0 && (
+                    {ttftSeg.pct > 0 && (
                       <div
-                        class="anatomy-seg decode"
-                        style={{ width: `${Math.max(2, decodePct)}%` }}
-                        title={`Decode: ${formatElapsedMs(clampedDecode)} (${Math.round(decodePct)}%)`}
+                        className="anatomy-seg ttft"
+                        style={{ width: `${Math.max(2, ttftSeg.pct)}%` }}
+                        title={`Wait / prefill (TTFT): ${formatElapsedMs(ttftSeg.ms)} (${Math.round(ttftSeg.pct)}%)`}
                       />
                     )}
-                    {tailPct > 1 && (
+                    {decodeSeg.pct > 0 && (
                       <div
-                        class="anatomy-seg tail"
-                        style={{ width: `${tailPct}%` }}
-                        title={`Overhead / tail: ${formatElapsedMs(tailMs)} (${Math.round(tailPct)}%)`}
+                        className="anatomy-seg decode"
+                        style={{ width: `${Math.max(2, decodeSeg.pct)}%` }}
+                        title={`Decode: ${formatElapsedMs(decodeSeg.ms)} (${Math.round(decodeSeg.pct)}%)`}
+                      />
+                    )}
+                    {tailSeg.pct > 1 && (
+                      <div
+                        className="anatomy-seg tail"
+                        style={{ width: `${tailSeg.pct}%` }}
+                        title={`Overhead / tail: ${formatElapsedMs(tailSeg.ms)} (${Math.round(tailSeg.pct)}%)`}
                       />
                     )}
                   </div>
-                  <div class="anatomy-legend num">
-                    <span>
-                      <span class="swatch ttft" />
-                      TTFT {formatElapsedMs(clampedTtft)} ({Math.round(ttftPct)}%)
-                    </span>
-                    <span>
-                      <span class="swatch decode" />
-                      Decode {formatElapsedMs(clampedDecode)} ({Math.round(decodePct)}%)
-                    </span>
-                    {tailMs > 10 && (
+                  <div className="anatomy-legend num">
+                    {queuedSeg.ms > 0 && (
                       <span>
-                        <span class="swatch tail" />
-                        Tail {formatElapsedMs(tailMs)}
+                        <span className="swatch queued" />
+                        Queued {formatElapsedMs(queuedSeg.ms)} ({Math.round(queuedSeg.pct)}%)
+                      </span>
+                    )}
+                    <span>
+                      <span className="swatch ttft" />
+                      TTFT {formatElapsedMs(ttftSeg.ms)} ({Math.round(ttftSeg.pct)}%)
+                    </span>
+                    <span>
+                      <span className="swatch decode" />
+                      Decode {formatElapsedMs(decodeSeg.ms)} ({Math.round(decodeSeg.pct)}%)
+                    </span>
+                    {tailSeg.ms > 10 && (
+                      <span>
+                        <span className="swatch tail" />
+                        Tail {formatElapsedMs(tailSeg.ms)}
                       </span>
                     )}
                   </div>

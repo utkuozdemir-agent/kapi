@@ -370,7 +370,10 @@ type ActivityEvent struct {
 	Listener        *ActivityEventListener `json:"listener,omitempty"`
 	Model           string                 `json:"model"`
 	OutputTokens    *int64                 `json:"output_tokens,omitempty"`
-	Reason          *string                `json:"reason,omitempty"`
+
+	// QueuedMs Time spent waiting for admission before the request started, for admitted requests only. Omitted when the request never started or when no time was waited.
+	QueuedMs *int64  `json:"queued_ms,omitempty"`
+	Reason   *string `json:"reason,omitempty"`
 
 	// ReasonDetail Optional human-readable denial detail, such as that another user has exclusive access.
 	ReasonDetail *string         `json:"reason_detail,omitempty"`

@@ -376,6 +376,10 @@ func toPortalActivityEvent(rec activity.Record, isAdmin bool) portalapi.Activity
 		ms := rec.Duration.Milliseconds()
 		ev.DurationMs = &ms
 	}
+	if rec.LeaseDuration > 0 && rec.Duration > rec.LeaseDuration {
+		ms := (rec.Duration - rec.LeaseDuration).Milliseconds()
+		ev.QueuedMs = &ms
+	}
 	if rec.TTFT > 0 {
 		ms := rec.TTFT.Milliseconds()
 		ev.TtftMs = &ms
