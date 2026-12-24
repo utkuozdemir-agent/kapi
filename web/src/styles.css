@@ -2575,7 +2575,12 @@ table.data tbody tr.upstream-detail-row:hover td {
 
 @media (max-width: 640px) {
   .shell {
-    padding: 10px 12px 32px;
+    padding: 20px 12px 32px; /* iOS Safari fades the page below the status bar */
+  }
+
+  /* The Connect page has the address, too. */
+  .proxy-chip {
+    display: none;
   }
 
   .panel-head {
